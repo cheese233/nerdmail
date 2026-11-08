@@ -1,6 +1,6 @@
 # NerdMail Crypto Core v2（框架草案）
 
-状态：框架设计，未定稿。v2 吸收了三份独立审计的结论（密码学构造 / Agent 授权与链时间 / DKIM·WASM·威胁模型），并按以下新前提改写：
+状态：框架设计，未定稿。v2 吸收了三份独立审计的结论（密码学构造 / 子证书与链时间 / DKIM·WASM·威胁模型），并按以下新前提改写：
 
 - 客户端协议是 **JMAP + NerdMail 扩展**，DKIM 由平台按需签名；
 - 客户端代码从 **GitHub 签名发布**校验；
@@ -96,7 +96,7 @@ const win    = (s: number, k: number) => Math.floor(s / 2 ** k);   // s >> k
 const expired = (s: number, notAfterSlot: number) => s >= notAfterSlot;
 ```
 
-**统一规则**：任何带期限的对象都存一个 `not_after_slot`，它必须对齐到所属周期的边界。判断是否过期只做一次比较 `s >= not_after_slot`，适用于设备证书、Agent 授权、DKIM 周期和清单时效。Agent 窗口另外要判断成员关系 `w_first ≤ s>>8 ≤ w_last`，同样是整数运算。
+**统一规则**：任何带期限的对象都有一个对齐到周期边界的 `not_after`，判断是否过期只做一次比较 `s >= not_after`。设备和 Agent 是同一种子证书（§12），有效区间是 `[w_first << k, (w_last+1) << k)`。DKIM 周期和清单时效也用同样的方式判断。
 
 - missed slot 不影响计算。slot 按 Unix 时间定义，与闰秒无关。
 - 当前 slot 约 1.56×10^7；`s >> 8` 的计算在 int32 范围内安全约 800 年。
@@ -106,7 +106,7 @@ const expired = (s: number, notAfterSlot: number) => s >= notAfterSlot;
 ```
 s = 15,608,491   信标 epoch = 487,765
 w = s>>8 = 60,970   e = s>>16 = 238   P = s>>13 = 1,905
-24 小时 Agent 授权：w_first = 60,970，w_last = 60,998
+24 小时 Agent 证书（k=8）：w_first = 60,970，w_last = 60,998
   not_after = 60,999 × 256 = 15,615,744
   （按窗口取整后实际剩余约 24 小时 10 分；起点向前覆盖约 34 分钟）
 设备登录：not_after = (238 + 2) << 16 = 15,728,640（约 16.7 天后）
@@ -149,7 +149,7 @@ H(type, obj)        := SHA-256(CBOR(["nm/v1/h/" ‖ type, obj]))
 ```
 
 - info 一律使用 CBOR 数组编码，从根本上消除变长字段直接拼接带来的歧义。
-- 每类签名都有独立的 type 标签：`manifest`、`log`、`dev`、`grant`、`nmc`、`release`、`ratchet`。
+- 每类签名都有独立的 type 标签：`manifest`、`log`、`cert`、`nmc`、`release`、`ratchet`。
 - 符号重命名：`RS` = Root Seed，`anchor_root` = 信标 checkpoint root，`Rt` = Merkle 右子节点。
 
 ### 3.2 代码交付（L0，由 GitHub 校验）
@@ -265,8 +265,8 @@ nm_cap_open(session_h, in…) -> { cap_type, handles[], out… }
     # 在 WASM 内解开能力消息并直接生成句柄，密钥字节不经过 JS
 nm_nmc_seal / nm_nmc_open / nm_nmc_endorse
 nm_hpke_wrap / nm_hpke_unwrap
-nm_sign(h, msg…)                                # 校验 usage 位：dkim / dev / grant / log
-nm_grant_chain / nm_ratchet_* / nm_index_*
+nm_sign(h, msg…)                                # 校验 usage 位：dkim / cert / log / nmc
+nm_cert_chain / nm_ratchet_* / nm_index_*
 ```
 
 - 每个句柄都绑定 `kind` 和 `usage`，跨用途调用直接报错。
@@ -307,12 +307,12 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
 ├─ IK       Ed25519   ← KDF(RS, "ik")           签发设备证书、清单基线、长期授权
 ├─ ARCH     HPKE KEM  ← DeriveKeyPair(KDF(RS, "archive"))  所有 epoch 私钥的备份收件人与兜底收件人
 ├─ K_dkim   32 B      ← KDF(RS, "dkim")         DKIM 周期种子根
-├─ K_agent  32 B      ← KDF(RS, "agent")        Agent 授权种子根
-├─ K_dns    —         DNS API Token，以 NMC(ctx="key/dns") 封装给 ARCH 与有效设备
+├─ K_cert   32 B      ← KDF(RS, "cert")         所有子证书（设备 / Agent）的派生根（§12）
+├─ K_dns    —         DNS API Token，以 NMC(ctx="key/dns") 封装给 ARCH 与具备 send 权限的证书
 │
-├─ INBOX_e / INDEX_e  HPKE KEM，随机生成，封装给 ARCH（"key/backup"）与有效设备
-├─ RSA_P              RSA-2048，登录仪式时批量预生成，封装给 ARCH 与有效设备
-└─ DEV_i = { sig: Ed25519, kem: MLKEM768-X25519 }   在设备本地生成
+├─ INBOX_e / INDEX_e  HPKE KEM，随机生成，封装给 ARCH（"key/backup"）与覆盖 epoch e 的证书窗口
+├─ RSA_P              RSA-2048，登录仪式时批量预生成，封装给 ARCH 与具备 send 权限的证书
+└─ 子证书（§12）      设备与 Agent 统一：holder 密钥在本地生成，窗口密钥由父秘密派生
 ```
 
 `kid = H("kid", [kem_id, pk])[0..16]`。客户端遇到重复的 `kid` 时，必须逐一尝试所有匹配的条目。
@@ -321,41 +321,33 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
 
 1. Service Worker 已激活，并且当前版本通过了发布校验（§3.2）。页面确认 `navigator.serviceWorker.controller` 存在，且其脚本哈希与 `sw_sha256` 一致，否则拒绝开始仪式。
 2. 用户通过 Passkey PRF（UV 必须）解开 `key/root-pk`，或者输入助记词。RS 只进入 WASM。
-3. 派生 IK、ARCH、K_dkim、K_agent。
-4. 设备本地生成 `DEV_i`。IK 签发设备证书：
-
-```
-dev_cert = SIG(IK, "dev", {
-  gen, dev_sig_pub, dev_kem_pub,
-  not_after_slot = (e + 2) << 16,
-  perms: { log, grant_short, search, send },
-  hist_from_e                           # 历史可读起点（默认 0 = 全部）
-})
-```
-
-5. **预备期限内的材料**，horizon = 本设备的 `not_after_slot`：
-   - 为 `e .. e_exp` 补齐 INBOX_e 和 INDEX_e，新生成的封装给 ARCH。
+3. 派生 IK、ARCH、K_dkim、K_cert。
+4. 设备本地生成 holder 密钥。IK 以 Root 身份签发一张设备证书（§12.1）：`k = 16, w_first = e, w_last = e + 1`，`anchor` 取客户端 LC 的最新 finalized checkpoint，`perms = { delegate: 2, read.all, hist_from_e, search, send, log }`。然后从 `K_cert` 派生出它的窗口链（§12.2）。
+5. **预备期限内的材料**，horizon = 设备证书的 `not_after`：
+   - 为 `e .. e+1` 补齐 INBOX_e 和 INDEX_e，新生成的封装给 ARCH。
    - 为 `P_now .. P_exp + 1` 补齐 DKIM 材料：`ed_seed_P` 由派生得到，`RSA_P` 新生成并封装给 ARCH。
    - 通过 `K_dns` 发布这些周期的 DKIM selector（§11.2）。
-6. **封装给本设备**（`dev_kem_pub`）：
-   - `hist_from_e .. e_exp` 的 INBOX/INDEX 私钥；
-   - `P_now .. P_exp` 的 `ed_seed_P` 和 `RSA_P`；
-   - `K_dns`；
-   - `K_agent_dev = KDF(K_agent, "agent-dev", H("dev", dev_cert))`。
-7. IK 签发新的清单基线（§6），然后在 WASM 内清零 RS、IK、ARCH、K_dkim、K_agent。
-8. 设备持久化 `DEV_i` 私钥和上述封装包。静态存储用设备本地 Passkey 的 PRF 派生的 KEK 再包一层，每次解锁都要 UV。
+6. **按窗口封装**（§12.4）：
+   - epoch e 的 INBOX/INDEX 私钥，以及落在 epoch e 内的 DKIM 周期材料，都封装给证书窗口 `pk_e`。
+   - 早于 `w_first` 的历史 epoch（从 `hist_from_e` 开始），统一封装给 `pk_{w_first}`。
+   - `K_dns` 封装给 `pk_{w_first}`。
+   - 链尖 `s_wlast` 封装给 holder 的 `kem_pub`。
+7. IK 签发新的清单基线（§6），然后在 WASM 内清零 RS、IK、ARCH、K_dkim、K_cert。
+8. 设备持久化 holder 私钥、`s_wlast` 和上述封装包。静态存储用设备本地 Passkey 的 PRF 派生的 KEK 再包一层，每次解锁都要 UV。
 
 **风险**：仪式期间 RS 在设备内存里。仪式设备一旦被入侵，等于 Root 泄露，所以仪式应在可信设备上做。
 
 ### 4.3 到期与退出
 
-- `s >= dev_cert.not_after_slot` 时：
+设备就是一张 `k = 16` 的子证书，到期规则和 Agent 完全一样（§12.3）：
+
+- `s >= cert.not_after` 时：
   - 客户端执行 `nm_wipe_all()`，删除本地封装包，回到登录界面；
-  - Worker 拒绝该证书的握手（§9）；
-  - 日志也拒绝该设备签名的新条目。
-- 密码学上的保证：`e_exp` 之后的 INBOX、INDEX 私钥和 `P_exp` 之后的 DKIM 密钥从未交给这台设备。因此到期后的新邮件和新签名能力在密码学上与它无关（与 Agent 相同）。
+  - Worker 拒绝该证书的握手和日志写入；
+  - 它签出的所有子证书（Agent）也同时到期，因为 R5 保证子证书的截止时间不晚于它。
+- 密码学上的保证：设备证书的窗口链没有超出 `w_last` 的密钥，而之后 epoch 的材料只封装给之后的窗口，所以到期后的新材料在密码学上就与它无关。
 - 不能保证的：设备在到期前已经拿到的材料无法收回（L4）。客户端会主动擦除，但无法强制。
-- 提前撤销：其他有效设备或 IK 写入 `dev_revoke` 日志条目，Worker 立即拒绝该设备的握手。已经下发的材料同样适用 L4。
+- 提前撤销：IK（在登录仪式中）或任意祖先写入 `cert_revoke`，整棵子树级联失效（§12.5）。
 
 ### 4.4 无人登录时的兜底
 
@@ -375,12 +367,12 @@ dev_cert = SIG(IK, "dev", {
 | ctx | 内容 | 来源 origin |
 |---|---|---|
 | `mail/meta`、`mail/body` | 入站邮件 | `ingest` |
-| `mail/meta`、`mail/body` | 已发送 / 草稿 | `dev` |
+| `mail/meta`、`mail/body` | 已发送 / 草稿 | `cert` |
 | `idx/delta` | 入站索引增量 | `ingest` |
-| `idx/shard` | 压实后的索引分片 | `dev` |
-| `key/*`、`dkim/rsa` | 密钥封装 | `dev`（仪式中由 IK 背书的设备） |
+| `idx/shard` | 压实后的索引分片 | `cert` |
+| `key/*`、`dkim/rsa` | 密钥封装 | `cert`（仪式中由 IK 签发的设备证书） |
 | `cap`、`cap/resp` | 能力消息（对称模式，§9） | 会话 |
-| `grant/seed` | Agent 链尖 | `dev` / `agent` |
+| `cert/seed` | 子证书链尖 | `cert`（签发者） |
 
 ### 5.1 线格式
 
@@ -390,14 +382,14 @@ magic "NMC2" ‖ u16be hdr_len ‖ header ‖ u32be rcp_len ‖ recipients ‖ p
 header (CBOR map, 进入 AAD 与 commit):
   1 v=2   2 suite   3 ctx   4 chunk (默认 65536)   5 obj_id bstr16
   6 salt bstr32     7 commit bstr32
-  8 origin { kind: "ingest"|"dev"|"agent"|"session", signer: bstr16 | null }
+  8 origin { kind: "ingest"|"cert"|"session", signer: bstr16 | null }
   9 pad   "padme"
 recipients (CBOR array, 不进入 AAD，可追加):
   { kid, kem:0x647A, kdf:0x0001, aead:0x0003, enc: bstr1120, ct: bstr48 }
 payload: chunk_0 ‖ … ‖ chunk_last          （每块 = 密文 ‖ 16 B tag）
 trailer (CBOR map):
   1 digest  = H("payload", [SHA-256(header), tag_0, …, tag_last])
-  2 sig     = SIG(signer_sk, "nmc", digest)       # origin=dev/agent 时必需
+  2 sig     = SIG(signer_sk, "nmc", digest)       # origin=cert 时必需
   3 endorse = [{ dev_kid, sig }]                  # 设备首次阅读后追加（§8）
 ```
 
@@ -428,7 +420,7 @@ wrap: HPKE.SealBase(pk_R,
 4. 常量时间比较校验 `commit`（key commitment）。
 5. 逐块解密，并校验 `last` 标志和连续序号（防截断和重排）。
 6. 重新计算 `digest`。处理来源：
-   - `origin ∈ {dev, agent}`：验证 `sig`，签名者的证书或授权在 `s_created` 时必须有效。失败则拒绝。
+   - `origin = cert`：验证 `sig`，签名者证书的整条链在 `s_created` 时必须有效（§12.3）。失败则拒绝。
    - `origin = ingest`：没有签名。在 UI 中标为"平台断言的来源"。如果带有 `endorse`，验证后可视为"首次阅读后未被改动"。
 
 ### 5.4 性质与边界
@@ -437,7 +429,7 @@ wrap: HPKE.SealBase(pk_R,
 |---|---|
 | 收件人之间一致（防 invisible salamanders） | 成立，由 commit 保证 |
 | 内容不可被其他 DEK 持有者改写 | 只对带签名的对象成立。入站邮件在首次阅读背书之前，持有 DEK 的 Agent 理论上可以改写；缓解办法是 Agent 对 R2 没有写权限，且设备首读时背书 |
-| 平台伪造对象 | 客户端产生的对象（已发送、分片、密钥备份、DKIM 私钥）全部要求 `dev` 签名，平台无法伪造。入站邮件按 L1 处理 |
+| 平台伪造对象 | 客户端产生的对象（已发送、分片、密钥备份、DKIM 私钥）全部要求 `cert` 签名，平台无法伪造。入站邮件按 L1 处理 |
 
 ---
 
@@ -455,7 +447,7 @@ base = {
   archive: { kid, pk },
   inbox:  [{ e, kid, pk }] ,  index: [{ e, kid, pk }],     # 覆盖到 horizon
   dkim:   [{ P, sel_ed, ed_pub, sel_rsa, rsa_pub }],       # 覆盖到 horizon + 1
-  devices: [dev_cert…],
+  certs:   [Root 直签的证书…],              # 设备证书、长期 Agent 证书
   lc_trust: { epoch, anchor_root, slot },
   log_head: H("log", 最后一条日志条目)
 }
@@ -466,8 +458,8 @@ sig = SIG(IK, "manifest", base)
 
 ```
 entry = { prev: H("log", 上一条) , s, type, body }
-type ∈ { dev_revoke, grant_add, grant_revoke, endorse_batch, retire }
-sig  = SIG(DEV_i.sig, "log", entry)    # 写入时 dev_cert 必须在有效期内，且具备 perms.log
+type ∈ { cert_add, cert_revoke, endorse_batch, retire }
+sig  = SIG(holder.sig, "log", entry)   # 签名证书在 entry.s 时有效，且具备 perms.log；cert_add 由签发者自己提交，不要求 log
 ```
 
 - **防回滚**：每个客户端在本地持久化自己见过的最大 `(gen, seq, log 长度, log_head)`。拿到更旧的版本即告警。多台设备会通过日志交叉校验。
@@ -486,8 +478,8 @@ raw = await message.raw                             # 明文（L1）
 id  = random(16)
 
 R_owner = INBOX_e 已发布 ? [INBOX_e] : [ARCH]       # §4.4 兜底
-R_meta  = R_owner ∪ (agent_ok ? { pk_agent(g, w) | g 有效 ∧ scope 匹配 } : ∅)
-R_body  = R_owner ∪ (agent_ok ? { … ∧ g.scope.body } : ∅)
+R_meta  = R_owner ∪ (agent_ok ? { pk_w(c, s) | c 有效 ∧ ¬c.read.all ∧ c.read 匹配 } : ∅)   # pk_w(c,s): w = s >> c.k
+R_body  = R_owner ∪ (agent_ok ? { … ∧ c.read.body } : ∅)
 
 put mail/{id}/meta = NMC(ctx="mail/meta", origin=ingest, R_meta)
 put mail/{id}/body = NMC(ctx="mail/body", origin=ingest, R_body)
@@ -496,7 +488,7 @@ if !agent_ok: 记入 pending_rewrap/{id}               # 客户端上线后为�
 ```
 
 - meta 和 body 使用独立的 DEK。SPF、DKIM、DMARC 的结果写入 meta，但它们由平台断言，只作提示。
-- 授权有效 ⇔ `w_first ≤ w ≤ w_last`，且授权链上从它到根的每一级都未撤销（§12.4）。
+- 证书有效 ⇔ `start(c) ≤ s < c.not_after` 且 `¬revoked*(c)`（§12.3），只需一次区间比较加一个标志位。
 - JMAP 映射：Worker 只把 `blobId`、`receivedAt`、padding 后的 `size`、`mailboxIds` 作为服务端可见属性。`subject`、`from` 等字段由客户端解密 meta 后在本地提供（L6）。
 
 ---
@@ -505,7 +497,7 @@ if !agent_ok: 记入 pending_rewrap/{id}               # 客户端上线后为�
 
 1. 通过 `Email/get` 拿到 meta 和 body 的 blob，在本地 WASM 中解封（§5.3）。
 2. 第一次成功解封入站邮件时，设备批量签名：`endorse_batch = [{ obj_id, digest }]`，写入日志（§6.2）。之后再读同一封邮件时，比对 digest，就能发现首读之后的任何改写。
-3. 已发送副本和草稿由设备封装给 `INBOX_e`，`origin = dev` 并签名，通过 `Email/import` 上传。
+3. 已发送副本和草稿由设备封装给 `INBOX_e`，`origin = cert` 并签名，通过 `Email/import` 上传。
 
 ---
 
@@ -517,11 +509,11 @@ if !agent_ok: 记入 pending_rewrap/{id}               # 客户端上线后为�
 
 ```
 W → C : NmSession/open   { pk_eph_W, nonce_W }               # 每连接新生成
-C → W : NmSession/open   { enc = HPKE.Encap(pk_eph_W), nonce_C, dev_cert, sig }
+C → W : NmSession/open   { enc = HPKE.Encap(pk_eph_W), nonce_C, cert_chain, sig }
 TH    = H("ratchet", [ "NMR2", suite_set, ik_pub, base.seq, log_head,
-                       s, pk_eph_W, nonce_W, enc, nonce_C, H("dev", dev_cert) ])
-sig   = SIG(DEV_i.sig, "ratchet", TH)
-W     : 验证 dev_cert（IK 签发、s < not_after、未出现在 dev_revoke 中）与 sig
+                       s, pk_eph_W, nonce_W, enc, nonce_C, H("cert", leaf_cert) ])
+sig   = SIG(leaf.holder.sig, "ratchet", TH)
+W     : 对 cert_chain 应用 §12.3 的 R1–R7，检查叶证书有效且未撤销、具备所请求能力需要的 perms，再验证 sig
 CK_0  = KDF(ss, "ratchet/ck0"; salt = TH)
 W → C : NmSession/confirm { HMAC(CK_0, "confirm/W") }        # 密钥确认
 C     : 校验确认值，失败则断开
@@ -555,7 +547,7 @@ cap = { t, n, ttl_ms, body }
 ## 10. 搜索（`cap/search`）
 
 1. **入站**：每封邮件生成一个 `idx/delta`。
-2. **压实**：客户端在线时把 delta 合并成 `idx/{e}/shard/{b}`，`b = H("term-bucket", term)[0] mod B`，默认 B = 256。分片由 `dev` 签名后上传，已合并的 delta 删除。
+2. **压实**：客户端在线时把 delta 合并成 `idx/{e}/shard/{b}`，`b = H("term-bucket", term)[0] mod B`，默认 B = 256。分片由 `cert` 签名后上传，已合并的 delta 删除。
 3. **查询**（`Email/query` 带 `text` 过滤条件时）：
    1. 客户端在本地算出查询词所属的桶 `b`，只拉取相关 epoch 中这些桶的分片头和收件人条目（每个约 1.3 KB）。
    2. 在本地 WASM 中 HPKE 解包，得到这些分片的 DEK。未合并 delta 的 DEK 也一样处理。
@@ -573,7 +565,7 @@ cap = { t, n, ttl_ms, body }
 ```
 P            = s >> 13                                    # ≈ 27.3 小时
 ed_seed_P    = KDF(K_dkim, "dkim/ed25519", gen, P)
-RSA_P        = 登录仪式时预生成（§4.2），封装为 NMC(ctx="dkim/rsa", origin=dev, [ARCH, DEV…])
+RSA_P        = 登录仪式时预生成（§4.2），封装为 NMC(ctx="dkim/rsa", origin=cert, [ARCH, 覆盖周期 P 的 send 证书窗口])
 sel_ed(P)    = "nm" ‖ base32(H("sel", [gen, P, ed_pub])[0..5]) ‖ "e"
 sel_rsa(P)   = "nm" ‖ base32(H("sel", [gen, P, rsa_pub])[0..5]) ‖ "r"
 ```
@@ -630,106 +622,131 @@ sel_rsa(P)   = "nm" ‖ base32(H("sel", [gen, P, rsa_pub])[0..5]) ‖ "r"
 
 ---
 
-## 12. Agent 授权（区块锚定，到期失效）
+## 12. 统一子证书（SubCert：设备、Agent、子 Agent）
 
-### 12.1 授权对象
+设备和 Agent 不再是两种对象。除 Root 外，所有凭证都是**同一种带截止时间的子证书**：派生方式相同，验证规则也只有一条。设备和 Agent 的区别只在 `perms` 和窗口粒度 `k` 这两个字段。
+
+### 12.1 结构
 
 ```
-grant = {
+cert = {
   v: 2,
-  parent:   H("dev", dev_cert) | H("grant", parent_grant_unsigned),
-  agent:    { sig_pub, kem_pub },
-  scope:    { mailboxes, from_filter, body: bool, max_msgs, can_delegate: bool },
-  anchor:   { epoch: E, anchor_root, slot: h_slot },   # finalized checkpoint，h_slot 为其区块 slot
-  k: 8, w_first, w_last,
-  pk_root                                               # RFC 6962 MTH(leaf_{w_first..w_last})
+  parent:  ik_pub | H("cert", parent_cert),      # 直接挂在 Root 下的证书填 ik_pub
+  holder:  { sig_pub, kem_pub },                  # 持有者本地生成；kem_pub 只用于接收链尖
+  k,                                              # 窗口粒度：设备 16（= inbox epoch），Agent 8
+  w_first, w_last,                                # 有效窗口 [w_first, w_last]，单位 2^k slot
+  anchor:  { epoch: E, anchor_root, h_slot },     # finalized checkpoint，h_slot = 其区块 slot
+  perms: {
+    delegate: u8,                                 # 还能往下签几层；0 = 不能签子证书
+    read:   { all: bool, mailboxes, from_filter, body: bool, hist_from_e, max_msgs },
+    search: bool, send: bool, log: bool
+  },
+  pk_root                                         # RFC 6962 MTH(leaf_{w_first..w_last})
 }
-grant_hash = H("grant", grant)                          # 不含 sig
-sig = SIG(parent_signer, "grant", grant)
+cert_hash = H("cert", cert)                       # 不含 sig
+sig       = SIG(signer(parent), "cert", cert)     # signer(Root) = IK，否则 = parent.holder.sig
+start     = w_first << k
+not_after = (w_last + 1) << k                     # 截止时间
 ```
 
-签发方是设备（`perms.grant_short`），或者是具备 `can_delegate` 的父 Agent。
+**Root** 视为一张虚拟证书：窗口无限、权限全开、`delegate = 255`、没有 anchor，签名者是 IK，父秘密为 `K_cert = KDF(RS, "cert")`。
 
-**约束**：
+| 角色 | 父 | k | 典型窗口 | 典型 perms |
+|---|---|---|---|---|
+| 设备 | Root（登录仪式） | 16 | `[e, e+1]`，即 2 个 inbox epoch，9.1–18.2 天 | `delegate:2, read.all, search, send, log` |
+| Agent | 设备 | 8 | `[w, w+28]`，即 24 小时 | `delegate:0 或 1, read: 过滤条件, body?` |
+| 子 Agent | Agent | 8 | 不超过父证书 | 父证书权限的子集 |
+| 长期 Agent | Root（登录仪式） | 8 | 可以超过任何一台设备的寿命 | 同 Agent |
 
-- `grant.w_last` 不晚于签发设备的 `not_after_slot >> 8`，即 Agent 授权不能比签发它的设备活得更久。
-- 需要更长期的授权时，必须在登录仪式里由 IK 直接签发（`parent = ik_pub`）。
-
-### 12.2 派生
+### 12.2 派生（所有层级用同一套）
 
 ```
-parent_secret =
-  K_agent_dev                         # 设备签发
-  | deleg^{parent}_{c.w_last}         # 子授权：取父链在 c.w_last 处的委托分支
+secret(p) = K_cert                          # p = Root
+          | deleg^{p}_{pw}                   # 其余情况；pw = (c.not_after − 1) >> p.k
+                                             # 即父证书中包含子证书最后一个 slot 的那个窗口
 
-seed     = KDF(parent_secret, "agent/seed",
-               grant_hash_without_pk_root, agent.sig_pub, E, w_first, w_last, k;
+seed     = KDF(secret(p), "cert/seed",
+               H("cert", c \ {pk_root}), c.holder.sig_pub, E, k, w_first, w_last;
                salt = anchor_root)
-s_wlast  = KDF(seed, "agent/tip")
-s_{w-1}  = KDF(s_w, "agent/step", w)                  # w > w_first
-kem_w    = KDF(s_w, "agent/kem",  w)  → (sk_w, pk_w) = HPKE.DeriveKeyPair(kem_w)
-deleg_w  = KDF(s_w, "agent/deleg", w)                 # 只用于派生子授权
+s_wlast  = KDF(seed, "cert/tip")
+s_{w-1}  = KDF(s_w, "cert/step", w)                      # w > w_first
+kem_w    = KDF(s_w, "cert/kem",   w) → (sk_w, pk_w) = HPKE.DeriveKeyPair(kem_w)
+deleg_w  = KDF(s_w, "cert/deleg", w)                     # 只用于签子证书
 
-leaf_w   = SHA-256(0x00 ‖ u64be(w) ‖ pk_w)            # pk_w 固定 1216 B
-node     = SHA-256(0x01 ‖ Lt ‖ Rt)
-MTH      = RFC 6962 §2.1（按小于 n 的最大 2 的幂切分）
-proof    : index = w − w_first，size = w_last − w_first + 1
+leaf_w = SHA-256(0x00 ‖ u64be(w) ‖ pk_w)       # pk_w 固定 1216 B
+node   = SHA-256(0x01 ‖ Lt ‖ Rt)               # MTH 按 RFC 6962 §2.1
+proof  : index = w − w_first，size = w_last − w_first + 1
 ```
 
-- `grant_hash_without_pk_root` 是对去掉 `pk_root` 字段后的 grant 计算的哈希。原因是 `pk_root` 本身由这条链导出，不能反过来作为链的输入。
-- 交给 Agent 的东西：`NMC(ctx="grant/seed", origin=dev|agent, [agent.kem_pub]){ s_wlast }`，以及 grant 本身。
-- Agent 从 `s_wlast` 可以推出 `[w_first, w_last]` 范围内的所有密钥，推不出 `w_last` 之后的任何密钥。
-- 链也可以往前推到 `w_first` 之前，但那些窗口的公钥从不发布，所以无害。
-- 祖先能计算所有后代的密钥。这是设计使然，因为后代的 scope 一定嵌套在祖先之内。
-- 存储：一周约 197 个窗口，197 × 1216 B ≈ 239.6 KB，加上 Merkle 节点约 6.3 KB。
+- 签发方把 cert 和 `NMC(ctx="cert/seed", origin=cert, [holder.kem_pub]){ s_wlast }` 一起交给持有者。
+- 持有者能推出 `[w_first, w_last]` 内全部的 `kem_w` 和 `deleg_w`，推不出 `w_last` 之后的任何值。
+  - 所以它签出的子证书**在密码学上就不可能活得比它久**：父证书的截止时间之后，根本不存在可用的 `deleg`。
+  - 规则 R5 只是让验证方能提前拒绝这类子证书。
+- `pw` 只由子证书的截止时间决定，父持有者自己就能算出来。子证书的 k 可以比父证书小（窗口更细），但不能更大（R4）。
+- 祖先能算出所有后代的密钥。这是设计使然，因为后代的权限一定嵌套在祖先之内。
+- 存储：设备 2 个窗口，约 2.4 KB；一周的 Agent 约 197 个窗口，约 246 KB。
 
-**锚点的语义**（修正了审计指出的过度声称）：
+### 12.3 唯一的验证规则
 
-- **下界**：签名覆盖了无法预测的 `anchor_root`，所以授权不可能在 `h_slot` 之前签发。注意下界是 `h_slot`，而不是 `E × 32`：如果 epoch 起始那个 slot 是 missed slot，checkpoint 区块会更早。
-- **salt 的作用**：`salt = anchor_root` 只做域分离，第三方无法用它来验证什么。
-- **上界**：只能由验证方用自己的轻客户端确认 anchor 足够新。
-
-### 12.3 有效性与过期
+对证书 c 及其父证书 p（p = Root 时跳过与 anchor 相关的检查）：
 
 ```
-not_after(g) = (g.w_last + 1) << 8
-有效(g, s)   ⇔ g.w_first ≤ s>>8 ≤ g.w_last  ∧  ∀ a ∈ ancestors(g) ∪ {g}: a ∉ revoked
-过期(g, s)   ⇔ s ≥ not_after(g)
+R1  c.parent == H("cert", p)                     # p = Root 时：== ik_pub
+R2  VerifyStrict(signer(p), c.sig)
+R3  p.perms.delegate ≥ 1  ∧  c.perms.delegate < p.perms.delegate
+R4  c.k ≤ p.k  ∧  c.w_first ≤ c.w_last
+R5  start(c) ≥ start(p)  ∧  c.not_after ≤ p.not_after
+R6  c.perms ⊆ p.perms
+      # 布尔值只能 true→false；mailboxes 只能变小；from_filter 只能更严；
+      # max_msgs 只能变小；hist_from_e 只能变大
+R7  c.anchor.epoch ≥ p.anchor.epoch  ∧  start(c) ≥ (c.anchor.h_slot >> c.k) << c.k
+R8  （仅首次登记）c.anchor 有 LC 祖先证明（§13.2），且 now − c.anchor.h_slot ≤ 2^15
 ```
 
-- 过期判断只需一次比较，不需要访问链。
-- 撤销判断查的是集合：Worker 为每个授权维护一个 `revoked_closure` 位，撤销时沿后代级联置位。所以入站时每封邮件对每个授权仍然只需 O(1) 判断。
+从 Root 到 c 的整条链逐级应用 R1–R7。R8 只在一张证书新登记时检查一次。所以长期有效的父证书不会因为自己的 anchor 变旧而拖累子证书。
 
-### 12.4 登记与父子验证
-
-授权通过 `grant_add` 写入签名日志（§6.2）。子授权 c 相对父授权 p 必须同时满足：
+**截止时间沿链传递**：由 R5 可得 `c.not_after ≤ p.not_after ≤ …`，也就是说**整条链的有效期就等于叶子证书的有效期**。运行时判断任意一张证书：
 
 ```
-c.parent == H("grant", p)        ∧  Ed25519.VerifyStrict(p.agent.sig_pub, c.sig)  ∧ p.scope.can_delegate
-c.anchor.epoch ≥ p.anchor.epoch
-p.w_first ≤ c.w_first ≤ c.w_last ≤ p.w_last
-c.w_first ≥ c.anchor.h_slot >> 8
-c.scope ⊆ p.scope                # 逐字段收窄；body 只能由 true 变 false；max_msgs 只能变小
-c.anchor 新鲜：verifier 的 LC 能证明 c.anchor 是某个已验证 finalized 头的祖先（§13.2），
-            且 now_slot − c.anchor.h_slot ≤ 2^15（约 4.5 天）
+有效(c, s) ⇔ start(c) ≤ s < c.not_after  ∧  ¬revoked*(c)
 ```
 
-- 新鲜度只在首次登记时检查。沿父链复验时只验签名、窗口和 scope，不再要求父 anchor 仍然新鲜。这样长期父授权不会让子授权失败。
-- 线性论证：如果 sync committee 诚实，finalized 链就是线性的。`c.anchor.epoch ≥ p.anchor.epoch`，并且两者都能被证明是已验证头的祖先，那么 c 的锚点就是 p 锚点的后代。这依赖 sync committee 的诚实假设，不是经济最终性：sync committee 签冲突头不会被罚没。
-- Agent 自主子委托不需要用户在线。Agent 自己把 `grant_add` 条目（由父 Agent 签名）提交给 Worker，Worker 验证后追加到日志。客户端上线后沿父链验到设备证书或 IK，复核这些条目。
+这只需要一次区间比较加上一个标志位。`revoked*` 是撤销集合沿后代方向的闭包，Worker 在处理撤销时级联置位。运行时既不用回看祖先的时间，也不用访问链。
 
-### 12.5 历史邮件
+**锚点语义**：
 
-- **授权签发前已有的邮件**：签发设备按 scope 和 `max_msgs`，给 `pk_{w_first}` 追加收件人条目。
-- **子授权**：由父 Agent 从自己能解开的邮件中追加，范围不超过父授权的 scope。
-- **补发**：签发后到达、但入站时 `agent_ok = false` 的邮件，由在线设备按 `pending_rewrap` 补上（§7）。
-- **约束强度**：`max_msgs` 和 `from_filter` 只靠 Worker 和设备执行，密码学上真正强制的只有 `w_last` 上界。
+- 下界：签名覆盖了事先无法预测的 `anchor_root`，所以证书不可能早于 `h_slot` 签发。下界是 `h_slot` 而不是 `E × 32`，因为 epoch 起点可能是 missed slot。
+- `salt = anchor_root` 只做域分离，第三方不能用它验证任何东西。
+- R7 加上两个锚点都有 LC 祖先证明，可以推出子证书锚点晚于父证书锚点。这依赖 sync committee 诚实，不是经济最终性。
 
-### 12.6 撤销
+### 12.4 证书的用途
 
-- 设备或父 Agent 写入 `grant_revoke(grant_hash)`。Worker 立即对它和所有后代级联置位，并删除 `grant/{h}/` 下的公钥。
-- 局限：Agent 已持有到 `w_last` 为止的全部私钥，撤销前已经加密给它的邮件仍然可读（L4）。
-- 扩展（v3）：链上撤销合约，由轻客户端读取。
+凡是需要判断"谁有权做这件事"的地方，都只认证书：
+
+| 用途 | 要求 |
+|---|---|
+| 入站时加密给它（§7） | 有效，且 `read` 的过滤条件匹配。`read.all` 的证书不在这里加密，改为通过 INBOX_e 读取 |
+| 接收 INBOX/INDEX/DKIM 材料（§4.2） | 分别需要 `read.all` / `search` / `send`。属于 epoch e 的材料封装给 `pk_w`，其中 `w = (e << 16) >> k` |
+| 打开棘轮会话、释放能力（§9） | 有效；`cap/search` 需要 `search`，`cap/dkim` 和 `cap/send` 需要 `send` |
+| 写日志（§6.2） | 有效，且有 `log` |
+| NMC 来源签名（§5） | 有效。`origin = { kind: "cert", signer: cert_hash[0..16] }` |
+| 签子证书 | 满足 R3 |
+
+材料按窗口封装后，设备在窗口 e 的密钥只能打开 epoch e 的材料包，到期之后新 epoch 的包它根本解不开。于是"设备到期退出登录"和"Agent 到期失效"变成了同一个密码学事实。
+
+### 12.5 登记与撤销
+
+- **登记**：新证书由签发者自己提交日志条目 `cert_add { cert, sig, lc_proof }`，Agent 子委托不需要用户在线。Worker 按 R1–R8 预检，这只是便利，不作为安全依据；客户端会沿链一路复核到 IK。
+- **撤销**：`cert_revoke(cert_hash)` 可以由目标的任意一个祖先签发，包括在登录仪式里由 IK 签发。撤销后整棵子树级联失效。设备的提前撤销就是走这一条。
+- **局限（L4）**：已经交出去的材料收不回来。撤销只能阻止之后的加密和能力释放。
+- **扩展（v3）**：链上撤销合约，由 LC 读取。
+
+### 12.6 历史邮件
+
+- **`read.all` 证书**：登录仪式时，把 `hist_from_e` 及之后各 epoch 的 INBOX/INDEX 私钥封装给 `pk_{w_first}`。
+- **过滤型证书**：签发者从自己能读的邮件里，按 `read` 过滤条件和 `max_msgs` 给 `pk_{w_first}` 追加收件人条目。
+- **补发**：入站时因 `agent_ok = false` 漏掉的邮件，由在线的 `read.all` 证书按 `pending_rewrap` 补上。
+- **约束强度**：密码学上真正强制的只有截止时间和 `body`（因为 meta 和 body 用独立的 DEK）。过滤条件和 `max_msgs` 只靠 Worker 和签发者执行。
 
 ---
 
@@ -786,7 +803,7 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 | 存储机密性 | ✅ 静态数据不可读（入站需写入时诚实 L1；定时发送暂存除外 L2） | 限于 scope 和窗口 / 限于设备 horizon | HPKE + NMC |
 | 后量子（先截获后解密） | ✅ | ✅ | MLKEM768-X25519，含棘轮握手 |
 | 收件人之间一致 | ✅ | ✅ | commit |
-| 客户端对象的来源与完整性 | ✅ 无法伪造 | ✅ | `dev` 签名 trailer |
+| 客户端对象的来源与完整性 | ✅ 无法伪造 | ✅ | `cert` 签名 trailer |
 | 入站邮件完整性 | 首读背书之后 ✅；之前 ❌（L1） | 同左 | `endorse` |
 | 防降级 | ✅ | ✅ | 签名白名单 + SW 记录的版本单调 |
 | 防回滚 | 检测（本地最大 seq + 日志链） | — | §6 |
@@ -805,7 +822,7 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 
 ## 16. 待补充
 
-- [ ] CDDL：base、log entry、dev_cert、grant、cap、NMC header 与 trailer
+- [ ] CDDL：base、log entry、cert、cap、NMC header 与 trailer
 - [ ] JMAP 扩展规范：capability 对象、`NmSession/*`、`NmCap/*` 的请求和错误类型，以及 `Email` 的服务端可见属性子集
 - [ ] 测试向量：NMC（两种套件，加 trailer）、授权链与 RFC 6962 证明、棘轮 3 步、DKIM 周期与 selector、设备证书
 - [ ] SW 规范：`release.json` 格式、缓存策略、`updatefound` 检测流程、CSP 全文、Rekor 可选校验
