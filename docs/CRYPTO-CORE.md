@@ -37,7 +37,7 @@
 
 在"平台不可信"的前提下，以下限制任何方案都绕不开：
 
-- **L0 代码交付**。客户端是 Web SPA，由 Service Worker 对照 GitHub Release 的 digest 和 release_key 签名做校验（§3.2）。首次加载是 TOFU，之后平台替换代码只能被检测，无法被阻止（W1–W5）。Worker 运行的代码无法远程证明。
+- **L0 代码交付**。日常客户端是平台源上的 Web SPA，由 Service Worker 对照 GitHub Release 的 digest 和 release_key 签名做校验（§3.2）。它在首次加载和每次 SW 更新时都是 TOFU，对**定向替换**既不可检测也不可阻止。所以接触 Root 的登录仪式只在独立源（GitHub Pages）上执行（§3.2、§4.2），平台源的代码最多影响当前设备证书 horizon 内的材料。Worker 运行的代码无法远程证明。
 - **L1 入站明文**。SMTP 投递到 Worker 时是明文。入站邮件的机密性和完整性取决于写入那一刻 Worker 是否诚实。
 - **L2 外发明文**。外发 MIME 以明文经过 Worker 和中继，包括定时发送期间暂存的已签名 MIME（§11.5）。
 - **L3 释放期内存**。能力释放期间，平台运行时可以读取 Worker 内存，包括 WASM 线性内存。WASM 句柄模型只是防误用的卫生措施，不是对平台的安全边界。
@@ -66,7 +66,8 @@
 | J1 | 协议 | JMAP（RFC 8620 / 8621）+ WebSocket（RFC 8887）+ NerdMail 扩展 `urn:nerdmail:params:jmap:crypto` |
 | J2 | DKIM 签名位置 | Worker 端，每封邮件按需释放单个周期的密钥 |
 | J3 | 代码来源 | Web SPA；Service Worker 通过 `api.github.com` 读取 Immutable Release 的 asset digest，并验证 release_key 签名 |
-| J4 | 设备密钥 | 由 IK 签发，带过期时间；到期即退出登录；设备不持有 Root Seed |
+| J4 | 设备密钥 | 设备与 Agent 统一为带截止时间的子证书（§12）；到期即退出登录；设备不持有 Root Seed |
+| J5 | 仪式源 | 登录仪式只在独立源 `ceremony.<domain>`（GitHub Pages，DNS 不在平台）执行；Root Passkey 的 RP ID 绑定该源 |
 | ◇ | DKIM 周期 | `d = 13`（27.3 小时） |
 | ◇ | 吊销宽限 | `G_REV = 2^16` slot（9.1 天） |
 | ◇ | 设备寿命 | 对齐到 inbox epoch，`not_after = (e + 2) << 16`，即 9.1–18.2 天 |
@@ -170,46 +171,53 @@ H(type, obj)        := SHA-256(CBOR(["nm/v1/h/" ‖ type, obj]))
 
 **Web SPA + Service Worker 校验**
 
-客户端是普通的 Web SPA，从平台域名加载。信任根是 Service Worker `sw.js`：
+日常客户端是普通的 Web SPA，从平台域名加载。校验由 Service Worker `sw.js` 完成：
 
 ```
-sw.js（自包含：内置 release_key 公钥、仓库名、一个纯 JS SHA-256，不依赖任何其他代码）
+sw.js（自包含：内置 release_key 公钥、仓库名、纯 JS 的 SHA-256 与 Ed25519 验证，不依赖其他代码）
 
-install:
-  rel   = fetch("https://api.github.com/repos/<owner>/<repo>/releases/latest")   # CORS，免鉴权
-  man   = fetch(rel.assets["release.json"].browser_download_url)
-  check   SHA-256(man) == rel.assets["release.json"].digest
-  check   Ed25519.Verify(release_key, man.sig)          # 双签：GitHub 与 release_key 都要对
+check()   # 在 activate 和每次 fetch 唤醒时调用；上次检查时间持久化在 IndexedDB，间隔 ≥ 1 小时
+  rel   = fetch("https://api.github.com/repos/<owner>/<repo>/releases/latest")   # 带 CORS，免鉴权
+  d     = rel.assets["release.json"].digest
+  man   = fetch(任意镜像: 平台 /_release/<ver>/release.json | GitHub Pages | CDN)
+          # 不用 browser_download_url：它会跳转到 release-assets 域，该域不返回 CORS 头
+  check   SHA-256(man) == d
+  check   Ed25519.Verify(release_key, man.sig)          # 双签：GitHub digest 和 release_key 都要通过
   check   man.version ≥ 本地记录的最高版本               # 防降级
   for a in man.artifacts:
-      body = fetch(a.path)                               # 来源随意：平台、GitHub、CDN
-      check SHA-256(body) == a.sha256  → 写入 Cache Storage
-  任一失败 → 不激活，保留旧版本
+      body = fetch(a.path)                               # 来源不限
+      check SHA-256(body) == a.sha256 → 写入新的 Cache "v<ver>"
+  全部通过 → 原子地把当前版本指针切换到 "v<ver>"；任一失败 → 保留旧版本
 
-fetch（作用域内全部请求）:
-  导航 / 脚本 / wasm / 样式  → 只从已校验的 Cache 响应；未知路径 → 403
-  JMAP API（/jmap/*）        → 直通网络，并去掉响应中的 Clear-Site-Data
+fetch（作用域内的全部请求）:
+  导航 / 脚本 / wasm / 样式  → 只从当前已校验版本的 Cache 响应；未知路径返回 403
+  JMAP API（/jmap/*）        → 直通网络
   响应附加 CSP: default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
-               connect-src 'self' https://api.github.com wss://<host>; frame-ancestors 'none'
+               connect-src 'self' wss://<host>; base-uri 'none'; form-action 'none';
+               frame-ancestors 'none'
 ```
 
-- **频率**：每次 SW 唤醒最多查一次 GitHub API，结果缓存 1 小时。未鉴权的 API 每个 IP 每小时限 60 次，这个用量足够。
-- **离线**：GitHub 不可达时继续使用已校验的缓存版本，不会降级为未校验代码。
-- **Rekor**：SW 可以额外拉取 `/repos/<owner>/<repo>/attestations/sha256:<d>`，在 WASM 内验证 Sigstore bundle。v2 作为可选项，release_key 签名是必需项。
+- sw.js 是自包含的，换版本时它自身的字节不变。所以版本更新靠 `check()` 切换缓存完成，**不依赖** SW 的 install 事件。
+- **频率与限额**：未鉴权的 GitHub API 每个 IP 每小时限 60 次。在共享 NAT 下这个额度可能被耗尽：首次安装时如果失败要明确提示，已安装的版本继续使用缓存。
+- **离线**：GitHub 不可达时继续使用已校验的缓存版本，绝不降级为未校验的代码。
+- **Rekor**：SW 可以额外拉取 `/repos/<owner>/<repo>/attestations/sha256:<d>` 验证 Sigstore bundle。v2 中这是可选项，release_key 签名是必需项。
 
-**SW 模型的固有弱点**（相对浏览器扩展；平台控制整个源）
+**SW 模型的固有弱点**（平台控制整个源）
 
-| # | 弱点 | 后果 | 缓解 |
-|---|---|---|---|
-| W1 | **首次访问是 TOFU**：第一次加载的 `sw.js` 来自平台 | 平台对新设备下发恶意 SW，之后的所有校验都是假的 | 首次登录前，用户在 GitHub 上核对 `sw.js` 的 sha256；登录页同时显示本地算出的值（这个值本身也由平台提供，只是方便人工比对） |
-| W2 | **平台可以随时推送新的 `sw.js`**：浏览器的 SW 更新检查绕过 SW 自身，旧 SW 无法拦截 | 恶意 SW 可以替换已校验的版本 | 被控页面监听 `updatefound`，拉取新脚本并与 `man.sw_sha256` 比对。不一致时立即调用 `nm_wipe_all()`、删除本地封装包并告警。这只能**检测**，不能阻止 |
-| W3 | **强制刷新（Shift+Reload）会绕过 SW** | 页面直接由平台提供 | 设备材料在 IndexedDB 中用 Passkey PRF（UV 必须）封装，恶意页面必须先骗用户做一次 Passkey 验证 |
-| W4 | **`Clear-Site-Data` 和清除站点数据会删掉 SW** | 回到 W1 | 对已登录设备：本地封装包消失后，客户端会要求重新执行登录仪式，用户应把这当成异常 |
-| W5 | **页面是同源的** | 平台注入的任何同源脚本都能读写 IndexedDB 和 Cache | 只能靠 CSP 和 SW 拦截；W2–W4 一旦发生，这道屏障失效 |
+| # | 弱点 | 后果 |
+|---|---|---|
+| W1 | **首次访问是 TOFU**：第一次加载的 `sw.js` 来自平台 | 平台可以给新设备下发恶意 SW |
+| W2 | **SW 更新同样是 TOFU**：浏览器拉取 SW 脚本时带 `Service-Worker: script` 请求头，平台可以只对这类请求下发恶意脚本，对页面自己的 fetch 返回正版；页面也读不到当前 controller 的真实字节 | 定向替换**不可检测**。基于 `updatefound` 的比对只能发现非定向的错误部署 |
+| W3 | **强制刷新（Shift+Reload）会绕过 SW** | 页面直接由平台提供 |
+| W4 | **`Clear-Site-Data` 在浏览器网络层处理**，SW 去不掉这个头；平台可以在任何绕过 SW 的请求上下发它 | SW 和本地材料被删除，回到 W1。无法阻止，只能事后发现（客户端会要求重新登录） |
+| W5 | **页面同源** | 平台注入的同源脚本能读写 IndexedDB 和 Cache |
 
-结论：SW 方案把信任从"每次加载都信平台"降到"首次加载信平台，之后可检测"。它不等于独立分发。是否把 SPA 托管到平台以外的源，见 §17 Q6。
+**结论与边界**：平台源的 SPA 必须被视为"可能被平台控制的代码"。限制损害范围靠的是两条结构性设计，而不是 SW：
 
-- 平台域名只用于 JMAP API 和静态资源中转；所有可执行代码必须经过 SW 校验。
+1. 平台源**永远接触不到 RS**：登录仪式只在独立源上执行，Root Passkey 的 RP ID 也绑定在那个源上，平台源的页面在密码学上就拿不到 Root 的 PRF 输出（§4.2）。
+2. 平台源上的设备证书带截止时间：它被攻破后，损害限于这张证书在 horizon 内持有的材料（§4.5、§15）。
+
+**仪式源**：`ceremony.<domain>` 由同一个 Actions 部署到 GitHub Pages，域名的 DNS 不在平台手里。它同样用上面的 SW 加 GitHub digest 校验，但它的 TOFU 信任的是 GitHub，而不是平台。
 
 **Worker**
 
@@ -251,7 +259,7 @@ next(n, label):
   state    = t[0..64] ; out = t[64..64+n] ; ctr += 1
 ```
 
-- `pers` 在客户端取 `KDF(DEV_sk, "drbg-pers")`，在 Worker 端为空。
+- `pers` 在客户端取 `KDF(holder.sig 私钥, "drbg-pers")`，在 Worker 端为空。
 - 这个 DRBG 只防宿主 RNG 的质量问题，**不防平台**。平台同时控制 Worker 的熵源和代码。
 
 **导出 ABI**（句柄式）
@@ -304,13 +312,15 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
 │       NMC(ctx="key/root-pk", key = KDF(PRF_out, "root-kek", cred_id)) 存 R2
 │       PRF_out = WebAuthn PRF(salt = H("prf", gen))，userVerification = "required"
 │
-├─ IK       Ed25519   ← KDF(RS, "ik")           签发设备证书、清单基线、长期授权
+├─ IK       Ed25519   ← KDF(RS, "ik")           签发 Root 直签证书（设备 / 长期 Agent）、清单基线、仪式内撤销
 ├─ ARCH     HPKE KEM  ← DeriveKeyPair(KDF(RS, "archive"))  所有 epoch 私钥的备份收件人与兜底收件人
+├─ rot      u32       写在基线里；每次撤销持有共享材料的证书时 +1（§12.5）
 ├─ K_dkim   32 B      ← KDF(RS, "dkim")         DKIM 周期种子根
 ├─ K_cert   32 B      ← KDF(RS, "cert")         所有子证书（设备 / Agent）的派生根（§12）
-├─ K_dns    —         DNS API Token，以 NMC(ctx="key/dns") 封装给 ARCH 与具备 send 权限的证书
+├─ K_dns    —         长期 DNS API Token，只封装给 ARCH，只在仪式中使用（perms.dns 仅 Root 拥有）
+│  └ K_dns_c  —         每张设备证书一个受限 token：只能改 `_domainkey` TXT，过期时间 = cert.not_after（§11.6）
 │
-├─ INBOX_e / INDEX_e  HPKE KEM，随机生成，封装给 ARCH（"key/backup"）与覆盖 epoch e 的证书窗口
+├─ INBOX_e / INDEX_e  HPKE KEM，随机生成（按 rot 区分），封装给 ARCH（"key/backup"）与覆盖 epoch e 的 R9 证书窗口
 ├─ RSA_P              RSA-2048，登录仪式时批量预生成，封装给 ARCH 与具备 send 权限的证书
 └─ 子证书（§12）      设备与 Agent 统一：holder 密钥在本地生成，窗口密钥由父秘密派生
 ```
@@ -319,23 +329,24 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
 
 ### 4.2 登录仪式（唯一需要 RS 的时刻）
 
-1. Service Worker 已激活，并且当前版本通过了发布校验（§3.2）。页面确认 `navigator.serviceWorker.controller` 存在，且其脚本哈希与 `sw_sha256` 一致，否则拒绝开始仪式。
+1. 仪式只在独立源 `ceremony.<domain>`（J5，GitHub Pages）上执行，平台源的页面一律不得请求 Root 的 PRF。Root Passkey 的 RP ID 就是这个源，所以平台源即使完全被控，在密码学上也拿不到 `PRF_out`。仪式页通过 §3.2 的 SW 校验后，在本地生成设备 holder 密钥，然后把结果（证书、封装包）通过 JMAP 写回。日常 SPA 只接收这些结果，不参与仪式。
 2. 用户通过 Passkey PRF（UV 必须）解开 `key/root-pk`，或者输入助记词。RS 只进入 WASM。
 3. 派生 IK、ARCH、K_dkim、K_cert。
 4. 设备本地生成 holder 密钥。IK 以 Root 身份签发一张设备证书（§12.1）：`k = 16, w_first = e, w_last = e + 1`，`anchor` 取客户端 LC 的最新 finalized checkpoint，`perms = { delegate: 2, read.all, hist_from_e, search, send, log }`。然后从 `K_cert` 派生出它的窗口链（§12.2）。
+   定义 `P_exp = (cert.not_after >> 13) − 1`，即截止前的最后一个 DKIM 周期。
 5. **预备期限内的材料**，horizon = 设备证书的 `not_after`：
    - 为 `e .. e+1` 补齐 INBOX_e 和 INDEX_e，新生成的封装给 ARCH。
-   - 为 `P_now .. P_exp + 1` 补齐 DKIM 材料：`ed_seed_P` 由派生得到，`RSA_P` 新生成并封装给 ARCH。
-   - 通过 `K_dns` 发布这些周期的 DKIM selector（§11.2）。
+   - 为 `P_now .. P_exp + 1` 补齐 DKIM 材料：`ed_seed_P` 由派生得到，`RSA_P` 新生成并封装给 ARCH。`P_exp + 1` 只发布 selector、只封装给 ARCH，作为下次仪式的预热。
+   - 通过 `K_dns` 发布这些周期的 DKIM selector（§11.2），并新建本证书专用的 `K_dns_c`（§11.6）。
 6. **按窗口封装**（§12.4）：
-   - epoch e 的 INBOX/INDEX 私钥，以及落在 epoch e 内的 DKIM 周期材料，都封装给证书窗口 `pk_e`。
+   - 按 §12.4 的映射：epoch e 的 INBOX/INDEX 私钥，以及 `P_now..P_exp` 中落在 epoch e 内的 DKIM 材料，都封装给证书窗口 `pk_e`。
    - 早于 `w_first` 的历史 epoch（从 `hist_from_e` 开始），统一封装给 `pk_{w_first}`。
-   - `K_dns` 封装给 `pk_{w_first}`。
+   - `K_dns_c` 封装给 `pk_{w_first}`。长期 `K_dns` 永不下发。
    - 链尖 `s_wlast` 封装给 holder 的 `kem_pub`。
 7. IK 签发新的清单基线（§6），然后在 WASM 内清零 RS、IK、ARCH、K_dkim、K_cert。
 8. 设备持久化 holder 私钥、`s_wlast` 和上述封装包。静态存储用设备本地 Passkey 的 PRF 派生的 KEK 再包一层，每次解锁都要 UV。
 
-**风险**：仪式期间 RS 在设备内存里。仪式设备一旦被入侵，等于 Root 泄露，所以仪式应在可信设备上做。
+**风险**：仪式期间 RS 在仪式页的内存里。仪式设备本身一旦被入侵（恶意软件、浏览器漏洞），就等于 Root 泄露，所以仪式应在可信设备上做。仪式源的代码完整性依赖 GitHub 和 release_key，而不依赖平台。
 
 ### 4.3 到期与退出
 
@@ -345,20 +356,20 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
   - 客户端执行 `nm_wipe_all()`，删除本地封装包，回到登录界面；
   - Worker 拒绝该证书的握手和日志写入；
   - 它签出的所有子证书（Agent）也同时到期，因为 R5 保证子证书的截止时间不晚于它。
-- 密码学上的保证：设备证书的窗口链没有超出 `w_last` 的密钥，而之后 epoch 的材料只封装给之后的窗口，所以到期后的新材料在密码学上就与它无关。
+- 到期保证的来源：设备证书的链在 `w_last` 之后没有窗口，而 epoch e+2 及之后的材料只会封装给未来的证书。所以只要**封装方遵守 R5 和窗口映射**（仪式页、签发者，入站时则是 Worker），到期后的新材料就与它无关。窗口分钥本身不提供前向安全：持有者拿着 `s_wlast` 可以一次推出所有窗口。
 - 不能保证的：设备在到期前已经拿到的材料无法收回（L4）。客户端会主动擦除，但无法强制。
-- 提前撤销：IK（在登录仪式中）或任意祖先写入 `cert_revoke`，整棵子树级联失效（§12.5）。
+- 提前撤销：IK（在登录仪式中）或任意祖先写入 `cert_revoke`，整棵子树级联失效（§12.5）。持有共享材料（INBOX/INDEX/DKIM/DNS）的证书被撤销时，必须同时执行共享材料轮换。
 
 ### 4.4 无人登录时的兜底
 
 - 如果当前 epoch 没有已发布的 INBOX 公钥（所有设备都过期，长期无人登录），Worker 把入站邮件只封装给 `ARCH`。下次登录仪式时解包，再重新封装给新设备。
-- 如果 DKIM 周期用完，就无法发信。客户端在 `P_exp` 前 2 个周期提醒用户重新登录。
+- 如果 DKIM 周期用完，就无法发信。客户端在 `P_exp` 前 2 个周期（约 2.3 天）提醒用户重新登录。
 
 ### 4.5 取舍（C5）
 
 - 凭助记词可以恢复全部历史。
-- **单台设备泄露只影响它持有的 epoch 和 DKIM 周期**。这在 v2 中成立，因为设备不持有 RS。
-- `retire(e)`：删除 epoch e 的 ARCH 备份和所有设备副本。删除后这段历史获得真正的前向安全，但永久无法解密。
+- **单台设备泄露的范围** = `hist_from_e` 之后的全部历史 INBOX/INDEX + horizon 内的 epoch 与 DKIM 周期 + 该证书的 `K_dns_c` 作用域（只有 DKIM TXT）。设备不持有 RS、IK 和长期 `K_dns`。想缩小历史暴露面，就把 Q4 的 `hist_from_e` 设成最近 N 个 epoch。
+- `retire(e)`：只能在仪式中由 IK 执行。删除 epoch e 的 ARCH 备份和所有证书副本，写入基线。删除后这段历史获得真正的前向安全，但永久无法解密。
 
 ---
 
@@ -370,7 +381,7 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
 | `mail/meta`、`mail/body` | 已发送 / 草稿 | `cert` |
 | `idx/delta` | 入站索引增量 | `ingest` |
 | `idx/shard` | 压实后的索引分片 | `cert` |
-| `key/*`、`dkim/rsa` | 密钥封装 | `cert`（仪式中由 IK 签发的设备证书） |
+| `key/*`、`dkim/rsa` | 密钥封装 | `cert`（本次仪式新签设备证书的 holder）；Root 签名时 `signer = H("kid", ik_pub)[0..16]` |
 | `cap`、`cap/resp` | 能力消息（对称模式，§9） | 会话 |
 | `cert/seed` | 子证书链尖 | `cert`（签发者） |
 
@@ -384,13 +395,14 @@ header (CBOR map, 进入 AAD 与 commit):
   6 salt bstr32     7 commit bstr32
   8 origin { kind: "ingest"|"cert"|"session", signer: bstr16 | null }
   9 pad   "padme"
+  10 s_created u64                                # 创建时的 slot；进入 AAD、commit 与 digest
 recipients (CBOR array, 不进入 AAD，可追加):
   { kid, kem:0x647A, kdf:0x0001, aead:0x0003, enc: bstr1120, ct: bstr48 }
 payload: chunk_0 ‖ … ‖ chunk_last          （每块 = 密文 ‖ 16 B tag）
 trailer (CBOR map):
   1 digest  = H("payload", [SHA-256(header), tag_0, …, tag_last])
   2 sig     = SIG(signer_sk, "nmc", digest)       # origin=cert 时必需
-  3 endorse = [{ dev_kid, sig }]                  # 设备首次阅读后追加（§8）
+  3 endorse = [{ signer: cert_hash[0..16], sig }]  # 设备首次阅读后追加（§8）
 ```
 
 ### 5.2 派生
@@ -420,7 +432,7 @@ wrap: HPKE.SealBase(pk_R,
 4. 常量时间比较校验 `commit`（key commitment）。
 5. 逐块解密，并校验 `last` 标志和连续序号（防截断和重排）。
 6. 重新计算 `digest`。处理来源：
-   - `origin = cert`：验证 `sig`，签名者证书的整条链在 `s_created` 时必须有效（§12.3）。失败则拒绝。
+   - `origin = cert`：验证 `sig`，签名者证书的整条链在 `s_created` 时必须有效（§12.3），并且 `s_created` 不晚于该对象首次出现在日志或 JMAP `receivedAt` 的时刻加 δ（δ = 32 slot）。这样可以防止已过期或被撤销的 holder 倒签对象。失败则拒绝。
    - `origin = ingest`：没有签名。在 UI 中标为"平台断言的来源"。如果带有 `endorse`，验证后可视为"首次阅读后未被改动"。
 
 ### 5.4 性质与边界
@@ -440,7 +452,8 @@ wrap: HPKE.SealBase(pk_R,
 ```
 base = {
   v: 2, gen, seq,                       # gen = Root 代际；seq 单调递增
-  not_after_slot,                       # 基线时效 = 本次签发的设备证书中最晚的 not_after
+  not_after_slot,                       # 基线时效 = max(certs[*].not_after)，含长期 Agent
+  rot,                                  # 共享材料轮换计数（§12.5）
   ik_pub,
   release_pin: { sigstore_identity, release_key_pub, min_version },
   suites: [0x0002, 0x0001],
@@ -458,12 +471,18 @@ sig = SIG(IK, "manifest", base)
 
 ```
 entry = { prev: H("log", 上一条) , s, type, body }
-type ∈ { cert_add, cert_revoke, endorse_batch, retire }
-sig  = SIG(holder.sig, "log", entry)   # 签名证书在 entry.s 时有效，且具备 perms.log；cert_add 由签发者自己提交，不要求 log
+type ∈ { cert_add, cert_revoke, endorse_batch }       # retire 只在仪式中写入基线，不进日志
+sig  = SIG(signer, "log", entry)
+签名者要求：
+  cert_add     签发者（父证书的 holder），在 entry.s 时有效
+  cert_revoke  目标的任一祖先（含 IK），在 entry.s 时有效；不要求 log
+  endorse_batch 具备 perms.log 且有效的证书
+时间要求：entry.s ≥ prev.s，且 |entry.s − Worker 接收 slot| ≤ δ
 ```
 
 - **防回滚**：每个客户端在本地持久化自己见过的最大 `(gen, seq, log 长度, log_head)`。拿到更旧的版本即告警。多台设备会通过日志交叉校验。
 - 基线过了 `not_after_slot` 并且没有新的仪式时，客户端只接受只读操作。
+- 设备不是兄弟设备的祖先：丢失设备后的跨设备撤销 = 一次仪式（IK 签 `cert_revoke`，同时执行 §12.5 的共享材料轮换）。
 - Worker 冷启动时也会校验基线和日志，但这对平台**不构成安全措施**，只用来防止配置错误。
 - 可选扩展：把 `log_head` 定期写入链上或公开透明日志，借此检测平台对不同客户端展示不同的日志（分叉视图）。
 
@@ -473,7 +492,7 @@ sig  = SIG(holder.sig, "log", entry)   # 签名证书在 entry.s 时有效，且
 
 ```
 s = verifiedSlot()                                  # §13.1；失败 → agent_ok = false
-w = s >> 8 ; e = s >> 16
+e = s >> 16
 raw = await message.raw                             # 明文（L1）
 id  = random(16)
 
@@ -508,10 +527,11 @@ if !agent_ok: 记入 pending_rewrap/{id}               # 客户端上线后为�
 ### 9.1 握手
 
 ```
-W → C : NmSession/open   { pk_eph_W, nonce_W }               # 每连接新生成
+W → C : NmSession/open   { pk_eph_W, nonce_W, s_W, seq_W, log_head_W }   # 每连接新生成；后三项由 W 提供
+C     : 检查 |s_W − 本地 slot| ≤ 4，且 (seq_W, log_head_W) 不早于本地见过的最大值
 C → W : NmSession/open   { enc = HPKE.Encap(pk_eph_W), nonce_C, cert_chain, sig }
-TH    = H("ratchet", [ "NMR2", suite_set, ik_pub, base.seq, log_head,
-                       s, pk_eph_W, nonce_W, enc, nonce_C, H("cert", leaf_cert) ])
+TH    = H("ratchet", [ "NMR2", suite_set, ik_pub, seq_W, log_head_W,
+                       s_W, pk_eph_W, nonce_W, enc, nonce_C, H("cert", leaf_cert) ])
 sig   = SIG(leaf.holder.sig, "ratchet", TH)
 W     : 对 cert_chain 应用 §12.3 的 R1–R7，检查叶证书有效且未撤销、具备所请求能力需要的 perms，再验证 sig
 CK_0  = KDF(ss, "ratchet/ck0"; salt = TH)
@@ -553,7 +573,7 @@ cap = { t, n, ttl_ms, body }
    2. 在本地 WASM 中 HPKE 解包，得到这些分片的 DEK。未合并 delta 的 DEK 也一样处理。
    3. 通过 `cap/search` 只释放这些 DEK 和查询词。
    4. Worker 在内存中解封、求交集或并集，用 `RK_n` 加密返回 `[email_id]`，然后清零。
-4. **暴露面**：本次查询词，命中桶中所有词项的倒排表（约 1/B 的索引），以及所选 epoch 内全部未合并的 delta。INDEX_e 私钥从不离开设备。
+4. **暴露面**：本次查询词，命中桶中所有词项的倒排表（约 1/B 的索引），以及所选 epoch 内全部未合并的 delta。INDEX_e 私钥只发给满足 R9 的证书（`k = 16` 的设备级证书），从不交给平台，也不交给 Agent。
 5. **为什么不全部在本地查**：分片正文可能有几十 MB，而搜索请求通常来自移动端。客户端可以设置偏好"本地搜索"：直接下载分片在本地求交，平台什么都看不到，代价是流量。
 
 ---
@@ -564,10 +584,10 @@ cap = { t, n, ttl_ms, body }
 
 ```
 P            = s >> 13                                    # ≈ 27.3 小时
-ed_seed_P    = KDF(K_dkim, "dkim/ed25519", gen, P)
+ed_seed_P    = KDF(K_dkim, "dkim/ed25519", gen, rot, P)          # rot 撤销时 +1，旧周期种子随之作废
 RSA_P        = 登录仪式时预生成（§4.2），封装为 NMC(ctx="dkim/rsa", origin=cert, [ARCH, 覆盖周期 P 的 send 证书窗口])
-sel_ed(P)    = "nm" ‖ base32(H("sel", [gen, P, ed_pub])[0..5]) ‖ "e"
-sel_rsa(P)   = "nm" ‖ base32(H("sel", [gen, P, rsa_pub])[0..5]) ‖ "r"
+sel_ed(P)    = "nm" ‖ base32(H("sel", [gen, rot, P, ed_pub])[0..5]) ‖ "e"
+sel_rsa(P)   = "nm" ‖ base32(H("sel", [gen, rot, P, rsa_pub])[0..5]) ‖ "r"
 ```
 
 - selector 带上代际和公钥哈希。Root 重置后不会复用旧 selector，也就不会和 DNS 缓存冲突。
@@ -577,10 +597,10 @@ sel_rsa(P)   = "nm" ‖ base32(H("sel", [gen, P, rsa_pub])[0..5]) ‖ "r"
 
 | slot | 动作 | 执行方 |
 |---|---|---|
-| 登录仪式时 | 为 `P_now..P_exp+1` 批量发布 TXT，TTL = 300 | 设备（K_dns） |
+| 登录仪式时 | 为 `P_now..P_exp+1` 批量发布 TXT，TTL = 300 | 仪式（K_dns） |
 | B − LEAD 之前 | 确认 TXT 已在 ≥ 2 个公共解析器上可见 | 设备 |
 | [B, E_P) | Worker 用周期 P 的密钥签名 | Worker（按需释放） |
-| E_P + G_REV | 把 `sel_*(P)` 的 TXT 改为 `v=DKIM1; p=` | 任一在线设备；或由预签名的 DNS 变更队列执行（§11.6） |
+| E_P + G_REV | 把 `sel_*(P)` 的 TXT 改为 `v=DKIM1; p=` | 任一在线 send 设备（用 `K_dns_c`）；否则推迟到下次仪式 |
 | E_P + G_REV + G_PUB | 发布 `ed_seed_P` 和 `rsa_pkcs8_P` 到 `/.well-known/nerdmail/dkim/{gen}/{P}.json`，用于可否认性 | 任一在线设备 |
 
 - 签名有效期：每个周期签出的邮件在 TXT 吊销前至少还有 9.1 天可以验证，覆盖首投加重试（约 5 天）。邮件列表审核积压、事后转发这类场景会失败，这是可否认性的代价。
@@ -617,6 +637,7 @@ sel_rsa(P)   = "nm" ‖ base32(H("sel", [gen, P, rsa_pub])[0..5]) ‖ "r"
 ### 11.6 DNS 与离线容错
 
 - DNS 托管方必须与平台分离（L5），并启用 DNSSEC 和注册商锁。客户端每次登录时复核 `_domainkey`、MX、SPF、DMARC、CAA。
+- 两级 DNS 权限：长期 `K_dns` 只在仪式中解开；设备拿到的 `K_dns_c` 是在仪式中新建的受限 token，作用域只有 `_domainkey` TXT，过期时间等于 `cert.not_after`。设备泄露后，攻击者只能在 horizon 内改 DKIM TXT，改不了 MX、SPF、CAA。如果 DNS 提供方不支持这么细的 token，就不给设备 DNS 权限，吊销操作全部推迟到仪式中执行。
 - 轮换不依赖设备准时在线：登录仪式时已为整个 horizon 发布了 selector。
 - 吊销和私钥公开如果没有设备在线，就推迟到下一次登录执行。推迟只会让可否认性来得晚一些，不影响安全。
 
@@ -639,7 +660,7 @@ cert = {
   perms: {
     delegate: u8,                                 # 还能往下签几层；0 = 不能签子证书
     read:   { all: bool, mailboxes, from_filter, body: bool, hist_from_e, max_msgs },
-    search: bool, send: bool, log: bool
+    search: bool, send: bool, log: bool, dns: bool   # dns 只有 Root 拥有，任何证书都为 false
   },
   pk_root                                         # RFC 6962 MTH(leaf_{w_first..w_last})
 }
@@ -649,12 +670,12 @@ start     = w_first << k
 not_after = (w_last + 1) << k                     # 截止时间
 ```
 
-**Root** 视为一张虚拟证书：窗口无限、权限全开、`delegate = 255`、没有 anchor，签名者是 IK，父秘密为 `K_cert = KDF(RS, "cert")`。
+**Root** 视为一张虚拟证书：`k = ∞`（R4 恒满足）、`start = 0`、`not_after = ∞`、权限全开、`delegate = 255`、没有 anchor。签名者是 IK，父秘密为 `K_cert = KDF(RS, "cert")`，作为 NMC 来源时 `signer = H("kid", ik_pub)[0..16]`。
 
 | 角色 | 父 | k | 典型窗口 | 典型 perms |
 |---|---|---|---|---|
 | 设备 | Root（登录仪式） | 16 | `[e, e+1]`，即 2 个 inbox epoch，9.1–18.2 天 | `delegate:2, read.all, search, send, log` |
-| Agent | 设备 | 8 | `[w, w+28]`，即 24 小时 | `delegate:0 或 1, read: 过滤条件, body?` |
+| Agent | 设备 | 8 | `[w, w+28]`，即 24 小时 | `delegate:0 或 1, read: 过滤条件, body?`；不能有 read.all / search / send（R9、R10） |
 | 子 Agent | Agent | 8 | 不超过父证书 | 父证书权限的子集 |
 | 长期 Agent | Root（登录仪式） | 8 | 可以超过任何一台设备的寿命 | 同 Agent |
 
@@ -666,7 +687,7 @@ secret(p) = K_cert                          # p = Root
                                              # 即父证书中包含子证书最后一个 slot 的那个窗口
 
 seed     = KDF(secret(p), "cert/seed",
-               H("cert", c \ {pk_root}), c.holder.sig_pub, E, k, w_first, w_last;
+               H("cert-sans-root", c \ {pk_root}), c.holder.sig_pub, E, k, w_first, w_last;
                salt = anchor_root)
 s_wlast  = KDF(seed, "cert/tip")
 s_{w-1}  = KDF(s_w, "cert/step", w)                      # w > w_first
@@ -680,15 +701,18 @@ proof  : index = w − w_first，size = w_last − w_first + 1
 
 - 签发方把 cert 和 `NMC(ctx="cert/seed", origin=cert, [holder.kem_pub]){ s_wlast }` 一起交给持有者。
 - 持有者能推出 `[w_first, w_last]` 内全部的 `kem_w` 和 `deleg_w`，推不出 `w_last` 之后的任何值。
-  - 所以它签出的子证书**在密码学上就不可能活得比它久**：父证书的截止时间之后，根本不存在可用的 `deleg`。
-  - 规则 R5 只是让验证方能提前拒绝这类子证书。
+- **派生关系对第三方不可验证**：`pk_root` 只是一个被签名的 Merkle 根，没有人能检查子证书的 seed 是否真的来自 `deleg_pw`。父持有者完全可以用随机 seed 签一张证书。因此：
+  - "子证书不能比父证书活得久"靠 **R5** 强制。它在实践中成立，是因为封装方不会对截止时间之外的窗口封装材料（§12.4），而不是派生关系本身带来的密码学性质。
+  - `deleg` 派生提供的是**祖先可推导**（托管）：祖先能重算后代所有窗口的私钥，用于审计和恢复。
+  - 窗口分钥不提供前向安全，因为持有者拿着 `s_wlast` 就能推出所有窗口。它的作用是让封装方能按时间粒度选择收件公钥。
 - `pw` 只由子证书的截止时间决定，父持有者自己就能算出来。子证书的 k 可以比父证书小（窗口更细），但不能更大（R4）。
 - 祖先能算出所有后代的密钥。这是设计使然，因为后代的权限一定嵌套在祖先之内。
 - 存储：设备 2 个窗口，约 2.4 KB；一周的 Agent 约 197 个窗口，约 246 KB。
+- 公钥上传：签发者在 `cert_add` 时，把全部 `pk_w` 和 Merkle 节点上传到 `cert/{cert_hash}/pk/{w}`。Worker 和其他封装方使用前，都要用证明对照 `pk_root` 校验。
 
 ### 12.3 唯一的验证规则
 
-对证书 c 及其父证书 p（p = Root 时跳过与 anchor 相关的检查）：
+对证书 c 及其父证书 p。p = Root 时，只跳过 R7 的第一个合取项，R7 的第二个合取项和 R8 仍对 c 生效：
 
 ```
 R1  c.parent == H("cert", p)                     # p = Root 时：== ik_pub
@@ -697,10 +721,15 @@ R3  p.perms.delegate ≥ 1  ∧  c.perms.delegate < p.perms.delegate
 R4  c.k ≤ p.k  ∧  c.w_first ≤ c.w_last
 R5  start(c) ≥ start(p)  ∧  c.not_after ≤ p.not_after
 R6  c.perms ⊆ p.perms
-      # 布尔值只能 true→false；mailboxes 只能变小；from_filter 只能更严；
-      # max_msgs 只能变小；hist_from_e 只能变大
+      # 布尔值只能 true→false；mailboxes 只能变小；max_msgs 只能变小；hist_from_e 只能变大；
+      # from_filter 必须写成 p.from_filter ∧ extra，这样包含关系才可判定
 R7  c.anchor.epoch ≥ p.anchor.epoch  ∧  start(c) ≥ (c.anchor.h_slot >> c.k) << c.k
 R8  （仅首次登记）c.anchor 有 LC 祖先证明（§13.2），且 now − c.anchor.h_slot ≤ 2^15
+      # now 由提交方或 Worker 断言，事后无法复核；真正可复核的只有下界 h_slot
+R9  (c.perms.read.all ∨ c.perms.search) ⇒ c.k = K_INBOX
+      # epoch 级共享私钥只交给 epoch 粒度的证书，否则它会越过子证书的截止时间
+R10 c.perms.send ⇒ c.k = K_INBOX
+      # DKIM 周期材料（2^13）同理；更细粒度的 Agent 需要发信时，由父证书通过 cap 代签
 ```
 
 从 Root 到 c 的整条链逐级应用 R1–R7。R8 只在一张证书新登记时检查一次。所以长期有效的父证书不会因为自己的 anchor 变旧而拖累子证书。
@@ -726,24 +755,28 @@ R8  （仅首次登记）c.anchor 有 LC 祖先证明（§13.2），且 now − 
 | 用途 | 要求 |
 |---|---|
 | 入站时加密给它（§7） | 有效，且 `read` 的过滤条件匹配。`read.all` 的证书不在这里加密，改为通过 INBOX_e 读取 |
-| 接收 INBOX/INDEX/DKIM 材料（§4.2） | 分别需要 `read.all` / `search` / `send`。属于 epoch e 的材料封装给 `pk_w`，其中 `w = (e << 16) >> k` |
+| 接收 INBOX/INDEX/DKIM 材料（§4.2） | 分别需要 `read.all` / `search` / `send`（受 R9、R10 约束）。覆盖 slot 区间 `[a, b)` 的材料封装给 `pk_w`，其中 `w = max(c.w_first, a >> c.k)`，并且要求 `w ≤ c.w_last`、`b ≤ c.not_after`，否则不封装 |
 | 打开棘轮会话、释放能力（§9） | 有效；`cap/search` 需要 `search`，`cap/dkim` 和 `cap/send` 需要 `send` |
 | 写日志（§6.2） | 有效，且有 `log` |
 | NMC 来源签名（§5） | 有效。`origin = { kind: "cert", signer: cert_hash[0..16] }` |
 | 签子证书 | 满足 R3 |
 
-材料按窗口封装后，设备在窗口 e 的密钥只能打开 epoch e 的材料包，到期之后新 epoch 的包它根本解不开。于是"设备到期退出登录"和"Agent 到期失效"变成了同一个密码学事实。
+`b ≤ c.not_after` 这条要求保证任何共享材料都不会越过证书的截止时间。设备到期和 Agent 到期因此遵守同一条规则：之后的新材料不会再封装给它们。这条保证依赖封装方遵守规则；入站时封装方是 Worker，依赖 L1。
 
 ### 12.5 登记与撤销
 
 - **登记**：新证书由签发者自己提交日志条目 `cert_add { cert, sig, lc_proof }`，Agent 子委托不需要用户在线。Worker 按 R1–R8 预检，这只是便利，不作为安全依据；客户端会沿链一路复核到 IK。
-- **撤销**：`cert_revoke(cert_hash)` 可以由目标的任意一个祖先签发，包括在登录仪式里由 IK 签发。撤销后整棵子树级联失效。设备的提前撤销就是走这一条。
-- **局限（L4）**：已经交出去的材料收不回来。撤销只能阻止之后的加密和能力释放。
+- **撤销**：`cert_revoke(cert_hash)` 可以由目标的任意一个祖先签发，包括在登录仪式里由 IK 签发，不要求 `log` 权限。撤销后整棵子树级联失效。
+- **撤销只阻止之后的逐证书封装和能力释放**。对 epoch 级共享材料，撤销本身在密码学上无效：被撤销的设备仍然持有 INBOX_e、INDEX_e、DKIM 周期种子和 `K_dns_c`。所以撤销持有 `read.all`、`search` 或 `send` 的证书时，必须在仪式中执行**共享材料轮换**：
+  1. 对 `e_now` 到被撤销证书 `not_after` 之间的 epoch，生成新的 INBOX 和 INDEX 密钥（新 kid），写入新基线，并重新封装给其余有效证书。Worker 随即改用新公钥。
+  2. `rot += 1`：DKIM 种子和 selector 随之全部更换，RSA_P 也重新生成。
+  3. 吊销被撤销证书的 `K_dns_c`，并把旧 selector 的 TXT 置空。
+- **局限（L4）**：已经交出去的材料收不回来，撤销之前就能读的内容依然可读。
 - **扩展（v3）**：链上撤销合约，由 LC 读取。
 
 ### 12.6 历史邮件
 
-- **`read.all` 证书**：登录仪式时，把 `hist_from_e` 及之后各 epoch 的 INBOX/INDEX 私钥封装给 `pk_{w_first}`。
+- **`read.all` 证书**（按 R9 必然是 `k = 16`）：登录仪式时，把 `hist_from_e` 及之后各 epoch 的 INBOX/INDEX 私钥封装给 `pk_{w_first}`。
 - **过滤型证书**：签发者从自己能读的邮件里，按 `read` 过滤条件和 `max_msgs` 给 `pk_{w_first}` 追加收件人条目。
 - **补发**：入站时因 `agent_ok = false` 漏掉的邮件，由在线的 `read.all` 证书按 `pending_rewrap` 补上。
 - **约束强度**：密码学上真正强制的只有截止时间和 `body`（因为 meta 和 body 用独立的 DEK）。过滤条件和 `max_msgs` 只靠 Worker 和签发者执行。
@@ -800,7 +833,7 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 
 | 性质 | 对平台 | 对 Agent / 过期设备 | 依赖 |
 |---|---|---|---|
-| 存储机密性 | ✅ 静态数据不可读（入站需写入时诚实 L1；定时发送暂存除外 L2） | 限于 scope 和窗口 / 限于设备 horizon | HPKE + NMC |
+| 存储机密性 | ✅ 静态数据不可读（入站需写入时诚实 L1；定时发送暂存除外 L2；平台源 SPA 被控时限于该设备证书，L0） | 限于 scope 和窗口 / 限于设备 horizon | HPKE + NMC |
 | 后量子（先截获后解密） | ✅ | ✅ | MLKEM768-X25519，含棘轮握手 |
 | 收件人之间一致 | ✅ | ✅ | commit |
 | 客户端对象的来源与完整性 | ✅ 无法伪造 | ✅ | `cert` 签名 trailer |
@@ -808,14 +841,17 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 | 防降级 | ✅ | ✅ | 签名白名单 + SW 记录的版本单调 |
 | 防回滚 | 检测（本地最大 seq + 日志链） | — | §6 |
 | 公钥替换检测 | 事后检测 | — | 基线 + kid 校验 |
-| 到期后新邮件不可读 | 需写入时 Worker 诚实 | ✅ 密码学强制 | 哈希链 / 设备 horizon |
-| 防倒签授权 | 下界 ✅；新鲜度由客户端 LC 复核 | ✅ | 签名覆盖 anchor_root + LC 祖先证明 |
-| 设备泄露范围 | — | ≤ 该设备 horizon 内的 epoch 与 DKIM 周期 | §4 |
+| 到期后新邮件不可读 | 需写入时 Worker 诚实 | ✅（封装方遵守 R5 / §12.4；无新密钥可用） | 截止时间 + 窗口映射 |
+| 防倒签证书 | 下界 ✅；新鲜度由客户端 LC 复核 | ✅ | 签名覆盖 anchor_root + LC 祖先证明 |
+| 防倒签对象 / 日志 | 检测（`s_created` 与首次出现时刻比对） | ✅ | §5.3 / §6.2 |
+| 设备泄露范围 | — | `hist_from_e` 之后的全部历史 + horizon 内 epoch / DKIM + `K_dns_c`（仅 DKIM TXT） | §4.5 |
+| 撤销 | 逐证书封装立即停止；共享材料必须在仪式中轮换 | 同左 | §12.5 |
 | 搜索暴露 | ❌ 命中桶的倒排表 + 查询词（L3） | — | §10 |
 | DKIM 冒名窗口 | ≤ 单周期剩余时间 + G_REV（≈ 10.2 天，L3） | — | §11.3 |
 | DNS 劫持 | ❌ 需独立托管 + DNSSEC（L5） | — | §11.6 |
 | 历史邮件可否认性 | 部分 ✅：本域 DKIM 可否认；ARC / 中间方签名不可否认 | — | §11.2 |
-| 代码完整性（客户端） | 首次加载 TOFU；之后替换可检测、不可阻止（W1–W5） | — | §3.2 SW + GitHub digest |
+| 代码完整性（日常 SPA） | ❌ 首次与每次 SW 更新均为 TOFU，定向替换不可检测（W1–W5）；损害上限为当前设备证书 | — | §3.2 |
+| 代码完整性（仪式源） | ✅ 依赖 GitHub + release_key，不依赖平台 | — | §3.2 / J5 |
 | 代码完整性（Worker） | ❌ 不可证明（L3） | — | — |
 
 ---
@@ -825,7 +861,9 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 - [ ] CDDL：base、log entry、cert、cap、NMC header 与 trailer
 - [ ] JMAP 扩展规范：capability 对象、`NmSession/*`、`NmCap/*` 的请求和错误类型，以及 `Email` 的服务端可见属性子集
 - [ ] 测试向量：NMC（两种套件，加 trailer）、授权链与 RFC 6962 证明、棘轮 3 步、DKIM 周期与 selector、设备证书
-- [ ] SW 规范：`release.json` 格式、缓存策略、`updatefound` 检测流程、CSP 全文、Rekor 可选校验
+- [ ] SW 规范：`release.json` 格式、版本指针原子切换、仪式源与日常源的通信协议、CSP 全文、Rekor 可选校验
+- [ ] DNS 提供方受限 token 能力调研（`_domainkey` TXT 粒度 + 过期时间）
+- [ ] 共享材料轮换（§12.5）的完整流程与对正在入站邮件的切换语义
 - [ ] 依赖定稿；`rsa` 0.10 在 wasm32 上的签名耗时实测
 - [ ] Workers CPU 预算实测：入站（25 MB 邮件 × N 个 Agent 的封装）、发信、搜索
 - [ ] 常量时间测试（dudect，覆盖 Liftoff 和 TurboFan 两种编译层级）
@@ -846,4 +884,4 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 | Q3 | 设备寿命 | 2 个 inbox epoch（9.1–18.2 天） | 1 个（≤ 9.1 天，登录更频繁）/ 4 个（≤ 36 天） |
 | Q4 | 设备历史可读范围 | 全部（`hist_from_e = 0`） | 仅最近 N 个 epoch：设备泄露时影响更小，但旧邮件需要重新登录才能读 |
 | Q5 | 搜索桶数 B | 256 | 越大单次暴露越少，但分片越多、请求越多 |
-| Q6 | SPA 托管源 | **GitHub Pages**（由同一个 Actions 部署，自定义域名的 DNS 不在平台手里）+ SW | 平台域名 + SW：只用一个源，但存在 W1–W5 |
+| Q6 | 日常 SPA 托管源 | 平台域名 + SW（已定：仪式源必为独立的 GitHub Pages） | 日常 SPA 也放到 GitHub Pages：可以消掉 W1–W5，但 JMAP 要跨源访问 |
