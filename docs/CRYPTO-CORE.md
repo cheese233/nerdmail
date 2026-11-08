@@ -37,7 +37,7 @@
 
 在"平台不可信"的前提下，以下限制任何方案都绕不开：
 
-- **L0 代码交付**。客户端安全的前提，是 loader 来自 GitHub 签名发布，而不是平台域名（§3.2）。如果用户直接打开平台托管的网页客户端，全部 E2E 保证作废。Worker 运行的代码无法远程证明。
+- **L0 代码交付**。客户端是 Web SPA，由 Service Worker 对照 GitHub Release 的 digest 和 release_key 签名做校验（§3.2）。首次加载是 TOFU，之后平台替换代码只能被检测，无法被阻止（W1–W5）。Worker 运行的代码无法远程证明。
 - **L1 入站明文**。SMTP 投递到 Worker 时是明文。入站邮件的机密性和完整性取决于写入那一刻 Worker 是否诚实。
 - **L2 外发明文**。外发 MIME 以明文经过 Worker 和中继，包括定时发送期间暂存的已签名 MIME（§11.5）。
 - **L3 释放期内存**。能力释放期间，平台运行时可以读取 Worker 内存，包括 WASM 线性内存。WASM 句柄模型只是防误用的卫生措施，不是对平台的安全边界。
@@ -65,7 +65,7 @@
 | E0 | 实现 | 纯 WASM（Rust → `wasm32-unknown-unknown`） |
 | J1 | 协议 | JMAP（RFC 8620 / 8621）+ WebSocket（RFC 8887）+ NerdMail 扩展 `urn:nerdmail:params:jmap:crypto` |
 | J2 | DKIM 签名位置 | Worker 端，每封邮件按需释放单个周期的密钥 |
-| J3 | 代码来源 | GitHub Release：可复现构建 + Sigstore + 固定发布公钥，由 loader 校验 |
+| J3 | 代码来源 | Web SPA；Service Worker 通过 `api.github.com` 读取 Immutable Release 的 asset digest，并验证 release_key 签名 |
 | J4 | 设备密钥 | 由 IK 签发，带过期时间；到期即退出登录；设备不持有 Root Seed |
 | ◇ | DKIM 周期 | `d = 13`（27.3 小时） |
 | ◇ | 吊销宽限 | `G_REV = 2^16` slot（9.1 天） |
@@ -161,16 +161,55 @@ H(type, obj)        := SHA-256(CBOR(["nm/v1/h/" ‖ type, obj]))
   - `nmlc.wasm`（BLS/SSZ，只给 DO 和客户端的轻客户端用）
   - 客户端 bundle
   - Worker bundle
-- 生成 `release.json = { version, artifacts: [{ name, sha256 }], min_loader }`，签两次：
-  - Sigstore keyless：OIDC 身份为 `repo@refs/tags/vX`，同时写入 Rekor 透明日志；
-  - 固定的 `release_key`（Ed25519，离线保管）：`SIG(release_key, "release", release.json)`。
+- 构建产物上传为 GitHub Release asset，并开启 **Immutable Releases**，发布后 asset 不可替换。
+- GitHub 在上传时自动计算每个 asset 的 `digest`（`sha256:…`），可以通过 Releases REST API 读取。
+- 同时生成 `release.json = { version, artifacts: [{ path, sha256 }], sw_sha256 }`，并附两份签名：
+  - `actions/attest-build-provenance`：Sigstore 证明，写入 Rekor；
+  - 固定的 `release_key`（Ed25519，离线保管）：`SIG(release_key, "release", release.json)`。这样即使 GitHub 账号或 token 被盗，攻击者也没法单方面发布。
+- 不使用 Actions artifact（`/actions/artifacts`）作为信任来源。它是 zip 包，默认 90 天后过期，`digest` 算的是压缩包的哈希，而且没有不可变保证。
 
-**Loader**
+**Web SPA + Service Worker 校验**
 
-- 一个很小的、从 GitHub 签名发布安装的壳。形态可以是浏览器扩展，也可以是 Tauri 这类原生壳。loader 内置 `release_key` 和 Sigstore 身份规则。
-- 启动时拉取 `release.json` 和各个产物。来源可以是 GitHub 或任意镜像，包括平台本身，因为信任来自签名而不是来源。
-- 校验两重签名和 Rekor 收录证明，再比对 sha256。版本号必须单调不降（防降级）。全部通过后才实例化 WASM、执行客户端代码。
-- 平台域名只承载 JMAP API，**永不提供可执行代码**。
+客户端是普通的 Web SPA，从平台域名加载。信任根是 Service Worker `sw.js`：
+
+```
+sw.js（自包含：内置 release_key 公钥、仓库名、一个纯 JS SHA-256，不依赖任何其他代码）
+
+install:
+  rel   = fetch("https://api.github.com/repos/<owner>/<repo>/releases/latest")   # CORS，免鉴权
+  man   = fetch(rel.assets["release.json"].browser_download_url)
+  check   SHA-256(man) == rel.assets["release.json"].digest
+  check   Ed25519.Verify(release_key, man.sig)          # 双签：GitHub 与 release_key 都要对
+  check   man.version ≥ 本地记录的最高版本               # 防降级
+  for a in man.artifacts:
+      body = fetch(a.path)                               # 来源随意：平台、GitHub、CDN
+      check SHA-256(body) == a.sha256  → 写入 Cache Storage
+  任一失败 → 不激活，保留旧版本
+
+fetch（作用域内全部请求）:
+  导航 / 脚本 / wasm / 样式  → 只从已校验的 Cache 响应；未知路径 → 403
+  JMAP API（/jmap/*）        → 直通网络，并去掉响应中的 Clear-Site-Data
+  响应附加 CSP: default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
+               connect-src 'self' https://api.github.com wss://<host>; frame-ancestors 'none'
+```
+
+- **频率**：每次 SW 唤醒最多查一次 GitHub API，结果缓存 1 小时。未鉴权的 API 每个 IP 每小时限 60 次，这个用量足够。
+- **离线**：GitHub 不可达时继续使用已校验的缓存版本，不会降级为未校验代码。
+- **Rekor**：SW 可以额外拉取 `/repos/<owner>/<repo>/attestations/sha256:<d>`，在 WASM 内验证 Sigstore bundle。v2 作为可选项，release_key 签名是必需项。
+
+**SW 模型的固有弱点**（相对浏览器扩展；平台控制整个源）
+
+| # | 弱点 | 后果 | 缓解 |
+|---|---|---|---|
+| W1 | **首次访问是 TOFU**：第一次加载的 `sw.js` 来自平台 | 平台对新设备下发恶意 SW，之后的所有校验都是假的 | 首次登录前，用户在 GitHub 上核对 `sw.js` 的 sha256；登录页同时显示本地算出的值（这个值本身也由平台提供，只是方便人工比对） |
+| W2 | **平台可以随时推送新的 `sw.js`**：浏览器的 SW 更新检查绕过 SW 自身，旧 SW 无法拦截 | 恶意 SW 可以替换已校验的版本 | 被控页面监听 `updatefound`，拉取新脚本并与 `man.sw_sha256` 比对。不一致时立即调用 `nm_wipe_all()`、删除本地封装包并告警。这只能**检测**，不能阻止 |
+| W3 | **强制刷新（Shift+Reload）会绕过 SW** | 页面直接由平台提供 | 设备材料在 IndexedDB 中用 Passkey PRF（UV 必须）封装，恶意页面必须先骗用户做一次 Passkey 验证 |
+| W4 | **`Clear-Site-Data` 和清除站点数据会删掉 SW** | 回到 W1 | 对已登录设备：本地封装包消失后，客户端会要求重新执行登录仪式，用户应把这当成异常 |
+| W5 | **页面是同源的** | 平台注入的任何同源脚本都能读写 IndexedDB 和 Cache | 只能靠 CSP 和 SW 拦截；W2–W4 一旦发生，这道屏障失效 |
+
+结论：SW 方案把信任从"每次加载都信平台"降到"首次加载信平台，之后可检测"。它不等于独立分发。是否把 SPA 托管到平台以外的源，见 §17 Q6。
+
+- 平台域名只用于 JMAP API 和静态资源中转；所有可执行代码必须经过 SW 校验。
 
 **Worker**
 
@@ -280,7 +319,7 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
 
 ### 4.2 登录仪式（唯一需要 RS 的时刻）
 
-1. loader 完成发布校验（§3.2）。
+1. Service Worker 已激活，并且当前版本通过了发布校验（§3.2）。页面确认 `navigator.serviceWorker.controller` 存在，且其脚本哈希与 `sw_sha256` 一致，否则拒绝开始仪式。
 2. 用户通过 Passkey PRF（UV 必须）解开 `key/root-pk`，或者输入助记词。RS 只进入 WASM。
 3. 派生 IK、ARCH、K_dkim、K_agent。
 4. 设备本地生成 `DEV_i`。IK 签发设备证书：
@@ -749,7 +788,7 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 | 收件人之间一致 | ✅ | ✅ | commit |
 | 客户端对象的来源与完整性 | ✅ 无法伪造 | ✅ | `dev` 签名 trailer |
 | 入站邮件完整性 | 首读背书之后 ✅；之前 ❌（L1） | 同左 | `endorse` |
-| 防降级 | ✅ | ✅ | 签名白名单 + loader 版本单调 |
+| 防降级 | ✅ | ✅ | 签名白名单 + SW 记录的版本单调 |
 | 防回滚 | 检测（本地最大 seq + 日志链） | — | §6 |
 | 公钥替换检测 | 事后检测 | — | 基线 + kid 校验 |
 | 到期后新邮件不可读 | 需写入时 Worker 诚实 | ✅ 密码学强制 | 哈希链 / 设备 horizon |
@@ -759,7 +798,7 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 | DKIM 冒名窗口 | ≤ 单周期剩余时间 + G_REV（≈ 10.2 天，L3） | — | §11.3 |
 | DNS 劫持 | ❌ 需独立托管 + DNSSEC（L5） | — | §11.6 |
 | 历史邮件可否认性 | 部分 ✅：本域 DKIM 可否认；ARC / 中间方签名不可否认 | — | §11.2 |
-| 代码完整性（客户端） | ✅ 经 loader 校验 | — | §3.2 |
+| 代码完整性（客户端） | 首次加载 TOFU；之后替换可检测、不可阻止（W1–W5） | — | §3.2 SW + GitHub digest |
 | 代码完整性（Worker） | ❌ 不可证明（L3） | — | — |
 
 ---
@@ -769,7 +808,7 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 - [ ] CDDL：base、log entry、dev_cert、grant、cap、NMC header 与 trailer
 - [ ] JMAP 扩展规范：capability 对象、`NmSession/*`、`NmCap/*` 的请求和错误类型，以及 `Email` 的服务端可见属性子集
 - [ ] 测试向量：NMC（两种套件，加 trailer）、授权链与 RFC 6962 证明、棘轮 3 步、DKIM 周期与 selector、设备证书
-- [ ] loader 规范：Sigstore 身份规则、Rekor 收录证明校验、镜像回退、版本单调
+- [ ] SW 规范：`release.json` 格式、缓存策略、`updatefound` 检测流程、CSP 全文、Rekor 可选校验
 - [ ] 依赖定稿；`rsa` 0.10 在 wasm32 上的签名耗时实测
 - [ ] Workers CPU 预算实测：入站（25 MB 邮件 × N 个 Agent 的封装）、发信、搜索
 - [ ] 常量时间测试（dudect，覆盖 Liftoff 和 TurboFan 两种编译层级）
@@ -790,4 +829,4 @@ REST 只用来检测平台时钟是否严重偏离，或者提供方是否宕机
 | Q3 | 设备寿命 | 2 个 inbox epoch（9.1–18.2 天） | 1 个（≤ 9.1 天，登录更频繁）/ 4 个（≤ 36 天） |
 | Q4 | 设备历史可读范围 | 全部（`hist_from_e = 0`） | 仅最近 N 个 epoch：设备泄露时影响更小，但旧邮件需要重新登录才能读 |
 | Q5 | 搜索桶数 B | 256 | 越大单次暴露越少，但分片越多、请求越多 |
-| Q6 | loader 形态 | 浏览器扩展 | Tauri 原生壳（更可控，分发更重） |
+| Q6 | SPA 托管源 | **GitHub Pages**（由同一个 Actions 部署，自定义域名的 DNS 不在平台手里）+ SW | 平台域名 + SW：只用一个源，但存在 W1–W5 |
