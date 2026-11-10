@@ -1,0 +1,243 @@
+
+==============================================================================
+T0  SELF-VALIDATION OF THE INDEPENDENT LATTICE LAYER
+==============================================================================
+If any of T0a-T0d fails, none of the V-rows below may be trusted.
+
+[PASS] T0a       INTT(NTT(a)) == a for 100 random a in Z_3329^256
+        measured : 100/100 equal
+        claim    : implicit: FIPS 203 NTT/INTT are inverse (Algorithm 9/10)
+
+[PASS] T0b       INTT(NTT(a)o NTT(b)) == negacyclic_convolution(a,b) in Z_3329[x]/(x^256+1), 50 random pairs, schoolbook reference
+        measured : 50/50 pairs byte-equal (0 mismatches) in 0.6s
+        claim    : implicit: the zetas table and the NTT-domain multiplication are the FIPS 203 ring structure (this is the decisive NTT check)
+
+[PASS] T0c       K-PKE KeyGen/Encrypt/Decrypt recovers m (20 random keys+messages)
+        measured : 20/20 recovered
+        claim    : implicit: FIPS 203 Algorithms 13/14/15 are mutually consistent
+
+[PASS] T0d       SampleNTT output range and uniformity over 100 samples (25600 coeffs)
+        measured : min=0 max=3328 mean=1657.69 (q/2=1664.0) chi2(31 dof, 32 bins)=33.4 (1% crit 52.2)
+        claim    : implicit: SampleNTT (Algorithm 7) rejection-samples uniformly from [0,q)
+
+[PASS] T0e       X25519 RFC 7748 5.2 vectors + 6.1 Diffie-Hellman vector
+        measured : scalar/u -> c3da5537.. (expect c3da5537..) ok=True ; base-point mult ok=True ; DH shared secret 4a5d9d5b.. ok=True
+        claim    : supporting primitive: X25519 is the classic half of the hybrid
+
+[PASS] T0f       AES-256-GCM: two published NIST vectors + 32 B round-trip + tag-tamper reject
+        measured : zero-key/empty -> 530f8afb (expect 530f8afb..) ok=True ; zero-key/16 B -> cea7403d4d606b6e ok=True ; roundtrip 48 B blob + tamper reject ok=True
+        claim    : supporting primitive: 3.7.3 wraps the DEK with AES-256-GCM (48 B)
+
+>>> T0 GATE: PASS - lattice layer trusted
+
+==============================================================================
+SETUP: fixed global RHO, reference keys
+==============================================================================
+RHO = 225d1d3f15fa99e5c5cd9dabb9e3013e17f2e0ee84fbafd3eab444c069b0ce29
+recipient keys generated: 8
+
+
+==============================================================================
+V1  SIZES AND THE 1184-BYTE PUBLIC-KEY FOOTGUN
+==============================================================================
+[PASS] V1a       serialized sizes (pk / t_hat / pk_x / c1 / shared / c2 / wrap / kid)
+        measured : pk=1184 t_hat=1152 pk_x=32 c1=960 shared=992 c2=128 wrap=48(32 ct+16 tag) kid=16 ; per-recipient segment = c2+wrap+kid = 192 B
+        claim    : 3.7.1 pk = 1152 + 32 = 1184 B; 3.7.2 c1 = 960 B, c2 = 128 B, epk = 32 B; 3.7.3 wrap = 48 B
+
+[PASS] V1b       len(spec pk) == len(ML-KEM-768 encapsulation key)
+        measured : spec pk = 1184 B, FIPS 203 ML-KEM-768 ek = 1184 B -> IDENTICAL LENGTH; last 32 B are X25519 pk in the spec vs rho in ML-KEM
+        claim    : 3.7.1: pk is byte-length-identical to an ML-KEM-768 ek
+
+[FAIL (footgun)] V1c       feed a genuine ML-KEM-768 ek (1152 B t_hat || 32 B rho) into the spec's encap parser
+        measured : parse_pk ACCEPTED it without error; 0/768 t_hat coefficients >= q (modulus check cannot fire on a genuine ek); t_hat parsed identically=True; the 32 B rho was silently taken as pk_x=7f0297636d8ab0ca..; encap then succeeded and produced a well-formed 992 B shared + 128 B c2; the real ML-KEM-768 owner decapsulating c1||c2 gets K=e8dfb36b66ad52f1.. vs the spec K_pq=ffe93486154228c3.. -> MISMATCH (silent failure)
+        claim    : 3.7.2 'parse + modulus check' is supposed to be a key-format guard; it does not distinguish the two 1184-byte formats
+
+
+==============================================================================
+V2  N=1 BYTE-EXACT EQUIVALENCE WITH FIPS 203 K-PKE (3.7.6)
+==============================================================================
+[PASS] V2a       same rho/sigma => t_hat; same r,e1,e2 => c1,c2 (N=1)
+        measured : t_hat byte-equal=True ; c1 byte-equal=True ; c2 byte-equal=True (c1 960 B, c2 128 B)
+        claim    : 3.7.6 'kem_from_seed t_hat equals FIPS 203 K-PKE.KeyGen; c1, c2_i equal K-PKE.Encrypt under the same r, e1, e2'
+
+[PASS] V2b       negative control: spec's own e2_i = CBD_2(PRF(sigma_r, "e2"||H(pk))) instead of FIPS 203's PRF(r, 6)
+        measured : c1 still byte-equal=True ; c2 now differs in 1/128 bytes (MISMATCH as predicted) ; e2_spec != e2_fips203 -> True
+        claim    : 3.7.6: only the e2 derivation path differs; c1 is untouched by e2
+
+
+==============================================================================
+V3  CORRECTNESS, WRAP/UNWRAP, AND MEASURED FAILURE RATE
+==============================================================================
+   N=1  ok=True K_pq shared=True distinct ss=1/1 wrap48=True encap 7 ms
+   N=2  ok=True K_pq shared=True distinct ss=2/2 wrap48=True encap 10 ms
+   N=5  ok=True K_pq shared=True distinct ss=5/5 wrap48=True encap 18 ms
+   N=32 ok=True K_pq shared=True distinct ss=32/32 wrap48=True encap 85 ms
+[PASS] V3a       N in {1,2,5,32}: every recipient recovers the same K_pq, distinct ss_i, wrap/unwrap of a 32 B DEK round-trips
+        measured : N=1  ok=True K_pq shared=True distinct ss=1/1 wrap48=True encap 7 ms | N=2  ok=True K_pq shared=True distinct ss=2/2 wrap48=True encap 10 ms | N=5  ok=True K_pq shared=True distinct ss=5/5 wrap48=True encap 18 ms | N=32 ok=True K_pq shared=True distinct ss=32/32 wrap48=True encap 85 ms ; K_pq[0]=07c5296fa6d5fbc1..
+        claim    : 3.7.2/3.7.3: shared K_pq, per-recipient ss_i, 48 B wrap
+
+   N=1: 2000 decaps, 0 failures (0.00e+00), max|err|=300, coeffs>q/4: 0, 55.3s
+   N=5: 1500 decaps, 0 failures (0.00e+00), max|err|=296, coeffs>q/4: 0, 35.3s
+   N=32: 1600 decaps, 0 failures (0.00e+00), max|err|=301, coeffs>q/4: 0, 36.4s
+[PASS] V3b       empirical decapsulation failure count over 2350 random trials (N=1:2000, N=5:300, N=32:50)
+        measured : N=1: 2000 decaps, 0 failures (0.00e+00), max|err|=300, coeffs>q/4: 0, 55.3s | N=5: 1500 decaps, 0 failures (0.00e+00), max|err|=296, coeffs>q/4: 0, 35.3s | N=32: 1600 decaps, 0 failures (0.00e+00), max|err|=301, coeffs>q/4: 0, 36.4s ; TOTAL 0/5100 failures = 0.00e+00
+        claim    : 19 (line 1072): per-recipient e2_i inherits ML-KEM-768 delta ~ 2^-164
+
+[PASS] V3c       decode margin: max coefficient error vs q/4 = 832.25 threshold (this is what a 2000-trial run CAN measure, unlike delta)
+        measured : max|error coefficient| = 301 over 1305600 coefficients; coefficients at or over the q/4 threshold: 0; margin = 2.8x
+        claim    : 19: delta ~ 2^-164 -- at 5100 trials the smallest detectable rate is ~2.0e-04, so this run can only bound the margin, not the delta
+
+
+==============================================================================
+V4  NEGATIVE TESTS (implicit rejection, no exceptions)
+==============================================================================
+   tamper c1 bit 0       exception=None ok=False ss_differs=True
+   tamper c1 byte 480    exception=None ok=False ss_differs=True
+   tamper c2 bit 0       exception=None ok=False ss_differs=True
+   tamper epk bit 0      exception=None ok=True ss_differs=True
+   tamper ctx bit 0      exception=None ok=False ss_differs=True
+   tamper ctx extra byte exception=None ok=False ss_differs=True
+[PASS] V4a       flip one bit in c1 / c2_i / epk / ctx and decapsulate
+        measured : c1 bit 0: no exception, ok=False, ss differs=True; c1 byte 480: no exception, ok=False, ss differs=True; c2 bit 0: no exception, ok=False, ss differs=True; epk bit 0: no exception, ok=True, ss differs=True; ctx bit 0: no exception, ok=False, ss differs=True; ctx extra byte: no exception, ok=False, ss differs=True
+        claim    : 3.7.6: tampering c1, c2_i, epk or ctx triggers implicit rejection with no exception
+
+[PASS] V4b       flip one bit of H(pk_i) inside the combiner
+        measured : ss with H(pk_i) = 247df007612dff1f.. vs ss with H(pk_i)^1 = 257df007612dff1f.. -> different=True (no exception; the binding is a pure KDF input)
+        claim    : 3.7.3: H(pk_i) is bound into Comb
+
+[PASS] V4c       encapsulate to a pk with one t_hat coefficient set to 3329 (>= q)
+        measured : exception raised: MKEMError('t_hat coefficient >= q') -> whole encapsulation aborted=True
+        claim    : 3.7.2: 'if any coefficient >= q the whole encapsulation fails'
+
+[PASS] V4d       recipient pk_x = 32 zero bytes (low-order point, X25519 -> 0)
+        measured : X25519(esk, 0) = 0000000000000000000000000000000000000000000000000000000000000000 ; encap raised MKEMError('X25519 all-zero shared secret') -> aborted=True
+        claim    : 3.7.2: 'all-zero X25519 output is treated as failure'
+
+
+==============================================================================
+V5  DEAD-CODE CHECK FOR hp (3.7.2 'only enters K')
+==============================================================================
+   A=[pk1] hp=ee50dd4c1984f1d0.. K_pq=f69e520571b321b3..
+   B=[pk2] hp=36aca07e676de5a5.. K_pq=f69e520571b321b3..
+   C=[pk1,pk2] hp=760f05f348a9ba92.. K_pq=f69e520571b321b3..
+   D=[pk1,pk3,pk4] hp=da5180b230ad8a56.. K_pq=f69e520571b321b3..
+   E=[pk1,pk1] hp=9e9ccb7eb50c723f.. K_pq=f69e520571b321b3..
+[CONTRADICTS-SPEC] V5        vary the recipient set with identical m, c1, ctx; compare K_pq
+        measured : distinct K_pq values across 5 different recipient sets = 1 ; distinct hp values = 5 ; K_pq = f69e520571b321b39a0803f8a0cd33f748255b8fe198014af376053568390e8b (unchanged), hp = ee50dd4c1984f1d0.. vs da5180b230ad8a56.. -> K_pq is NOT bound to the recipient set and hp never reaches the KDF
+        claim    : 3.7.2: 'hp = H("mkem/pks", [H(pk_1)..H(pk_N)]) only enters K' -- it does not enter K at all, and K_pq ignores the recipient set
+
+
+==============================================================================
+V6  INDEX DEPENDENCY IN Comb (3.7.2 'decapsulator needs no index')
+==============================================================================
+   self=3 -> ok=True ss_matches=True ss=34868cc91842b9e2..
+   self=0 -> ok=True ss_matches=False ss=4975ef7060048a1a..
+   self=1 -> ok=True ss_matches=False ss=3a74fca2df65b175..
+   self=2 -> ok=True ss_matches=False ss=3fb8b60468089c58..
+   self=5 -> ok=True ss_matches=False ss=8c8b92f0ada5622b..
+   self=6 -> ok=True ss_matches=False ss=5bedaa2214c007f0..
+[CONTRADICTS-SPEC] V6        recipient at index 2 of 5, Comb index forced to 3 vs 0 vs 1,2,5,6
+        measured : correct index 3 -> ss=34868cc91842b9e2.. ok=True; wrong index 0 -> ss=4975ef7060048a1a.. differs=True; unwrap with wrong-index ss -> FAILS (None) (GCM tag reject), with correct ss -> succeeds; all 6 indices give 6 distinct ss
+        claim    : 3.7.2: 'the decapsulator needs no index' and 3.7.2 line 360 'ss = Comb(K_pq, X25519(sk_x, epk), self)' -- but the index must be the encapsulator's 1-based position, which the decapsulator is not told
+
+
+==============================================================================
+V7  OVERHEAD ARITHMETIC OF 3.7.4
+==============================================================================
+[PASS] V7a       per-object bytes = 992 + N*192 at N=5; 4 objects
+        measured : 992 + 5*192 = 1952 B/object ; 4 objects = 7808 B = 7.625 KiB = 7.808 kB ; doc says '~7.8 KB' -> decimal-kB reading is exact (7.808 kB), KiB reading is 7.625 KiB (2.3% lower) ; the 192 B breakdown is 128 c2 + 48 wrap + 16 kid = 192
+        claim    : 3.7.4: '992 B + N x 192 B per object', 'N = 5 ... about 7.8 KB'
+
+[PASS] V7b       v3-first-draft column: 4 objects x 5 recipients x 1.2 KB, and the same with the true ML-KEM-768 ciphertext size 1088 B
+        measured : true ML-KEM-768 ct = 1088 B ; a full per-recipient HPKE segment = 1088 ct + 32 epk + 48 wrap + 16 kid = 1184 B ; 4*5*1184 = 23680 B = 23.68 kB (~24 KB, matches doc) ; if only the raw ct is counted: 4*5*1088 = 21760 B = 21.76 kB (21.76 KB, 9.3% below the doc) ; mKEM total 7808 B -> reduction 3.03x
+        claim    : 3.7.4: '4 objects x N x 1.2 KB ... about 24 KB' -- 1.2 KB is the rounded per-segment size, not the 1088 B ML-KEM ciphertext
+
+
+==============================================================================
+V8  COST ACCOUNTING OF 3.7.4 (instrumented)
+==============================================================================
+   encap (N=5) counters: {'ntt': 3, 'intt': 8, 'poly_mul': 24, 'basemul': 3072, 'xof_expand': 0, 'prf': 11, 'cbd': 11, 'scalarmult': 6}
+   decap (1 recipient) counters: {'ntt': 12, 'intt': 5, 'poly_mul': 24, 'basemul': 3072, 'xof_expand': 0, 'prf': 13, 'cbd': 13, 'scalarmult': 2}
+   1 ML-KEM-768 decaps counters: {'ntt': 6, 'intt': 5, 'poly_mul': 15, 'basemul': 1920, 'xof_expand': 9, 'prf': 7, 'cbd': 7, 'scalarmult': 0}
+
+[PASS] V8a       encap N=5: NTT-domain multiplications and INTTs, per recipient
+        measured : shared A_hat^T o r_hat = 9 NTT-domain poly mults (= one 3x3 matrix-vector product) + 3 INTT ; the remaining 15 poly mults / 5 INTT over 5 recipients = exactly 3.0 poly mults + 1.0 INTT per recipient ; X25519: 6 scalarmults total = 1 keygen + 5
+        claim    : 3.7.4: 'per recipient 3 NTT-domain multiplications + 1 INTT; 1 shared A_hat^T r_hat + N inner products; 1 X25519 keygen + N scalar mults'
+
+[CONTRADICTS-SPEC] V8b       decap of ONE object: how much key re-derivation it costs
+        measured : spec decap: 24 poly mults, 5 INTT, 12 NTT, 13 PRF, 13 CBD, 0 XOF expansions, 2 X25519 ; one standard ML-KEM-768 decaps: 15 poly mults, 5 INTT, 6 NTT, 7 PRF, 7 CBD, 9 XOF, 0 X25519 ; delta = +9 poly mults, +0 INTT, +6 NTT, +6 PRF, +6 CBD, -9 XOF
+        claim    : 3.7.2: 'the decapsulator only recomputes its own c2' and the cost is 'comparable to one ML-KEM-768 decapsulation' -- but it must also re-derive s_hat AND t_hat from the 32 B seed every time
+
+
+==============================================================================
+V9  STRUCTURAL DIAGNOSTIC: THE SHARED-e2 COLLISION
+==============================================================================
+   shared-e2 pre-compression residual over 10 recipient pairs: max=0
+[PASS (relation holds exactly)] V9a       shared e2: c2_i - c2_j == INTT((t_hat_i - t_hat_j)^T o r_hat) exactly (pre-compression), 10 pairs
+        measured : max |(v_i - v_j) - INTT((t_hat_i-t_hat_j)^T r_hat)| over 10 pairs = 0 (all pairs EXACT)
+        claim    : diagnostic: if all recipients share e2 then the shared unknown e2 + Decompress_1(m) cancels in the difference
+
+[PASS (relation survives with a q/16 error, NOT a +-1 error)] V9b       the same relation as actually observed, i.e. after Compress_4/Decompress_4
+        measured : max |residual| = 205 ; mean |residual| = 69.4 ; theoretical bound 2*(q/2^5) = q/16 = 208.1 ; coefficients exceeding the single-recipient compression bound q/32 = 104.0 : 641/2560 (25%) ; support = [-201..205]
+        claim    : diagnostic: the identity is not destroyed by 4-bit compression, but it becomes a linear equation with error bound q/16 = 208, i.e. 6.25% of q -- not the +-1 one might assume from 'the relation is exact'
+
+   K   diff.eq  unkn(r_hat)  ratio | +c1 -> total | full.eq  unkn(r,w)  ratio
+   1        0        768      0.00 |      768      |     256      1024     0.25
+   2      256        768      0.33 |     1024      |     512      1024     0.50
+   3      512        768      0.67 |     1280      |     768      1024     0.75
+   4      768        768      1.00 |     1536      |    1024      1024     1.00
+   5     1024        768      1.33 |     1792      |    1280      1024     1.25
+   6     1280        768      1.67 |     2048      |    1536      1024     1.50
+   7     1536        768      2.00 |     2304      |    1792      1024     1.75
+   8     1792        768      2.33 |     2560      |    2048      1024     2.00
+[CONTRADICTS-SPEC (would hold if e2 were shared)] V9c       linear-equation bookkeeping for a colluding set of K recipients, shared-e2 variant
+        measured : eliminating the shared unknown w = e2 + Decompress_1(m) leaves (K-1)*256 equations in the 768 coefficients of r_hat: K=1 -> 0, K=2 -> 256 (0.33x), K=3 -> 512 (0.67x), K=4 -> 768 (1.00x, EXACTLY DETERMINED), K=5 -> 1024 (1.33x), K=8 -> 1792 (2.33x).  Keeping w as an unknown the system is K*256 equations in 1024 unknowns: 1024 = 1024 at K=4 (again exactly determined) and over-determined for K>=5.  Adding the 768 equations c1 already provides, K=4 gives 1536 equations in 768 unknowns = 2.00x over-determined.
+        claim    : diagnostic: the instance is exactly determined at K=4 and over-determined above, so the square-MLWE hardness argument does not cover it; the error is bounded (q/16), so it is a bounded-distance-decoding problem rather than a random-noise LWE instance
+
+   faithful (per-recipient e2) pre-compression residual: max=4 ; post-compression max=205
+[PASS (load-bearing for the exact identity; ~2% effect on the compressed instance)] V9d       does the per-recipient e2_i remove the exact relation? (identical measurement, faithful mode)
+        measured : pre-compression max |residual| = 4 (shared-e2: 0), support = [-4, -3, -2, -1, 0, 1, 2, 3, 4], mean = 0.040 ; this equals the distribution of e2_i - e2_j (support [-4, -3, -2, -1, 0, 1, 2, 3, 4], mean 0.040; both confined to {-4..4}) ; post-compression max |residual| = 205 (shared-e2: 205) -> the exact identity is gone, but the observable residual is dominated by the same q/16 compression error in both variants, so the numerical hardening bought by e2_i is about 4/208 = 2%
+        claim    : 3.7.2: e2_i = CBD_eta2(PRF(sigma_r, "e2" || H(pk_i))) per recipient
+
+[NOTE (neither proves nor disproves an attack)] V9e       scope limit: if r_hat is ever recovered by ANY route, is m still protected in either variant?
+        measured : m is encoded as Decompress_1(m) whose two values differ by 1665; once r_hat is known the attacker forms w = c2_i - INTT(t_hat_i^T r_hat) = e2_i + Decompress_1(m) + delta with |delta| <= q/32 = 104.0 and |e2_i| <= 2, so every bit of m is read with margin 832.5/104.0 = 8.0x -- in BOTH variants.  So per-recipient e2_i does not protect m once r_hat is known; what it protects is the exact elimination of w.
+        claim    : diagnostic: an information argument about the residual layout, not a solved instance.  Recovering r_hat is exactly the MLWE-hard step and was NOT attempted here.
+
+
+==============================================================================
+SUMMARY
+==============================================================================
+id   verdict    one-line
+T0a  PASS       INTT(NTT(a)) == a for 100 random a in Z_3329^256
+T0b  PASS       INTT(NTT(a)o NTT(b)) == negacyclic_convolution(a,b) in Z_3329[x]/(x^256+1), 50 random pairs, schoolbook reference
+T0c  PASS       K-PKE KeyGen/Encrypt/Decrypt recovers m (20 random keys+messages)
+T0d  PASS       SampleNTT output range and uniformity over 100 samples (25600 coeffs)
+T0e  PASS       X25519 RFC 7748 5.2 vectors + 6.1 Diffie-Hellman vector
+T0f  PASS       AES-256-GCM: two published NIST vectors + 32 B round-trip + tag-tamper reject
+V1a  PASS       serialized sizes (pk / t_hat / pk_x / c1 / shared / c2 / wrap / kid)
+V1b  PASS       len(spec pk) == len(ML-KEM-768 encapsulation key)
+V1c  FAIL (footgun) feed a genuine ML-KEM-768 ek (1152 B t_hat || 32 B rho) into the spec's encap parser
+V2a  PASS       same rho/sigma => t_hat; same r,e1,e2 => c1,c2 (N=1)
+V2b  PASS       negative control: spec's own e2_i = CBD_2(PRF(sigma_r, "e2"||H(pk))) instead of FIPS 203's PRF(r, 6)
+V3a  PASS       N in {1,2,5,32}: every recipient recovers the same K_pq, distinct ss_i, wrap/unwrap of a 32 B DEK round-trips
+V3b  PASS       empirical decapsulation failure count over 2350 random trials (N=1:2000, N=5:300, N=32:50)
+V3c  PASS       decode margin: max coefficient error vs q/4 = 832.25 threshold (this is what a 2000-trial run CAN measure, unlike delta)
+V4a  PASS       flip one bit in c1 / c2_i / epk / ctx and decapsulate
+V4b  PASS       flip one bit of H(pk_i) inside the combiner
+V4c  PASS       encapsulate to a pk with one t_hat coefficient set to 3329 (>= q)
+V4d  PASS       recipient pk_x = 32 zero bytes (low-order point, X25519 -> 0)
+V5   CONTRADICTS-SPEC vary the recipient set with identical m, c1, ctx; compare K_pq
+V6   CONTRADICTS-SPEC recipient at index 2 of 5, Comb index forced to 3 vs 0 vs 1,2,5,6
+V7a  PASS       per-object bytes = 992 + N*192 at N=5; 4 objects
+V7b  PASS       v3-first-draft column: 4 objects x 5 recipients x 1.2 KB, and the same with the true ML-KEM-768 ciphertext size 1088 B
+V8a  PASS       encap N=5: NTT-domain multiplications and INTTs, per recipient
+V8b  CONTRADICTS-SPEC decap of ONE object: how much key re-derivation it costs
+V9a  PASS (relation holds exactly) shared e2: c2_i - c2_j == INTT((t_hat_i - t_hat_j)^T o r_hat) exactly (pre-compression), 10 pairs
+V9b  PASS (relation survives with a q/16 error, NOT a +-1 error) the same relation as actually observed, i.e. after Compress_4/Decompress_4
+V9c  CONTRADICTS-SPEC (would hold if e2 were shared) linear-equation bookkeeping for a colluding set of K recipients, shared-e2 variant
+V9d  PASS (load-bearing for the exact identity; ~2% effect on the compressed instance) does the per-recipient e2_i remove the exact relation? (identical measurement, faithful mode)
+V9e  NOTE (neither proves nor disproves an attack) scope limit: if r_hat is ever recovered by ANY route, is m still protected in either variant?
+
+total wall time: 129.2 s
+
+NOTE ON WHAT WAS NOT DONE: no lattice instance was solved, no constant-time property was tested, no official FIPS 203 KAT was compared (the lattice layer is validated only by T0a-T0d).
