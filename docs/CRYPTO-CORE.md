@@ -84,7 +84,8 @@
 | D7 | 计时 | slot |
 | D8 | 协议 | 自有对象 API + 请求签名（§14），WebSocket 只推送对象 id |
 | D9 | 入站 DKIM | Worker 取证并签名（ingest 证书 + 信标锚 + DNSSEC 链），客户端本地验证签名、时间与 DMARC 对齐 |
-| D10 | 本域 DKIM | 设备本地签名；每张具备 send 权限的设备证书一对 selector（Ed25519 + RSA-2048） |
+| D10 | 本域 DKIM | 设备本地签名；每张具备 send 权限的设备证书一对 selector：Ed25519 为主（签名头在最上），RSA-2048 为备选（签名头在其后） |
+| D18 | 公钥原语 | 椭圆曲线为主选（X25519、Ed25519、ECDSA 仅验证），RSA 只作为外部互通的备选，Worker 不含 RSA（§3.1） |
 | D11 | 搜索 | 仅本地 |
 | D12 | 代码来源 | Web SPA；Service Worker 校验 GitHub Immutable Release 的 digest 与 release_key 签名 |
 | D13 | 仪式源 | 只在独立源 `ceremony.<domain>`（GitHub Pages，DNS 不在平台）执行；Root Passkey 的 RP ID 绑定该源 |
@@ -193,7 +194,20 @@ v2 的 XChaCha20-Poly1305 删除：WebCrypto 不提供，而每个对象的 `K_e
 
 **签名**：Ed25519，严格验证（§3.3 定义语义）。`sig_alg` 字段为 ML-DSA-65 混合签名预留。
 
-**外部验证（仅客户端）**：RSASSA-PKCS1-v1_5/SHA-256（DKIM rsa-sha256、DNSSEC alg 8）、Ed25519（DKIM ed25519-sha256、DNSSEC alg 15）、ECDSA P-256/SHA-256 与 P-384/SHA-384（DNSSEC alg 13/14）。rsa-sha1 一律拒绝（RFC 8301）。
+**主选与备选**：所有公钥原语以椭圆曲线为主选；基于大整数分解的 RSA 只作为备选，仅在与外部系统互通时使用。
+
+| 用途 | 主选（椭圆曲线） | 备选（RSA） | 执行方 |
+|---|---|---|---|
+| 内部签名（证书、日志、对象、ingest、请求） | Ed25519 | 无 | Worker / 客户端 |
+| KEM 的经典半边 | X25519 | 无 | Worker / 客户端 |
+| 本域 DKIM 签名 | Ed25519（RFC 8463），签名头在最上 | RSA-2048 rsa-sha256，签名头在其后，供不支持 Ed25519 的验证器 | 仅客户端 |
+| 外部 DKIM 验证 | ed25519-sha256 | rsa-sha256（发件方的选择，必须支持） | 仅客户端 |
+| DNSSEC 验证 | alg 13 / 14 / 15（ECDSA P-256 / P-384、Ed25519） | alg 8（RSA/SHA-256）：根区 KSK 与大量 TLD 仍用它，所以链验证离不开 | 仅客户端 |
+
+- Worker 不执行任何 RSA 运算，也不包含 RSA 代码（§3.4 的 seal-only 导出表静态检查覆盖这一点）。Worker 的全部公钥运算是 X25519、Ed25519 和 ML-KEM-768。
+- 客户端的 RSA 运算都走 WebCrypto，放在 NMCA 的 `legacy` 可选组里（§3.3）。
+
+**外部验证（仅客户端）**：RSASSA-PKCS1-v1_5/SHA-256（DKIM rsa-sha256、DNSSEC alg 8，备选）、Ed25519（DKIM ed25519-sha256、DNSSEC alg 15）、ECDSA P-256/SHA-256 与 P-384/SHA-384（DNSSEC alg 13/14）。rsa-sha1 一律拒绝（RFC 8301）。
 
 **哈希**：SHA-256。**编码**：确定性 CBOR（RFC 8949 §4.2.1）。
 
@@ -246,10 +260,12 @@ interface NmCrypto {
   ed_sign(sk, msg): bytes64;
   ed_verify(pub, msg, sig): bool;                     // 严格语义，见下
 
-  rsa_generate(bits=2048, usage="dkim"): { sk: KeyH; spki: bytes; pkcs8_for_escrow: bytes }; // [full]
-  rsa_sign_pkcs1_sha256(sk, msg): bytes;              // [full]
-  rsa_verify_pkcs1_sha256(spki, msg, sig): bool;      // [full]
   ecdsa_verify(curve: "P-256" | "P-384", spki, msg, sig_rs): bool;   // [full]，DNSSEC
+
+  // legacy 组（备选，只为外部互通；Worker 不提供）
+  rsa_generate(bits=2048, usage="dkim"): { sk: KeyH; spki: bytes; pkcs8_for_escrow: bytes }; // [full, legacy]
+  rsa_sign_pkcs1_sha256(sk, msg): bytes;              // [full, legacy]
+  rsa_verify_pkcs1_sha256(spki, msg, sig): bool;      // [full, legacy]
 
   drop(h): void;
 }
@@ -275,7 +291,7 @@ interface NmCrypto {
 
 - 导入只有 `env.entropy(ptr, len)` 和 `env.abort(code)`，不导入时间。DRBG 沿用 v2：`SHAKE256` 状态机混合宿主熵，只防宿主 RNG 质量问题，不防平台。
 - 实例模型：每个请求实例化一次，结束时清零线性内存并丢弃实例。KAT 每个 isolate 跑一次，只缓存布尔结果。
-- Worker 端不再有 RSA。入站的 KEM 开销是一次共享计算（展开 A、算 `u`、一次 X25519 keygen）加每收件人一次 `tᵀr` 内积和一次 X25519 标量乘（§3.7.4），需要实测（§19）。
+- Worker 端不含 RSA（§3.1 主选与备选），公钥运算只有 X25519、Ed25519 和 ML-KEM-768。入站的 KEM 开销是一次共享计算（展开 A、算 `u`、一次 X25519 keygen）加每收件人一次 `tᵀr` 内积和一次 X25519 标量乘（§3.7.4），需要实测（§19）。
 
 ### 3.5 客户端实现：`nmweb`（WebCrypto）
 
@@ -288,7 +304,7 @@ interface NmCrypto {
 | ChaCha20-Poly1305 | WICG Modern Algorithms 的 `ChaCha20-Poly1305`（可选） |
 | `kem_*`、`mkem_*` | **不用 WebCrypto**，由 `nmkem.wasm` 实现（§3.7）。WebCrypto 的 ML-KEM 接口无法注入共享随机数，也无法关闭绑定收件人公钥的重加密校验，在其外面封装不出 mKEM |
 | `ed_*` | `Ed25519`；`ed_from_seed` 以固定 16 B 前缀把种子包成 PKCS#8 后导入 |
-| `rsa_*` | `RSASSA-PKCS1-v1_5` + `SHA-256` |
+| `rsa_*`（legacy，备选） | `RSASSA-PKCS1-v1_5` + `SHA-256` |
 | `ecdsa_verify` | `ECDSA` P-256 / P-384（DNSSEC 签名的 r‖s 格式与 WebCrypto 一致） |
 
 - **能力门槛**：启动时用 `SubtleCrypto.supports` 探测 `Ed25519`、`AES-GCM`。缺任何一项都明确拒绝登录并提示升级浏览器。后量子部分不依赖浏览器是否支持 ML-KEM。
@@ -860,7 +876,7 @@ leaf = H("ingest-leaf", [obj_id, ctx, digest, s_created])
 
 1. 解封 `meta`、`body`、`ev`（§8.3），确认 `SHA-256(body) == ev.raw_hash`。
 2. 时间检查（§10.2）。
-3. DNSSEC：对每条 `dns[i].dnssec`，用客户端内置的根信任锚（IANA KSK，随 release 更新，含轮换列表）逐级验证 DS → DNSKEY → RRSIG → RRset，算法 8 / 13 / 14 / 15 走 NMCA 的 RSA / ECDSA / Ed25519 验证。得到 `secure / insecure / bogus`。
+3. DNSSEC：对每条 `dns[i].dnssec`，用客户端内置的根信任锚（IANA KSK，随 release 更新，含轮换列表）逐级验证 DS → DNSKEY → RRSIG → RRset，算法 13 / 14 / 15 走 NMCA 的 ECDSA / Ed25519 验证，算法 8 走备选的 RSA 验证（根区 KSK 是 RSA，所以链验证总会用到它）。得到 `secure / insecure / bogus`。
 4. DKIM（RFC 6376）：从原文解析每个 `DKIM-Signature`，按 `c=` 规范化，校验 `bh=`，用证据中对应 selector 的 `p=` 验签。`a=rsa-sha1` 拒绝；RSA 小于 1024 位拒绝、小于 2048 位警告；带 `l=` 的签名标为"部分覆盖"。`t=` 不得晚于 `T_hi`，`x=` 不得早于 `s_recv`。
 5. DMARC（RFC 7489）：用证据中的 `_dmarc` 记录，计算 RFC5322.From 域与通过的 DKIM `d=` 是否对齐（relaxed / strict）。SPF 对齐只能引用平台断言。
 6. 结果与验证记录的哈希写入本地加密状态（§14.3），以后打开同一封邮件直接复用，必要时可全量重验。
@@ -904,8 +920,8 @@ DNSSEC：每个 RRSIG 满足 inception − skew ≤ time(s_recv) ≤ expiration 
 
 ```
 仪式中，具备 send 的设备本地：
-  (ed_sk, ed_pub)   = Ed25519 生成
-  (rsa_sk, rsa_spki) = RSA-2048 生成
+  (ed_sk, ed_pub)   = Ed25519 生成                     # 主选
+  (rsa_sk, rsa_spki) = RSA-2048 生成                    # 备选，只用于兼容不支持 Ed25519 的验证器
   两者先以可导出方式生成，导出 PKCS#8 → NMC(ctx="dkim/escrow", origin=cert, [ARCH]) → 立即以 extractable=false 重新导入，清零字节
 sel_ed  = "nm" ‖ base32(H("sel", [gen, cert_hash, "ed", ed_pub])[0..5])    ‖ "e"
 sel_rsa = "nm" ‖ base32(H("sel", [gen, cert_hash, "rsa", rsa_spki])[0..5]) ‖ "r"
@@ -918,7 +934,7 @@ sel_rsa = "nm" ‖ base32(H("sel", [gen, cert_hash, "rsa", rsa_spki])[0..5]) ‖
 
 ### 12.2 发送流程
 
-1. 客户端撰写邮件，生成 MIME，用本设备 DKIM 私钥签名：先签 Ed25519，后签 RSA，使 RSA 签名头在最上面。参数：`c=relaxed/relaxed`，`t=`、`x = t + 7d`，不使用 `l=`，并 oversign 以下头部：
+1. 客户端撰写邮件，生成 MIME，用本设备 DKIM 私钥双签：先签 RSA，后签 Ed25519，使 Ed25519 签名头在最上面、RSA 签名头在其后作为备选。按 RFC 6376，验证器只要有一个签名通过即可；少数只看第一个签名的老验证器会因不认识 Ed25519 而判失败，这是把 RSA 降为备选的代价，部署前要用主要收件方实测送达。参数：`c=relaxed/relaxed`，`t=`、`x = t + 7d`，不使用 `l=`，并 oversign 以下头部：
 
    `from reply-to sender to cc subject date message-id in-reply-to references mime-version content-type content-transfer-encoding list-unsubscribe list-unsubscribe-post`
 
