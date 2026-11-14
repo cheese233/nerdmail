@@ -6,7 +6,8 @@
 - **Worker 只封不拆**。Worker 上不再有任何解密、签名释放、密钥轮转或搜索。它只把入站邮件加密给接收方，并给收信时取到的 DKIM 公钥附上带以太坊时间锚的签名证据（§9）。客户端在收信时**自己**验证 DKIM（§10）。
 - **原子化按需分配**仍然保留：每封邮件、每个 DEK 都单独封装；证书的权限和截止日期由用户在登录仪式和 Agent 授权时自己选择（§5.5、§6.2、§13）。
 - **Agent 证书极短**（≤ 25.6 分钟），到期前由 Agent 自己向客户端申请 refresh（§13）。
-- **密码学拆成 ABI + 两套实现**：Worker 用自研 WASM（`nmcore.wasm`），客户端直接用 WebCrypto（`nmweb`）。协议层只写一份，两套原语实现必须通过同一组 KAT 和差分测试（§3）。
+- **密码学拆成 ABI + 两套实现**：Worker 用自研 WASM（`nmcore.wasm`），客户端直接用 WebCrypto（`nmweb`）。唯一例外是 KEM：多收件人 KEM 无法用 WebCrypto 实现，客户端的 KEM 走一个只含 KEM 的小 WASM 模块（`nmkem.wasm`）。协议层只写一份，两套原语实现必须通过同一组 KAT 和差分测试（§3）。
+- **多收件人 KEM**：入站一封邮件只做一次 mKEM（KKPP20 的 Kyber-768 mKEM 实例，§3.7），所有收件人共享格密文的大头，组头每封邮件只存一次，每多一个收件人只多一个 128 B 的 `c2` 加每对象 48 B 包装和一次小计算，同时保持逐证书原子封装。
 
 ---
 
@@ -31,10 +32,11 @@
 - G1 端到端：除了 SMTP 入站那一刻（L1）和外发明文（L2），平台在任何时候都不持有可解密任何存储对象的密钥。
 - G2 **Worker 零解密**：Worker 的密码学构建是 seal-only 配置，不导出解封、解包、解密接口（§3.4）。平台上不再有搜索、DKIM 签名或任何能力释放。
 - G3 原子化：每个对象有独立 DEK，按收件人逐一封装。不存在由 Worker 使用的"epoch 级共享收件私钥"，撤销一张证书不需要轮换任何共享材料就能对新邮件生效。
-- G4 后量子：KEM 统一为 HPKE `MLKEM768-X25519`（`0x647A`）。
+- G4 后量子：KEM 统一为多收件人混合 KEM `mMLKEM768-X25519`（私有 kem_id `0xFF01`，§3.7）。单收件人是 N = 1 的特例，系统中只有这一种 KEM。
 - G5 时间：设备、Agent、ingest 证书、DKIM 证据全部以 slot 计时，以客户端轻客户端验证过的信标链时间为准。
 - G6 用户自选：证书截止日期与权限在仪式（设备）和授权（Agent）时由用户选择；协议只规定上限和对齐规则。
-- G7 密码学 ABI 化：协议层与原语实现解耦。Worker 用自研 WASM，客户端用 WebCrypto，私钥在客户端尽量以不可导出的 `CryptoKey` 存在。
+- G7 密码学 ABI 化：协议层与原语实现解耦。Worker 用自研 WASM；客户端除 KEM 外全部用 WebCrypto，签名类私钥以不可导出的 `CryptoKey` 存在。
+- G8 能耗：入站每封邮件的 KEM 开销与收件人数近似无关（一次共享计算 + 每收件人一次内积与一次 X25519）。
 
 ### 0.3 固有限制
 
@@ -45,14 +47,16 @@
 - **L4 已交出的无法收回**。设备或 Agent 已拿到的明文、DEK 无法收回。截止日期和撤销只对之后的新材料生效。
 - **L5 DNS 与中继**。本域 DNS 控制者可以发布伪造的 DKIM 公钥或改写 MX；外部发件域未启用 DNSSEC 时，收信方无法独立确认其 DKIM 公钥（§10.4 的等级会如实标出）。
 - **L6 元数据**。对象数量、padding 后的大小档位、时间、SMTP 信封（在 Worker 加密前）、对象访问模式，平台都可见。v3 中 mailbox、标签、已读状态都已加密（§14.3），不再是服务端属性。
-- **L7 WebCrypto 的实现边界**。客户端原语由浏览器提供（BoringSSL / NSS / CoreCrypto），我们无法替换或审计其常量时间性，只能通过 KAT 与差分测试确认语义。部分中间秘密（HKDF 输出、KEM 共享秘密）会以 `ArrayBuffer` 短暂进入 JS 堆。
+- **L7 WebCrypto 的实现边界**。客户端原语由浏览器提供（BoringSSL / NSS / CoreCrypto），我们无法替换或审计其常量时间性，只能通过 KAT 与差分测试确认语义。部分中间秘密（HKDF 输出）会以 `ArrayBuffer` 短暂进入 JS 堆。
+- **L8 非标准 KEM**。`mMLKEM768-X25519` 的格运算与 ML-KEM-768 完全相同，但共享矩阵种子、随机数不绑定收件人公钥，因此不符合 FIPS 203，也没有标准化的测试向量和经过审计的实现。对非收件人的安全性依赖 KKPP20 的 mKEM 定理；组内收件人之间的分离只由组合器和 X25519 提供，是经典安全（§3.7.5）。已经过一轮独立评审（`docs/reviews/CRYPTO-CORE-mKyber-review.md`），组合器论证与 Arora-Ge / BKW 余量仍待完成。
 
 ### 0.4 相对 v2 的变更
 
 | 项 | v2 | v3 |
 |---|---|---|
 | 协议 | JMAP + 扩展 | 自有对象 API（§14），不兼容 JMAP 客户端 |
-| 入站封装 | 封装给共享的 `INBOX_e` | 逐证书封装给设备 / Agent 窗口公钥 + ARCH；历史靠客户端维护的 vault（§7.2） |
+| 入站封装 | 封装给共享的 `INBOX_e` | 每封邮件一次 mKEM，逐证书封装给设备 / Agent 窗口公钥 + ARCH；历史靠客户端维护的 vault（§7.2） |
+| KEM | HPKE `MLKEM768-X25519`（`0x647A`） | `mMLKEM768-X25519`（`0xFF01`，§3.7），客户端以 `nmkem.wasm` 实现 |
 | 入站 DKIM | Worker 判定，平台断言 | Worker 附带 ingest 签名 + 信标锚 + DNSSEC 链的证据，客户端自己验证（§9、§10） |
 | 本域 DKIM 签名 | Worker 按需拿周期密钥签名 | 客户端用 WebCrypto 本地签名，私钥不可导出；selector 按设备证书分配（§12） |
 | 搜索 | Worker 在内存中求交 | 只在客户端本地，按桶按需下载分片（§11） |
@@ -61,7 +65,7 @@
 | 设备寿命 | 固定 2 个 inbox epoch | 用户自选，≤ `MAX_DEV`，向下对齐到 `2^11` slot |
 | Agent 证书 | 24 小时量级 | ≤ 2 个 `2^6` 窗口（≤ 25.6 分钟），向客户端 refresh；长期授权以 grant 表达 |
 | 权限 | 固定 | 仪式和 Agent 授权时可选，如"只读" |
-| 密码学实现 | 纯 WASM，禁用 WebCrypto | ABI + 两套实现：Worker 自研 WASM，客户端 WebCrypto |
+| 密码学实现 | 纯 WASM，禁用 WebCrypto | ABI + 两套实现：Worker 自研 WASM，客户端 WebCrypto（KEM 除外） |
 | 默认 AEAD | XChaCha20-Poly1305 | AES-256-GCM（WebCrypto 通用）；ChaCha20-Poly1305 可选 |
 | 标签前缀 | `nm/v1/`，`NMC2` | `nm/v3/`，`NMC3` |
 
@@ -72,10 +76,10 @@
 | # | 决策 | 选定 |
 |---|---|---|
 | D1 | 解密位置 | 只在客户端（设备与 Agent）。Worker 无解密能力 |
-| D2 | 分配粒度 | 每个对象一个 DEK，逐收件人封装；Agent 的历史访问按请求逐对象分配 |
-| D3 | KEM | HPKE `MLKEM768-X25519`（kem_id `0x647A`），出自 draft-ietf-hpke-pq-05 |
-| D4 | AEAD | NMC 负载：必选 AES-256-GCM（suite `0x0001`），可选 ChaCha20-Poly1305（suite `0x0002`），白名单签名；HPKE 包装固定 AES-256-GCM（aead_id `0x0002`） |
-| D5 | 实现 | 协议层 `nmproto`（TypeScript，单一实现）+ 原语 ABI `NMCA`：Worker 绑定 `nmcore.wasm`，客户端绑定 `nmweb`（WebCrypto） |
+| D2 | 分配粒度 | 每个对象一个 DEK，逐收件人封装；入站一封邮件按访问档位分组，每组一次 mKEM；Agent 的历史访问按请求逐对象分配 |
+| D3 | KEM | `mMLKEM768-X25519`（私有 kem_id `0xFF01`）：KKPP20 的 Kyber-768 mKEM 实例 + 共享临时密钥的 X25519，逐收件人组合（§3.7，已按独立评审修订） |
+| D4 | AEAD | NMC 负载：必选 AES-256-GCM（suite `0x0001`），可选 ChaCha20-Poly1305（suite `0x0002`），白名单签名；所有密钥包装固定 AES-256-GCM |
+| D5 | 实现 | 协议层 `nmproto`（TypeScript，单一实现）+ 原语 ABI `NMCA`：Worker 绑定 `nmcore.wasm`（seal-only），客户端绑定 `nmweb`（WebCrypto）+ `nmkem.wasm`（仅 KEM） |
 | D6 | 链数据 | 常规读取走 REST（至少 3 个端点，2-of-3）；所有可信时间判断走客户端轻客户端 |
 | D7 | 计时 | slot |
 | D8 | 协议 | 自有对象 API + 请求签名（§14），WebSocket 只推送对象 id |
@@ -127,7 +131,7 @@ s = 15,608,491   信标 epoch = 487,765   vault epoch e = s>>16 = 238
 设备，用户选择 14 天后截止：
   target    = s + 14 × 7200 = 15,709,291
   not_after = ⌊15,709,291 / 2048⌋ × 2048 = 7,670 × 2048 = 15,708,160   （比所选时刻早约 3.8 小时）
-  w_first   = s >> 11 = 7,621，w_last = 7,669，共 49 个窗口，公钥约 59.6 KB
+  w_first   = s >> 11 = 7,621，w_last = 7,669，共 49 个窗口，公钥约 58 KB
 
 Agent grant，用户选择 24 小时后截止：
   not_after_grant = ⌊(s + 7200) / 64⌋ × 64 = 243,995 × 64 = 15,615,680
@@ -146,31 +150,36 @@ Agent 当前证书：
 ### 3.0 分层
 
 ```
-┌───────────────────────────────────────────────────────────────┐
-│ nmproto（TypeScript，单一实现，Worker 与客户端共用）            │
-│   CBOR · HPKE(RFC 9180 + pq-05) · NMC3 · 子证书 · 日志 · DKIM 证据 │
-├───────────────────────────────────────────────────────────────┤
-│ NMCA v3 —— 原语 ABI（§3.3）                                    │
-├──────────────────────────────┬────────────────────────────────┤
-│ nmca-wasm → nmcore.wasm       │ nmca-web → WebCrypto            │
-│ 自研 WASM，经审计               │ crypto.subtle + getRandomValues │
-│ Worker，seal-only 配置（§3.4） │ 客户端，full 配置（§3.5）        │
-└──────────────────────────────┴────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│ nmproto（TypeScript，单一实现，Worker 与客户端共用）               │
+│   CBOR · mKEM 组合器与密钥包装 · NMC3 · 子证书 · 日志 · DKIM 证据   │
+├──────────────────────────────────────────────────────────────────┤
+│ NMCA v3 —— 原语 ABI（§3.3）                                       │
+├──────────────────────────────┬───────────────────────────────────┤
+│ nmca-wasm → nmcore.wasm       │ nmca-web                           │
+│ 自研 WASM，经审计               │  ├ WebCrypto：AEAD/HMAC/签名/哈希   │
+│ Worker，seal-only 配置（§3.4） │  └ nmkem.wasm：仅 mKEM（§3.5）      │
+└──────────────────────────────┴───────────────────────────────────┘
           另：nmlc.wasm（BLS12-381 / SSZ，只处理公开数据，§15.2）
 ```
 
-- 协议逻辑（编码、HPKE 密钥调度、NMC 分块、证书规则）只写一份，避免两边各写一遍带来的语义分歧。两套实现之间唯一的差异面是 NMCA 的原语。
+- 协议逻辑（编码、mKEM 之外的密钥调度、NMC 分块、证书规则）只写一份，避免两边各写一遍带来的语义分歧。两套实现之间唯一的差异面是 NMCA 的原语。
 - `nmproto` 不得直接调用 `crypto.subtle` 或 WASM 导出，只能通过注入的 `NmCrypto` 对象。由 lint 规则和构建产物静态检查保证。
-- 例外：BLS12-381 没有 WebCrypto 实现，所以轻客户端的配对验证在客户端也走 `nmlc.wasm`。它只验证公开的同步委员会签名，不接触任何秘密。
+- 客户端有两个 WASM 例外，都是因为 WebCrypto 做不到：
+  - `nmkem.wasm`：多收件人 KEM（§3.7）。它要求共享矩阵种子、共享随机数和逐收件人的重加密校验，WebCrypto 的 KEM 接口既不能注入随机数，也不能跳过 FIPS 203 的绑定校验，无法在其外面封装出来。`nmkem.wasm` 与 Worker 的 `nmcore.wasm` 中的 KEM 部分同源构建，只是多了 keygen / decap。
+  - `nmlc.wasm`：BLS12-381，只验证公开的同步委员会签名，不接触任何秘密。
 
 ### 3.1 注册表
 
-**HPKE**（RFC 9180 + draft-ietf-hpke-pq-05）：
+**KEM**：
 
-- KEM `0x647A` MLKEM768-X25519：Npk 1216 B，Nenc 1120 B，Nsk 32 B（种子格式），没有 Auth 模式。
-- KDF `0x0001` HKDF-SHA256。
-- 包装 DEK 用的 AEAD：`0x0002` AES-256-GCM。草案没有 `0x647A/0x0001/0x0002` 这一组合的官方向量，KAT 做法：KEM 部分对齐 draft-05 A.5 的 `shared_secret`，完整套件向量由两套实现与一个独立的第三方 HPKE 实现三方交叉生成并固定在仓库中。
-- 不使用 HPKE 的 `DeriveKeyPair`（pq-05 中它依赖 SHAKE256，WebCrypto 未必提供）。确定性密钥一律走 `kem_from_seed(seed32)`，即 concrete-hybrid-kems 中 KEM 自身的 `DeriveKeyPair(seed)`，`seed` 由我们的 HKDF 派生（§5.3）。
+| kem_id | 名称 | 状态 |
+|---|---|---|
+| `0xFF01` | `mMLKEM768-X25519`（§3.7）：Npk 1186 B（`0xFF01` ‖ `t̂` 1152 B ‖ X25519 32 B，不含 ρ），组头含 `c1` 960 B ‖ `epk` 32 B ‖ `rho_id` 8 B，每收件人 `c2` 128 B，Nsk 32 B（种子），N ≤ 64 | 唯一启用的 KEM |
+| `0x647A` | HPKE `MLKEM768-X25519`（draft-ietf-hpke-pq-05） | 预留：标准化 mKEM 出现之前的回退选项，当前不启用 |
+
+- 包装：KEM 输出的 32 B 共享秘密经 HKDF 得到包装密钥，用 AES-256-GCM 包装 DEK（§3.7.3）。不再走 HPKE 的密钥调度，因为 mKEM 的多收件人密文没有对应的 HPKE 模式。
+- 确定性密钥一律走 `kem_from_seed(seed32)`，`seed` 由我们的 HKDF 派生（§6.2）；矩阵种子 ρ 不从 seed 派生，而是全局公共参数 `RHO`（§3.7.1）。
 
 **NMC 负载 AEAD**：
 
@@ -225,10 +234,12 @@ interface NmCrypto {
   aead_seal(h, nonce12, aad, pt): bytes;              // ct ‖ tag16
   aead_open(h, nonce12, aad, ct): bytes | ERR_AUTH;   // [full]
 
-  kem_generate(): { sk: KeyH; pk: bytes1216 };        // [full]，sk 不可导出
-  kem_from_seed(seed32): { sk: KeyH; pk: bytes1216 }; // [full]
-  kem_encap(pk): { ss: bytes32; enc: bytes1120 };     // 公钥先做 FIPS 203 封装密钥检查
-  kem_decap(sk, enc): bytes32;                        // [full]
+  // mMLKEM768-X25519（§3.7），客户端由 nmkem.wasm 提供，Worker 由 nmcore.wasm 提供
+  kem_generate(rho_id): { sk: KeyH; pk: bytes1186 };        // [full]
+  kem_from_seed(seed32, rho_id): { sk: KeyH; pk: bytes1186 };  // [full]，句柄持有展开态
+  mkem_encap(pks: bytes1186[], ctx: bytes, rho_id):          // 1 ≤ N ≤ 64，无重复；不可注入 m / esk
+      { header: MkemHeader; ss: Map<kid, bytes32> };
+  mkem_decap(sk, header: MkemHeader): bytes32[];             // [full]，按 kid 定位，同 kid 逐一尝试，隐式拒绝
 
   ed_generate(usage): { sk: KeyH; pub: bytes32 };
   ed_from_seed(seed32, usage): { sk: KeyH; pub: bytes32 };   // [full]
@@ -248,21 +259,23 @@ interface NmCrypto {
 
 - 每个 `KeyH` 绑定 `kind` 和 `usage`，跨用途调用返回 `ERR_USAGE`。客户端用独立的 `CryptoKey` 对象和 WebCrypto 的 `usages` 实现，Worker 在 WASM 句柄表中检查。
 - `ed_verify`：RFC 8032 无余因子验证，额外要求 `S < L`，并拒绝 `A` 和 `R` 为小阶点或非规范编码。nmweb 在调用 `subtle.verify` 前用 JS 做这三项预检，因为各浏览器后端对这些边界的处理不一致。
-- `kem_encap` 必须做封装密钥检查；`kem_decap` 遵循 FIPS 203 的隐式拒绝。
+- `mkem_encap` 对每个公钥检查长度、`0xFF01` 前缀和 FIPS 203 模数条件（`t̂` 的系数都 < q），任一失败整次失败；`m` 与 `esk` 只从内部 CSPRNG 取得，ABI 不提供注入入口。`mkem_decap` 失败时返回伪随机值（隐式拒绝，§3.7.2），不报错；`rho_id` 不匹配时显式报错。
+- 包装密钥一次性：`mkem` 包装密钥由 `(ss_i, grp_id, ctx_obj, obj_id)` 派生，`nmproto` 断言同一组内 `obj_id` 不重复，因此固定 nonce `0^12` 安全（§3.7.3）。
+- KEM 的 `sk` 在客户端是 `nmkem.wasm` 句柄表里的句柄，私钥种子以 KEK 封装后落盘，每次解锁导入 WASM（§3.5）。
 - `aead_open` 失败只返回 `ERR_AUTH`，不区分原因，不返回部分明文。
 - 错误码：`OK / ERR_AUTH / ERR_INPUT / ERR_USAGE / ERR_UNSUPPORTED / ERR_INTERNAL`。错误消息不得包含任何输入字节。
-- 秘密的进出：只有 `hkdf_*`、`hmac`（传字节时）、`kem_encap/decap` 的 `ss` 会以字节返回。协议层用完立即 `fill(0)`，这是尽力而为（L7）。
+- 秘密的进出：只有 `hkdf_*`、`hmac`（传字节时）、`mkem_encap/decap` 的 `ss` 会以字节返回。协议层用完立即 `fill(0)`，这是尽力而为（L7）。
 
 ### 3.4 Worker 实现：`nmcore.wasm`（seal-only）
 
 - 无宿主依赖的 WASM 模块，启用 `simd128`，可复现构建。部署时打包为 `WebAssembly.Module`，运行时不从字节编译。
-- **seal-only 配置**：编译期去掉 `aead_open`、`kem_generate/from_seed/decap`、`ed_from_seed`、全部 RSA 与 ECDSA。产物的导出表在 CI 中静态检查，出现任何解密类导出即构建失败。这让"Worker 不能解密"变成构建产物的可检查性质，而不只是代码约定（它仍不防平台替换运行时代码，L3）。
-- Worker 实际用到的原语：`random`、`sha256`、`hmac`、`hkdf_*`、`aead_import/seal`、`kem_encap`、`ed_generate/sign/verify`。
-- 实现要求：ML-KEM-768 优先采用经过形式化验证的实现；X25519 / Ed25519 使用常量时间的域运算；AES 使用无查表的常量时间软件实现；SHA-3 仅供 ML-KEM 与混合组合器内部使用；所有秘密缓冲在释放前清零。具体实现以审计结果为准。
+- **seal-only 配置**：编译期去掉 `aead_open`、`kem_generate/from_seed`、`mkem_decap`、`ed_from_seed`、全部 RSA 与 ECDSA。产物的导出表在 CI 中静态检查，出现任何解密类导出即构建失败。这让"Worker 不能解密"变成构建产物的可检查性质，而不只是代码约定（它仍不防平台替换运行时代码，L3）。
+- Worker 实际用到的原语：`random`、`sha256`、`hmac`、`hkdf_*`、`aead_import/seal`、`mkem_encap`、`ed_generate/sign/verify`。
+- 实现要求：mKEM 的格运算（NTT、采样、压缩）复用经过形式化验证的 ML-KEM-768 内核，只替换 keygen / encaps / decaps 三个外层函数；X25519 / Ed25519 使用常量时间的域运算；AES 使用无查表的常量时间软件实现；SHA-3 仅供 ML-KEM 与混合组合器内部使用；所有秘密缓冲在释放前清零。具体实现以审计结果为准。
 
 - 导入只有 `env.entropy(ptr, len)` 和 `env.abort(code)`，不导入时间。DRBG 沿用 v2：`SHAKE256` 状态机混合宿主熵，只防宿主 RNG 质量问题，不防平台。
 - 实例模型：每个请求实例化一次，结束时清零线性内存并丢弃实例。KAT 每个 isolate 跑一次，只缓存布尔结果。
-- Worker 端不再有 RSA，CPU 预算显著下降。入站的主要开销是 `收件人数 × kem_encap` 加一次 AES-GCM，需要实测（§18）。
+- Worker 端不再有 RSA。入站的 KEM 开销是一次共享计算（展开 A、算 `u`、一次 X25519 keygen）加每收件人一次 `tᵀr` 内积和一次 X25519 标量乘（§3.7.4），需要实测（§19）。
 
 ### 3.5 客户端实现：`nmweb`（WebCrypto）
 
@@ -273,27 +286,203 @@ interface NmCrypto {
 | `hmac*`、`hkdf_*` | `HMAC`/`SHA-256` 的 `importKey` + `sign`；HKDF 按 RFC 5869 用 HMAC 实现，以便单独做 Extract 与 Expand |
 | AES-256-GCM | `AES-GCM`，`iv` 12 B，`tagLength` 128 |
 | ChaCha20-Poly1305 | WICG Modern Algorithms 的 `ChaCha20-Poly1305`（可选） |
-| `kem_*` | WICG Modern Algorithms 的 Hybrid KEM `MLKEM768-X25519`：`generateKey`、`importKey("raw-seed" / "raw-public")`、`encapsulateBits`、`decapsulateBits`。算法名以规范为准并用 `SubtleCrypto.supports` 探测 |
+| `kem_*`、`mkem_*` | **不用 WebCrypto**，由 `nmkem.wasm` 实现（§3.7）。WebCrypto 的 ML-KEM 接口无法注入共享随机数，也无法关闭绑定收件人公钥的重加密校验，在其外面封装不出 mKEM |
 | `ed_*` | `Ed25519`；`ed_from_seed` 以固定 16 B 前缀把种子包成 PKCS#8 后导入 |
 | `rsa_*` | `RSASSA-PKCS1-v1_5` + `SHA-256` |
 | `ecdsa_verify` | `ECDSA` P-256 / P-384（DNSSEC 签名的 r‖s 格式与 WebCrypto 一致） |
 
-- **能力门槛**：启动时用 `SubtleCrypto.supports` 探测 `MLKEM768-X25519`、`Ed25519`、`AES-GCM`。缺任何一项都明确拒绝登录并提示升级浏览器，**不**静默回退到 WASM 原语（是否允许显式回退见 Q7）。
-- **不可导出存储**：holder 签名私钥、holder KEM 私钥、窗口 KEM 私钥、DKIM 私钥全部是 `extractable: false` 的 `CryptoKey`，以结构化克隆存入 IndexedDB。同源脚本（含被注入的脚本，W5）可以**使用**这些密钥，但读不出字节，离开该浏览器配置文件后无法再用。
-- **必须短暂暴露为字节的秘密**：`s_wlast` 链（派生窗口种子需要 HKDF 输出字节）、vault 密钥原文（需要再封装给其他设备）、DKIM 私钥在生成时导出一次用于托管给 ARCH（§12.1）。持久化时它们都以本设备 KEK 封装（`AES-GCM`，KEK 本身是由 Passkey PRF 派生后导入的不可导出 `CryptoKey`）。
-- 每次解锁：用 KEK 解开 `s_wlast` → 派生当前及未来窗口的种子 → `importKey("raw-seed", extractable=false)` → 字节清零。之后的解包只用 `CryptoKey`。
+- **能力门槛**：启动时用 `SubtleCrypto.supports` 探测 `Ed25519`、`AES-GCM`。缺任何一项都明确拒绝登录并提示升级浏览器。后量子部分不依赖浏览器是否支持 ML-KEM。
+- **不可导出存储**：holder 签名私钥、DKIM 私钥、KEK 都是 `extractable: false` 的 `CryptoKey`，以结构化克隆存入 IndexedDB。同源脚本（含被注入的脚本，W5）可以**使用**这些密钥，但读不出字节，离开该浏览器配置文件后无法再用。
+- **KEM 私钥**（holder KEM、窗口 KEM）在 `nmkem.wasm` 的线性内存里。这里丢掉的保护很小：窗口私钥本来就是从 `s_wlast` 以字节形式派生出来的，能读到 `s_wlast` 的代码就能推出全部窗口私钥。`nmkem.wasm` 实例放在专用的 Dedicated Worker 中，主线程只拿到句柄。
+- **必须短暂暴露为字节的秘密**：`s_wlast` 链、vault 密钥原文（需要再封装给其他设备）、DKIM 私钥在生成时导出一次用于托管给 ARCH（§12.1）。持久化时它们都以本设备 KEK 封装（`AES-GCM`，KEK 本身是由 Passkey PRF 派生后导入的不可导出 `CryptoKey`）。
+- 每次解锁：用 KEK 解开 `s_wlast` 和 holder KEM 种子 → 在 KEM Worker 中派生当前及未来窗口的私钥 → 字节清零。锁定时销毁 KEM Worker。
 
 ### 3.6 一致性保证
 
 | 测试 | 内容 |
 |---|---|
-| KAT | RFC 8439、NIST GCM、RFC 8032（含 Wycheproof 的边界向量）、RFC 5869、FIPS 203 ML-KEM、draft-05 A.5（KEM 部分）、RSA PKCS#1 v1.5、ECDSA（Wycheproof） |
-| 套件向量 | §3.1 的三方交叉向量；NMC3 两种套件 + trailer；子证书派生与 RFC 6962 证明 |
+| KAT | RFC 8439、NIST GCM、RFC 8032（含 Wycheproof 的边界向量）、RFC 5869、FIPS 202、FIPS 203 ML-KEM（格运算内核）、RFC 7748、RSA PKCS#1 v1.5、ECDSA（Wycheproof） |
+| 套件向量 | NMC3 两种套件 + trailer；子证书派生与 RFC 6962 证明 |
 | 差分 | CI 中用同一组随机输入驱动 `nmcore.wasm`（在 Node / workerd 中）与 `nmweb`（在 Chromium / Firefox / WebKit 的无头浏览器中），比对所有确定性输出与所有验证结果（含 Wycheproof 的无效签名集合） |
 | 跨实现往返 | Worker 封装 → 客户端解封；客户端签名 → Worker 验证；每个浏览器引擎各跑一遍 |
-| 静态检查 | `nmproto` 不出现 `crypto.subtle`；`nmcore.wasm` 的 seal-only 导出表；`nmweb` 生成私钥时 `extractable` 恒为 false（DKIM 托管路径单独白名单） |
+| 静态检查 | `nmproto` 不出现 `crypto.subtle`；`nmcore.wasm` 的 seal-only 导出表；`nmweb` 生成签名私钥时 `extractable` 恒为 false（DKIM 托管路径单独白名单） |
+| mKEM | 见 §3.7.6：自生成向量 + 与独立参考实现交叉；N = 1 时与 ML-KEM-768 的格运算逐步对拍；隐式拒绝、模数检查、篡改 `c1` / `c2` / `epk` 的负向用例 |
 
-已知风险：WASM 与 JIT 没有常量时间保证，Worker 侧做 dudect 统计测试；WebCrypto 侧的常量时间性由浏览器负责，不在我们的可控范围内（L7）。
+已知风险：WASM 与 JIT 没有常量时间保证，Worker 侧和 `nmkem.wasm` 都做 dudect 统计测试；WebCrypto 侧的常量时间性由浏览器负责，不在我们的可控范围内（L7）。
+
+### 3.7 多收件人 KEM：`mMLKEM768-X25519`
+
+本节已按独立评审 [`docs/reviews/CRYPTO-CORE-mKyber-review.md`](reviews/CRYPTO-CORE-mKyber-review.md) 修订，各条改动以 `[F#]` 标注对应的评审编号。
+
+**来源**（两篇独立论文，不是同一工作的两部分）：
+
+- [KKPP20] S. Katsumata, K. Kwiatkowski, F. Pintore, T. Prest. *Scalable Ciphertext Compression Techniques for Post-Quantum KEMs and their Applications.* ASIACRYPT 2020，LNCS 12491，pp. 289–320；ePrint 2020/1107。给出通用 mKEM 构造与 Kyber-512/768/1024 的 mKEM 实例（论文中无专名）。
+- [ACH+24] J. Alwen, M. Campagna, D. Hartmann, S. Katsumata, E. Kiltz, J. Massimo, M. Mularczyk, G. Pascual-Perez, T. Prest, P. Schwabe. *How Multi-Recipient KEMs can help the Deployment of Post-Quantum Cryptography.* NIST 第五届 PQC 标准化会议，2024。命名 mKyber / amKyber，只给出 level I 参数。
+- 本节的参数取 **KKPP20 的 Kyber-768 行**（k = 3，η1 = η2 = 2，du = 10，dv = 4，消息 32 B），**不是** ACH+24 的 level I mKyber 参数。ACH+24 的逐收件人压缩已评估但未采用，见 §3.7.4。
+
+与 ML-KEM-768 的区别只有三处，三处都是论文原样：所有公钥共享矩阵 A；所有收件人共享随机数 r 和密文 `c1`；FO 变换的随机数不绑定单个收件人公钥（逐收件人的 `e2_i` 以收件人公钥为键，对应 KKPP20 的 `r_i = G2(pk_i, M)`）。我们在论文之外只做了一处改动：`ctx` 参与共享随机数的派生（域分离，防止同一封邮件的不同分组复用随机数）。
+
+**字节级实例化**（固定写入规范，参考实现与 `nmkem.wasm` 必须逐字节一致）：
+
+```
+CBOR           确定性编码（RFC 8949 §4.2.1）
+G_m(l, x…)     SHA3-512(CBOR(["nm/v3/mkem/" ‖ l, x…]))
+J_m(l, x…)     SHAKE256(CBOR(["nm/v3/mkem/" ‖ l, x…]), 32)
+PRF(s, b)      SHAKE256(s ‖ b, 64·η)                     # FIPS 203，b 为 1 B 序号
+PRF_e2(s, h)   SHAKE256(s ‖ 0xE2 ‖ h, 64·η2)             # h = SHA3-256(pk_i)
+H(x)           SHA3-256(x)                                # FIPS 203
+KDF、Hs        §3.2 的 KDF 与 H（HKDF-SHA256 / SHA-256，CBOR info）
+```
+
+#### 3.7.1 参数与密钥
+
+```
+gen   = Root 代际：只在重新生成 Root Seed 时 +1，登录仪式、换设备、撤销都不改变它   [F5]
+RHO   = KDF(RS, "mkem/rho", gen)              # 公开参数
+rho_id = Hs("mkem-rho", RHO)[0..8]
+Â     = SampleNTT 展开（与 FIPS 203 Algorithm 13 相同的下标顺序）；每个实例按 rho_id 缓存
+
+kem_from_seed(seed32, rho_id):
+  (σ, z, x) = KDF(seed, "mkem/kg"; L = 96)    # 噪声种子 ‖ 拒绝种子 ‖ X25519 种子
+  ŝ = NTT(CBD_η1(PRF(σ, 0..2))) ; ê = NTT(CBD_η1(PRF(σ, 3..5)))
+  t̂ = Â ∘ ŝ + ê
+  sk_x = clamp(x) ; pk_x = X25519(sk_x, 9)
+  pk   = 0xFF01 ‖ Encode12(t̂) ‖ pk_x          # 2 + 1152 + 32 = 1186 B                          [F6]
+  句柄 = { rho_id, ŝ, t̂, z, sk_x, pk, H(pk), kid }   # 展开态只在导入种子时算一次；落盘只存 seed  [F7]
+kid  = Hs("kid", [0xFF01, rho_id, pk])[0..16]
+```
+
+- **公钥前缀** `0xFF01`：ML-KEM-768 的封装公钥同为 1184 B，没有前缀时两种公钥在字节层面无法区分，误用会静默产出永远解不开的密文（评审 V1c 实测）。现在 `mkem_encap` 要求长度恰为 1186 B 且前缀正确。
+- **`RHO` 生命周期**：
+  - 基线（§16.1）保存**全部**历史 `RHO`，按 `rho_id` 索引；客户端永不删除旧 `RHO`，否则旧对象无法再解封。
+  - 每个 mKEM 组头都带 `rho_id`（§3.7.2），解封方据此选 `Â`；`kid` 也绑定 `rho_id`。
+  - `gen` 只在 Root Seed 重新生成时递增。那时 IK、ARCH 和所有证书本来就全部更换，`RHO` 跟着换不增加额外代价。旧 `RHO` 下的对象仍可用旧密钥解封，或在仪式中重新封装。
+- `RHO` 按部署和 Root 代际区分，不是全体用户共享一个。这是超出论文的加固：KKPP20 Remark 6.1 的结论是共享 A 对其具体安全分析"没有影响"，没有给出量化论证；区分 `RHO` 只是缩小影响面，不是该结论的前提。
+
+#### 3.7.2 封装与解封
+
+```
+mkem_encap(pks[1..N], ctx, rho_id):
+  要求 1 ≤ N ≤ N_MAX = 64，pks 两两不同，每个 pk 长 1186 B、前缀 0xFF01、t̂ 系数都 < q   [F6、F13]
+  （任一不满足则整次封装失败，不产生任何输出）
+  m      = random(32)
+  σ_r    = G_m("coins", m, ctx)[0..32]
+  r̂      = NTT(CBD_η1(PRF(σ_r, 0..2))) ; e1 = CBD_η2(PRF(σ_r, 3..5))
+  c1     = Compress_10(INTT(Âᵀ ∘ r̂) + e1)                # 960 B，共享
+  esk    = random(32)                                    # 独立 CSPRNG，绝不由 m / σ_r 派生   [F4]
+  epk    = X25519(clamp(esk), 9)                         # 32 B，共享
+  K_pq   = J_m("K", m, H(c1), ctx)                       # 组内所有收件人相同（KKPP20 的 K := H(M)，另加 c1 与 ctx）
+  for each pk_i:
+    e2_i   = CBD_η2(PRF_e2(σ_r, H(pk_i)))                # 以收件人公钥为键（KKPP20 r_i = G2(pk_i, M)）
+    c2_i   = Compress_4(INTT(t̂_iᵀ ∘ r̂) + e2_i + Decompress_1(m))   # 128 B
+    ss_x_i = X25519(clamp(esk), pk_x_i)                  # 全零输出则整次封装失败
+    ss_i   = Comb(K_pq, ss_x_i, c1, c2_i, epk, pk_i, ctx)   # §3.7.3，不含任何序号   [F1]
+  清零 m、σ_r、r̂、esk
+  return header = { kem: 0xFF01, rho_id, ctx, c1, epk, to: [{ kid_i, c2_i }] },  { kid_i → ss_i }
+
+mkem_decap(handle, header):
+  要求 header.kem = 0xFF01 ∧ header.rho_id = handle.rho_id
+  for each { kid, c2 } ∈ header.to with kid = handle.kid:      # 按 kid 定位，同 kid 的条目逐一尝试   [F1、F13]
+    m'    = Compress_1(Decompress_4(c2) − INTT(ŝᵀ ∘ NTT(Decompress_10(c1))))
+    用 m'、ctx、handle.t̂、handle.H(pk) 重算 c1'、c2'          # 只重算自己的 c2'
+    ok    = CT-Eq(c1', c1) ∧ CT-Eq(c2', c2)
+    K_pq  = ok ? J_m("K", m', H(c1), ctx) : J_m("reject", z, c1, c2, ctx)   # 隐式拒绝，常量时间选择
+    yield Comb(K_pq, X25519(sk_x, epk), c1, c2, epk, handle.pk, ctx)
+```
+
+- **不含集合绑定**：`K_pq` 只依赖 `(m, c1, ctx)`，不绑定收件人集合。这是 KKPP20 / ACH+24 的原样做法：去掉一个收件人等于发送方本来就可以少封一个人，加一个收件人需要知道 `m`，绑不绑没有可证明的安全差别。评审版里算了却从未使用的 `hp` 已删除。[F2]
+- **`esk` 必须独立**：组内任一收件人解封后知道 `m`，从而能重算 `σ_r`、`r̂` 和任何其他收件人的 `c2_j`。挡在它和别人的 `ss_j` 之间的只有 `esk`。如果 `esk` 由 `m` 派生，组内全破。ABI 不提供注入 `esk` 的入口；只有参考实现为生成 KAT 留了测试钩子。[F4]
+- **解封成本**：句柄持有展开态后，一次解封是 15 次 NTT 域乘法、6 次 NTT、5 次 INTT、1 次 X25519，与一次 ML-KEM-768 解封的格运算计数相同，并且省掉 9 次矩阵展开（`Â` 已缓存），多出的只是 1 次 X25519（参考实现计数，`algos/mkem/test_rev.py` F7）。每封邮件每组只解封一次，所有对象共用结果。[F7]
+- `ctx` 由调用方给定，入站时为 `CBOR(["nm/v3/mkem", mail_id, group_idx, s_created])`，保证同一组随机数不会跨邮件或跨分组复用。
+
+#### 3.7.3 组合器与包装
+
+```
+Comb(K_pq, ss_x_i, c1, c2_i, epk, pk_i, ctx)
+     = KDF(K_pq ‖ ss_x_i, "mkem/comb", H(c1), c2_i, epk, H(pk_i), ctx; salt = Hs("mkem-rho", RHO))   [F11]
+
+grp_id        = Hs("mkem-grp", CBOR(header))[0..16]
+wrap_i(obj)   = AES-256-GCM(key   = KDF(ss_i, "mkem/wrap", grp_id, ctx_obj, obj_id),
+                            nonce = 0^12, aad = AAD(obj), pt = DEK)      # 48 B
+```
+
+- **两个秘密都是 IKM**：`K_pq` 与 `ss_x_i` 一起作为 HKDF 的输入密钥材料，公开值（密文、`epk`、公钥哈希、`ctx`）放在 `info`。这与 X-Wing 和 concrete-hybrid-kems 的结构一致：任一秘密保密，`ss_i` 就是伪随机的（HKDF-Extract 作为随机性提取器 / ROM）。评审版把 `ss_x_i` 放在 `info`，在 `K_pq` 已知时依赖一个非标准假设。[F11]
+- **不含序号**：评审版的 `Comb(…, i)` 依赖收件人在数组里的位置，而该数组未经认证且可追加，任何重排都会让所有收件人永久解不开（评审 V6 实测）。现在同一 KDF 里已有 `H(pk_i)` 区分收件人，序号完全多余。[F1]
+- **包装密钥一次性**：每个包装密钥由 `(ss_i, grp_id, ctx_obj, obj_id)` 派生，只加密一个 DEK，所以固定 nonce 安全。前提是 `obj_id` 在同一组内唯一，`nmproto` 在封装时断言这一点（§3.3）。`grp_id` 把包装绑定到具体的组头，组头被替换后包装必然失败。[F12]
+- **组规则**：`K_pq` 对组内全体相同，组内任何一个收件人都能算出它（这是 mKEM 定义的直接推论，见 §3.7.5）。因此一次 mKEM 只能覆盖"应当拿到完全相同明文"的收件人集合；不同访问档位必须分成不同的组。`nmproto` 只暴露"按收件人集合分组"的接口，不提供手工混组。
+
+#### 3.7.4 存储布局与开销
+
+**组头只存一次**：评审指出，评审版把 992 B 的共享段按对象重复存放，占了收件人数据总量的 51%。现在改为：
+
+```
+mkem/{grp_id}    = header（CBOR，未加密；平台可见的只是公开密文和 kid）
+对象收件人条目    = { t: 2, grp: grp_id, w: [{ kid, ct: wrap_i(obj) }] }
+```
+
+一封邮件的所有对象引用同一个组头。代价是对象不再自包含：解封一个对象前要先取一次组头（每封邮件一次往返，可缓存）。
+
+以一封入站邮件、4 个对象、N = 5、所有收件人同组为例（参考实现实测字节数，含 CBOR 开销）：
+
+| | v3 初稿：逐收件人逐对象 HPKE | 评审版：组头按对象重复 | 修订版：组头存一次 |
+|---|---|---|---|
+| 格运算 | 20 次完整 encap | 1 次共享 + 5 次内积 | 同左 |
+| X25519 | 20 次 keygen + 20 次标量乘 | 1 次 keygen + 5 次标量乘 | 同左 |
+| 收件人数据 | 23 680 B | 7 808 B | 1 788 B（组头）+ 4 × 359 B = **3 224 B** |
+| 相对初稿 | — | −67% | **−86%** |
+
+**逐收件人压缩（ACH+24 §3.3）：评估后暂不采用**。用 `algos/mkem/dfr.py` 精确计算各候选参数的单收件人解密失败率 δ（独立性启发式下的精确卷积；自检复现 ML-KEM-768 公布值 2^-164.8，得 2^-165.0）：
+
+| du | dv | 传输系数 κ | `c1` | `c2_i` | 单收件人 δ | N_MAX = 64 时 δ_N |
+|---|---|---|---|---|---|---|
+| 10 | 4 | 256 | 960 B | 128 B | 2^-165.0 | 2^-159.0 |
+| 10 | 4 | 192 | 960 B | 96 B | 2^-165.4 | 2^-159.4 |
+| 10 | 3 | 192 | 960 B | 72 B | 2^-124.1 | 2^-118.1 |
+| 11 | 3 | 192 | 1 056 B | 72 B | 2^-151.2 | 2^-145.2 |
+
+- 组头存一次之后，ACH+24 的配方（du = 11，dv = 3，κ = 192）在 N = 5 时每封邮件只再省 184 B（约 6%），却让 δ 变差 2^14，并且消息长度偏离 FIPS 203 的 32 B，失去与 ML-KEM 内核逐字节对拍的能力。
+- 只丢系数、不改 dv（κ = 192）几乎不改变 δ，可省 32 B/收件人，但同样偏离内核。
+- 结论：保留 KKPP20 的 Kyber-768 参数。dv = 3 的另一个好处（加大 `c2_i` 噪声、削弱 Arora-Ge / BKW）列入 §3.7.5 的待评估项和 Q12。[F8]
+
+剩下的线性项主要是每收件人一次 X25519 标量乘，去掉经典半边的取舍见 Q10。
+
+#### 3.7.5 安全论证与已知问题
+
+**IND-CCA 只覆盖非收件人。** [F3]
+
+- KKPP20 的 IND-CCA 游戏（Figure 1）只有逐收件人解封 oracle，没有腐化 oracle；其 Remark 3.5 明确排除内部人腐化。ACH+24 加了腐化 oracle，但腐化挑战集内的收件人直接判负。
+- mKEM 的 `K` 按定义对全体收件人相同，所以任何持有任一挑战收件人私钥的人**必然**能算出 `K_pq`。这不是证明不够紧，而是定义的直接推论，任何 IND-CCA mKEM 定理都补不上。
+- 因此本设计的安全性分两层：
+  1. **对非收件人**：`K_pq` 的伪随机性由 KKPP20 的定理给出（我们唯一的偏离是 `ctx` 进入 coins，属于域分离）。`ss_i` 又经过组合器与 X25519 混合，两者任一安全即可。
+  2. **组内收件人之间**：分离**完全由组合器提供**，不依赖任何 mKEM 定理。给定 `K_pq` 与全部公开转录，`ss_i` 的伪随机性归约到 `ss_x_i = X25519(esk, pk_x_i)` 的 CDH 安全（`esk` 独立随机，组合器把 `ss_x_i` 作为 IKM），只有经典安全。由于组规则保证同组明文相同，这不泄露额外内容，但组内分离不是后量子的。
+- 待办：为第 2 层写一份独立的形式化论证（§19），它与论文无关。
+
+**共享矩阵**：KKPP20 Remark 6.1 认为所有公钥共享 A 对其具体安全分析没有影响，并指出 ADPS16 的"一次预计算攻破全部"是一个特定的安全模型。这是定性论断，没有针对 768 参数的量化。按部署和 Root 代际区分 `RHO` 是我们超出论文的加固，只缩小影响面。
+
+**MLWER 样本数随 N 线性增长。** [F9] ACH+24 指出，`(c1, c2_1..c2_N)` 中关于同一 `r` 的 MLWER 样本数随收件人数线性增长，需要重新评估 Arora-Ge 和 BKW 一类攻击；论文认为由于 `v_i` 的噪声很大，所需样本数远超可行范围，详细分析见 [HKP+21] Appendix G（K. Hashimoto 等，ACM CCS 2021，ePrint 2021/1407）。本设计的 dv = 4 / 256 系数比 ACH+24 的 dv = 3 / 系数丢弃少了一层噪声缓解，所以把收件人数上限定为 `N_MAX = 64`，并把"按 HKP+21 App. G 的方法评估 N ≤ 64 时 dv = 4 的余量"列为上线前待办。
+
+**解密失败率。** [F10] mKEM 的正确性是并集界 `δ_N ≤ N · δ`（KKPP20 Definition 3.9）。单收件人 δ = 2^-165.0（与 ML-KEM-768 相同，`dfr.py` 精确计算），N = 5 时 δ_N ≈ 2^-162.7，N_MAX = 64 时 δ_N ≈ 2^-159.0。ACH+24 没有给出数值 DFR，本数字是我们自己计算的。
+
+**自适应腐化。** [F14] mKyber 没有 `IND-CCA_a-mu` 证明（ACH+24 p.4），ACH+24 建议长寿命密钥改用 amKyber（[AHK+23]，密文约 2 倍）。窗口密钥寿命 ≤ 6.8 小时，属短寿命；ARCH 是 Root 代际级的长寿命密钥，正落在论文建议升级的范围。暂不升级的理由：ARCH 的私钥只在仪式中出现，平时不在线；入站时 Worker 本来就持有明文（L1）。是否对 ARCH 单独使用 amKyber 列为 Q13。
+
+**非标准**：没有 FIPS 认证、IETF 码点、官方测试向量或审计过的实现（L8）。`0xFF01` 是私有码点，`0x647A` 保留为回退。
+
+**侧信道**：解封里的 `CT-Eq` 与隐式拒绝的选择必须常量时间；`nmkem.wasm` 与 `nmcore.wasm` 一起做 dudect。
+
+#### 3.7.6 测试
+
+- **参考实现**：`algos/mkem/mkem_rev.py`（本节作者编写）复用评审方从 FIPS 203 独立实现的格运算内核 `mlkem768.py`；`test_rev.py` 对评审的每条结论各有一项回归测试，当前全部通过。评审方的独立代码 `mkem_spec.py` / `test_matrix.py` 保留为评审证据，不修改。
+- **固定向量**：`algos/mkem/kat_rev.json`，包含 `RHO`、种子、`m`、**`esk`**、`c1` 哈希、`epk`、每个 `c2_i`、`K_pq`、每个 `ss_i` 和组头哈希。`esk` 必须在向量里固定，否则 F4 类错误测不出来。`nmkem.wasm` 与 `nmcore.wasm` 必须逐字节复现。
+- **格运算对拍**：`t̂`、`c1`、`c2_i` 与 FIPS 203 `K-PKE` 在相同 ρ、σ、r、e1、e2 下逐字节相同（评审 V2a）。另需补充与官方 FIPS 203 KAT 的逐条比对，以排除参考实现与内核共享同一约定错误。
+- **负向**：
+  - 篡改 `c1`、`c2_i` 或 `ctx`：走隐式拒绝。
+  - 篡改 `epk`：**不**触发隐式拒绝（`K_pq` 不含 `epk`），只改变 `ss_i`，由包装 AEAD 拒绝。不要为了让 `epk` 篡改触发拒绝而往 `K_pq` 里加料；尤其不能加入 `c2_i`，那会让 `K_pq` 逐人不同，mKEM 退化为 N 次独立封装。[F15]
+  - 重排、追加 `to` 条目：每个收件人的 `ss_i` 不变；伪造的同 kid 条目不能遮蔽真条目。
+  - ML-KEM-768 封装公钥、错误前缀、错误长度、重复公钥、N = 0 或 N > 64、`t̂` 系数 ≥ q、X25519 全零：封装失败。
+  - `rho_id` 不匹配：显式报错，不静默使用当前 `RHO`。
+- **跨实现**：Worker `nmcore.wasm` 封装 → 客户端 `nmkem.wasm` 解封，覆盖所有浏览器引擎。
+
+复现：`python algos/mkem/test_rev.py`（约 2 s）、`python algos/mkem/dfr.py`（约 1 分钟）。
 
 ---
 
@@ -301,10 +490,10 @@ interface NmCrypto {
 
 v2 §3.2 的发布与 Service Worker 校验模型整体保留，以下只列 v3 的变化：
 
-- 发布产物：`nmcore.wasm`（seal-only，simd 与 nosimd）、`nmlc.wasm`、客户端 bundle（含 `nmproto` + `nmweb`）、Worker bundle。`release.json` 额外记录 `nmcore.wasm` 的导出表哈希，SW 和仪式页都会核对。
+- 发布产物：`nmcore.wasm`（seal-only，simd 与 nosimd）、`nmkem.wasm`（客户端 KEM）、`nmlc.wasm`、客户端 bundle（含 `nmproto` + `nmweb`）、Worker bundle。`release.json` 额外记录 `nmcore.wasm` 的导出表哈希，SW 和仪式页都会核对。
 - GitHub Actions 从 tag 可复现构建，开启 Immutable Releases；`release.json` 同时有 Sigstore 证明和离线 `release_key` 签名，两者都必须通过。
 - SW 只对 `/api/*` 和 `/ws` 直通网络，其余路径只从已校验版本的 Cache 响应。CSP：`default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' wss://<host> https://<beacon-rest>… https://<doh>…; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`。
-- SW 模型的固有弱点 W1–W5（首次 TOFU、SW 更新 TOFU 且定向替换不可检测、强制刷新绕过、`Clear-Site-Data`、同源注入）不变。v3 的缓解是：私钥是不可导出的 `CryptoKey`（§3.5），被注入的脚本可以在当前浏览器里滥用它们，但带不走；损害上限仍是当前设备证书的截止日期。
+- SW 模型的固有弱点 W1–W5（首次 TOFU、SW 更新 TOFU 且定向替换不可检测、强制刷新绕过、`Clear-Site-Data`、同源注入）不变。v3 的缓解是：签名类私钥是不可导出的 `CryptoKey`（§3.5），被注入的脚本可以在当前浏览器里滥用它们，但带不走；KEM 私钥在 KEM Worker 中，同源脚本能向它发解封请求，也可能读到解锁时的种子；损害上限仍是当前设备证书的截止日期。
 - 仪式源 `ceremony.<domain>` 由同一 Actions 部署到 GitHub Pages，TOFU 信任 GitHub 而非平台。
 
 ---
@@ -330,8 +519,9 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
 ```
 
 - v2 的 `INBOX_e`、`INDEX_e`、`K_dkim`、`RSA_P`、`rot` 全部删除。入站改为逐证书封装，不存在需要轮换的共享收件私钥。
-- `kid = H("kid", [kem_id, pk])[0..16]`；vault 的 `kid = H("kid", ["vault", e, vv, H("vault-id", V)])[0..16]`。重复 kid 时逐一尝试。
-- 仪式中的派生同样走 NMCA：`KDF` 用 WebCrypto 的 HMAC 实现，`kem_from_seed` 用 `importKey("raw-seed")`，`ed_from_seed` 用 PKCS#8 包装导入。
+- KEM 的 `kid` 见 §3.7.1；vault 的 `kid = H("kid", ["vault", e, vv, H("vault-id", V)])[0..16]`。重复 kid 时逐一尝试。
+- `RHO = KDF(RS, "mkem/rho", gen)` 是公开参数，写入基线；所有 KEM 公钥（ARCH、holder、窗口）都基于它生成。
+- 仪式中的派生同样走 NMCA：`KDF` 用 WebCrypto 的 HMAC 实现，`kem_from_seed` 走 `nmkem.wasm`，`ed_from_seed` 用 PKCS#8 包装导入。
 
 ### 5.2 登录仪式（唯一需要 RS 的时刻）
 
@@ -353,10 +543,10 @@ RS  Root Seed (32 B)          —— 永不持久化在任何设备上
    | 仅元数据 | ✓ | — | — | — | — | — | 0 | — | — | — |
 
 3. 用户通过 Passkey PRF（UV 必须）解开 `key/root-pk`，或输入助记词。派生 IK、ARCH、K_cert。
-4. 设备本地生成 holder 密钥（`ed_generate`、`kem_generate`，均不可导出），把公钥交给仪式页。仪式页签发设备证书（§6.1）：`role = device, k = 11, w_first = s >> 11, w_last = (not_after >> 11) − 1`，`perms` 为用户所选。从 K_cert 派生窗口链，上传全部 `pk_w` 与 Merkle 节点。
+4. 设备本地生成 holder 密钥（`ed_generate` 不可导出；`kem_generate` 在 `nmkem.wasm` 中，种子以 KEK 封装），把公钥交给仪式页。仪式页签发设备证书（§6.1）：`role = device, k = 11, w_first = s >> 11, w_last = (not_after >> 11) − 1`，`perms` 为用户所选。从 K_cert 派生窗口链，上传全部 `pk_w` 与 Merkle 节点。
 5. **按所选权限备料**：
    - `vault`：用 ARCH 解开 `hist_from_e` 起的所有 `V_{e,vv}`，加上覆盖到 `not_after` 的未来 epoch（不存在则新建），全部封装给设备 holder 的 `kem_pub`。
-   - **补齐积压**：对上次有设备在线以来只封装给 ARCH 的入站对象，只下载其收件人段（每个约 1.2 KB），用 ARCH 解包 DEK 后追加 vault 收件人条目（§8.1 的 `sym` 条目）。
+   - **补齐积压**：对上次有设备在线以来只封装给 ARCH 的入站对象，只下载其组头和 ARCH 的包装条目，用 ARCH 解包 DEK 后追加 vault 收件人条目（§8.1 的 `sym` 条目）。
    - `send`：设备本地生成 DKIM 密钥对（§12.1），仪式页用 `K_dns` 发布其 selector。
    - `dns`：用 `K_dns` 新建本证书专用的受限 token `K_dns_c`（只能改 `_domainkey` TXT，过期时间 = `not_after + G_REV + G_PUB`），封装给 holder。
    - 链尖 `s_wlast` 封装给 holder 的 `kem_pub`。
@@ -440,7 +630,8 @@ leaf_w = SHA-256(0x00 ‖ u64be(w) ‖ pk_w) ; node = SHA-256(0x01 ‖ Lt ‖ Rt
 
 - 签发方把 cert 和 `NMC(ctx="cert/seed", origin=cert, [holder.kem_pub]){ s_wlast }` 交给持有者。
 - 派生关系对第三方不可验证，"子证书不比父证书活得久"靠 R5 + 封装方只对有效证书封装来保证；派生提供的是祖先可推导（审计与恢复）。
-- 公钥量：14 天设备 49 个窗口约 60 KB；Agent 证书 2 个窗口约 2.4 KB。
+- 公钥量（每个 1186 B）：14 天设备 49 个窗口约 58 KB；Agent 证书 2 个窗口约 2.4 KB。
+- `leaf_w` 中的 `pk_w` 固定 1186 B。
 
 ### 6.3 验证规则
 
@@ -502,21 +693,27 @@ D   = { c | c.role = device ∧ valid(c, s) ∧ c.perms.read.inbound }
 A   = { a | a.role = agent  ∧ valid(a, s) ∧ grant(a).push ∧ grant(a).filter 匹配本邮件 }
 pkw(c) = pk_{s >> c.k}(c)                             # 使用前按 Merkle 证明对照 c.pk_root
 
-R_meta = {ARCH} ∪ pkw(D) ∪ pkw(A)
-R_body = {ARCH} ∪ pkw({c ∈ D | c.perms.read.body}) ∪ pkw({a ∈ A | a.perms.read.body})
-R_idx  = {ARCH} ∪ pkw({c ∈ D | c.perms.search})
+# 按"能拿到哪些对象"把收件人分组，每组一次 mKEM（§3.7.3 组规则）
+access(x) = { meta, ev } ∪ (x 可读正文 ? { body } : ∅) ∪ (x 有 search ? { idx } : ∅)      # ARCH 视为全部
+groups    = 按 access(x) 把 {ARCH} ∪ pkw(D) ∪ pkw(A) 分组            # 典型情况只有 1 组；仅元数据的 Agent 等会单独成组
+for g in groups:                                       # 每组 ≤ N_MAX = 64，超出则拆组
+  (header_g, ss_g) = mkem_encap(pks(g), ctx = CBOR(["nm/v3/mkem", id, g.idx, s]), rho_id_current)
+  put mkem/{grp_id(header_g)} = header_g               # 组头每封邮件每组只存一次（§3.7.4）
 
 ev = collectEvidence(raw, envelope, s, anc)           # §9
+for obj in { meta, body, ev, idx }:                    # 每个对象独立 DEK
+  R_obj = ⋃ { { t: 2, grp: grp_id_g, w: [{ kid, wrap_i(obj) }] } | obj ∈ access(g) }   # 只含 48 B 包装
 put mail/{id}/meta  = NMC(ctx="mail/meta", origin=ingest, R_meta){ 解析后的头部、大小、SPF（平台断言） }
 put mail/{id}/body  = NMC(ctx="mail/body", origin=ingest, R_body){ raw }      # 完整原文，客户端验 DKIM 需要
-put mail/{id}/ev    = NMC(ctx="mail/ev",   origin=ingest, R_meta){ ev }
+put mail/{id}/ev    = NMC(ctx="mail/ev",   origin=ingest, R_ev){ ev }
 put idx/{e}/delta/{id} = NMC(ctx="idx/delta", origin=ingest, R_idx){ 分词结果 }
 ingest_log.append(leaf(mail/{id}/*), leaf(idx/…))     # §9.3
 notify(ws, ids)
 ```
 
-- 每个对象独立 DEK，每个收件人一个条目，这就是"原子化按需分配"的入站部分：谁能读哪一封、读到哪一部分，在封装时逐个决定。
-- Worker 用到的 NMCA 只有 `random / sha256 / hkdf / aead_seal / kem_encap / ed_sign`，全部在 seal-only 构建里。封装完成后 DEK 在 Worker 内清零，Worker 自己再也读不回这些对象。
+- 每个对象独立 DEK，每个收件人一个条目，这就是"原子化按需分配"的入站部分：谁能读哪一封、读到哪一部分，在封装时逐个决定。mKEM 只是把同一组收件人的 KEM 计算合并成一次，不改变逐收件人的授权粒度。
+- 典型部署（几台全权设备 + ARCH）只有 1 组，整封邮件只做 1 次 mKEM。
+- Worker 用到的 NMCA 只有 `random / sha256 / hkdf / aead_seal / mkem_encap / ed_sign`，全部在 seal-only 构建里。封装完成后 DEK 和组密钥在 Worker 内清零，Worker 自己再也读不回这些对象。
 - 如果 `D` 为空，对象只封装给 ARCH（和 push Agent），等下一次仪式补齐（§5.2）。
 
 ### 7.2 vault 化（客户端，跨设备与历史）
@@ -555,9 +752,11 @@ header（CBOR map，进入 AAD 与 commit）:
   8 origin { kind: "ingest" | "cert", signer: cert_hash[0..16] }   # Root 签名时 signer = H("kid", ik_pub)[0..16]
   9 pad "padme"     10 s_created u64
 recipients（CBOR array，不进入 AAD，可追加）:
-  kem: { t: 0, kid, kem: 0x647A, kdf: 0x0001, aead: 0x0002, enc: bstr1120, ct: bstr48 }
-  sym: { t: 1, kid, nonce: bstr12, ct: bstr48 }          # AES-256-GCM(K_vw, nonce, aad = SHA-256(CBOR(header)), DEK)
-                                                         # K_vw = KDF(V_{e,vv}, "vault/wrap", obj_id)
+  mkem: { t: 2, grp: bstr16,                              # 引用组头 mkem/{grp_id}（§3.7.4），每封邮件每组一个
+          w: [{ kid, ct: bstr48 }, …] }                   # ct = wrap_i(obj)（§3.7.3）；按 kid 匹配，与顺序无关
+  sym:  { t: 1, kid, nonce: bstr12, ct: bstr48 }          # AES-256-GCM(K_vw, nonce, aad = SHA-256(CBOR(header)), DEK)
+                                                          # K_vw = KDF(V_{e,vv}, "vault/wrap", obj_id)
+  # 给单个收件人追加（Agent 分配、补齐）就是 N = 1 的 mkem 条目，没有单独的单收件人格式
 payload: chunk_0 ‖ … ‖ chunk_last（每块 = 密文 ‖ 16 B tag）
 trailer（CBOR map）:
   1 digest = H("payload", [SHA-256(header), tag_0, …, tag_last])
@@ -574,7 +773,7 @@ NP       = KDF-Expand(PRK, "nmc/nonce",  suite, ctx, obj_id; L = 7)
 commit   = HMAC-SHA256(K_commit, CBOR(header \ {7}))
 AAD      = SHA-256(CBOR(header))
 nonce_i  = NP ‖ u32be(i) ‖ (i == last ? 0x01 : 0x00)
-kem wrap = HPKE.SealBase(pk_R, info = CBOR(["nm/v3/wrap", ctx, obj_id, kid]), aad = AAD, pt = DEK)
+mkem wrap = AES-256-GCM(KDF(ss_i, "mkem/wrap", ctx, obj_id), 0^12, AAD, DEK)    # ss_i 来自 §3.7.2
 ```
 
 明文先按 Padmé 填充到长度档位。
@@ -583,7 +782,7 @@ kem wrap = HPKE.SealBase(pk_R, info = CBOR(["nm/v3/wrap", ctx, obj_id, kid]), aa
 
 1. `ctx`、`obj_id` 必须等于调用方期望值（与存储路径对照），防止对象被挪位。
 2. `suite` 在白名单中。
-3. 逐一尝试匹配 `kid` 的收件人条目得到 DEK。
+3. 逐一尝试匹配 `kid` 的**全部**收件人条目得到 DEK，任一成功即采用（平台可以复制或插入同 kid 的无效条目，首个匹配即停会被它卡住）：`mkem` 条目先按 `grp` 取组头（组头的 `ctx` 必须引用本对象所属的邮件 id），调 `mkem_decap`，再用 `wrap` 密钥解包 `ct`。
 4. 常量时间比较 `commit`。
 5. 逐块解密，校验 `last` 与连续序号。
 6. 重算 `digest` 并验 `sig`：
@@ -797,7 +996,7 @@ Agent → relay/{grant_hash}/req/{n} :
 
 | 操作 | 实现 |
 |---|---|
-| 读新邮件（pull） | Agent 发 `relay/req { want: "list", since }`。设备在本地按 grant 过滤已解密的 meta，对每个匹配对象**逐个**追加一个 kem 收件人条目，目标是 Agent 当前窗口的 `pk_w`；`read.body` 为 false 时只给 meta |
+| 读新邮件（pull） | Agent 发 `relay/req { want: "list", since }`。设备在本地按 grant 过滤已解密的 meta，对每个匹配对象**逐个**追加一个 N = 1 的 `mkem` 收件人条目，目标是 Agent 当前窗口的 `pk_w`；`read.body` 为 false 时只给 meta。同一批请求里同一对象的多个 Agent 可以合成一次 mKEM |
 | 读新邮件（push） | Worker 入站时把匹配的对象直接封装给 Agent 当前证书窗口（§7.1 的 A 集合）。过滤在明文上执行（L1） |
 | 历史 | `read.history` 为 true 时同 pull，范围受 `since_s`、`max_msgs` 约束 |
 | 搜索 | 设备本地搜索，结果按 grant 过滤后只分配命中的对象 |
@@ -872,6 +1071,7 @@ base = {
   v: 3, gen, seq,
   not_after_slot,                    # max(certs[*].not_after, root grants[*].not_after)
   ik_pub, archive: { kid, pk },
+  mkem: { kem_id: 0xFF01, current: rho_id, rhos: [{ gen, rho_id, rho }, …] },   # 保留全部历史 RHO（§3.7.1）
   release_pin: { sigstore_identity, release_key_pub, min_version, nmcore_exports_hash },
   suites: [0x0001, 0x0002],
   certs: [设备证书…], grants: [Root grant…],
@@ -909,7 +1109,7 @@ entry = { prev: H("log", 上一条), s, type, body } ; sig = SIG(signer, "log", 
 
 ## 17. 内存卫生
 
-1. 客户端私钥一律是不可导出 `CryptoKey`；必须以字节存在的秘密（`s_wlast`、窗口种子、vault 密钥原文、HKDF 中间值、KEM 共享秘密）用完立即 `fill(0)`，并且只存在于局部变量中。
+1. 客户端签名类私钥一律是不可导出 `CryptoKey`；KEM 私钥只存在于 KEM Worker 内的 `nmkem.wasm` 线性内存，锁定时连同 Worker 一起销毁；必须以字节存在的秘密（`s_wlast`、窗口种子、vault 密钥原文、HKDF 中间值、mKEM 共享秘密）用完立即 `fill(0)`，并且只存在于局部变量中。
 2. Worker 只在单次请求内持有入站 DEK 和 ingest 私钥句柄；请求结束清零 WASM 线性内存并丢弃实例。
 3. 禁止在 `waitUntil`、`console.*`、错误消息和 Tracing 中出现明文或任何秘密派生值。
 4. 以上都是尽力而为。`message.raw` 流、中继 API 的 JSON、TLS 缓冲、V8 GC 留下的副本、浏览器内部的 WebCrypto 缓冲无法清零，已由 L1、L2、L3、L7 覆盖。
@@ -920,9 +1120,10 @@ entry = { prev: H("log", 上一条), s, type, body } ; sig = SIG(signer, "log", 
 
 | 性质 | 对平台 | 对 Agent / 过期设备 | 依赖 |
 |---|---|---|---|
-| 存储机密性 | ✅ 平台无任何解密密钥（入站写入时 L1；定时发送暂存 L2） | Agent：只有逐个分配给它的对象；过期设备：截止前已拿到的 | HPKE + NMC3 + seal-only Worker |
+| 存储机密性 | ✅ 平台无任何解密密钥（入站写入时 L1；定时发送暂存 L2） | Agent：只有逐个分配给它的对象；过期设备：截止前已拿到的 | mKEM + NMC3 + seal-only Worker |
 | Worker 内解密 / 搜索 / DKIM 私钥 | ✅ 不存在 | — | §3.4、§11、§12 |
-| 后量子（先截获后解密） | ✅ | ✅ | MLKEM768-X25519 |
+| 后量子（先截获后解密） | ✅ 对非收件人（KKPP20 定理；L8） | 组内收件人之间只有 X25519 的经典分离（mKEM 定义所致），但组内明文相同 | mMLKEM768-X25519 |
+| 入站 KEM 开销 | 每组一次共享计算 + 每收件人一次内积与 X25519 | — | §3.7.4 |
 | 收件人之间一致 | ✅ | ✅ | commit |
 | 客户端对象来源与完整性 | ✅ 无法伪造 | ✅ Agent 只能写 draft / relay | cert 签名 trailer |
 | 入站邮件完整性 | 设备 countersign 之后 ✅；之前 L1 | ✅ 无法改写（签名） | ingest 签名 + 检查点链 |
@@ -948,8 +1149,13 @@ entry = { prev: H("log", 上一条), s, type, body } ; sig = SIG(signer, "log", 
 
 - [ ] CDDL：base、log entry、cert、grant、ev、ingest_cp、NMC3 header 与 trailer、relay 消息
 - [ ] NMCA v3 的完整错误语义与 TypeScript 声明文件；`nmcore.wasm` 导出表规范
-- [ ] 测试向量：`0x647A/0x0001/0x0002` 套件（三方交叉）、NMC3 两种套件、子证书派生与证明、grant + Agent 证书、ingest 检查点
-- [ ] WebCrypto 兼容矩阵：Chromium / Firefox / WebKit 对 `MLKEM768-X25519`（含 `raw-seed` 导入 32 B 种子）、`Ed25519`、`ChaCha20-Poly1305` 的支持与版本门槛
+- [ ] **组合器的独立论证**（§3.7.5 第 2 层）：给定 `K_pq` 与全部公开转录，`ss_i` 的伪随机性归约到 X25519 CDH；与 mKEM 定理无关，需单独写成并评审
+- [ ] mKEM 对 Arora-Ge / BKW 的余量：按 [HKP+21] Appendix G 评估 dv = 4、256 系数、N ≤ 64（§3.7.5）
+- [ ] 格运算内核与官方 FIPS 203 KAT 逐条比对（参考实现目前只与同一作者的 K-PKE 对拍）
+- [x] ~~mKEM 解密失败率~~：已用 `algos/mkem/dfr.py` 精确计算，单收件人 δ = 2^-165.0，δ_64 ≈ 2^-159.0（§3.7.5）
+- [ ] 测试向量：mKEM（§3.7.6）、NMC3 两种套件、子证书派生与证明、grant + Agent 证书、ingest 检查点
+- [ ] `nmkem.wasm` 在 Dedicated Worker 中的句柄协议与锁定 / 销毁语义
+- [ ] WebCrypto 兼容矩阵：Chromium / Firefox / WebKit 对 `Ed25519`、`ChaCha20-Poly1305` 的支持与版本门槛
 - [ ] DNSSEC 链序列化格式（对齐 RFC 9102）、根信任锚更新流程、NSEC3 否定证明的验证
 - [ ] DKIM / DMARC 验证器的规范化测试集（含 RFC 6376 勘误、多签名、`l=`）
 - [ ] 邮箱状态的合并语义（LWW vs CRDT）
@@ -960,7 +1166,7 @@ entry = { prev: H("log", 上一条), s, type, body } ; sig = SIG(signer, "log", 
 - [ ] Padmé 档位与列表接口 `size` 的映射；不透明对象命名
 - [ ] 分词规范（NFKC、CJK 二元切分）与桶数 B
 - [ ] DoS 与限速：入站大小上限、收件人数上限、relay 速率、证据大小上限
-- [ ] 跟进 draft-ietf-hpke-pq 与 WICG Modern Algorithms 的最终版本
+- [ ] 跟进多收件人 KEM 的标准化进展；若出现标准 mKEM，替换私有码点 `0xFF01`
 
 ---
 
@@ -974,6 +1180,11 @@ entry = { prev: H("log", 上一条), s, type, body } ; sig = SIG(signer, "log", 
 | Q4 | DKIM 吊销宽限 `G_REV` | 2^16（≈ 9.1 天） | 2^17：转发和列表更稳；被撤销设备的 selector 存活更久 |
 | Q5 | Agent 默认投递方式 | pull | push：Agent 不依赖设备在线读新邮件，但过滤在 Worker 明文上执行 |
 | Q6 | 检查点间隔 | 2^6 slot | 更短：上界更紧，日志条目更多 |
-| Q7 | 浏览器不支持所需 WebCrypto 算法时 | 拒绝登录 | 允许显式回退到 full 配置的 `nmcore.wasm`：兼容性更好，但违背"客户端只用 WebCrypto"，且私钥不能不可导出 |
+| Q7 | 浏览器不支持所需 WebCrypto 算法（Ed25519 / AES-GCM）时 | 拒绝登录 | 允许显式回退到 WASM：兼容性更好，但签名私钥不能不可导出 |
 | Q8 | 搜索桶数 B | 256 | 越大单次下载越少、请求越多 |
 | Q9 | 日常 SPA 托管源 | 平台域名 + SW | 也放到 GitHub Pages：消掉 W1–W5，但 API 要跨源访问 |
+| Q10 | mKEM 的经典半边 | 保留 X25519（混合） | 去掉：每收件人只剩一次内积，开销更低，但失去"格假设被攻破时仍有经典安全"的保险 |
+| Q11 | `RHO` 作用域 | 每部署每 Root 代际一个，历史全部保留 | 每设备证书一个：预计算影响面更小，但不同证书之间无法同组共享 `c1`，失去 mKEM 的意义 |
+| Q12 | 逐收件人压缩 | 不采用（du = 10，dv = 4，256 系数） | ACH+24 配方（du = 11，dv = 3，κ = 192）：N = 5 时每封邮件省约 184 B，`c2_i` 噪声更大（利于抗 Arora-Ge / BKW），但 δ 从 2^-165 变为 2^-151，并偏离 FIPS 203 内核 |
+| Q13 | ARCH 的 KEM | 与其他密钥相同（mKyber 型，无自适应腐化证明） | ARCH 单独用 amKyber（[AHK+23]）：长寿命密钥有 `IND-CCA_a-mu` 证明，代价是 ARCH 所在组的密文约 2 倍、需要第二种 KEM |
+| Q14 | 组内收件人上限 `N_MAX` | 64 | 更小：Arora-Ge / BKW 余量更大、δ_N 更好，大组需要拆成多次 mKEM |
