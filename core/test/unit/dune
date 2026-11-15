@@ -26,3 +26,9 @@
  (name test_domain)
  (modules test_domain)
  (libraries alcotest nmcore nmcbor))
+
+; RFC 7748 X25519 and GF(2^255-19) (lib/nmcore).
+(test
+ (name test_x25519)
+ (modules test_x25519)
+ (libraries alcotest nmcore))

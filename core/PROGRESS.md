@@ -10,9 +10,9 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P1 — verified core I (time, perms, cert) | done | Coq model + extraction + 94 tests; gate `check-coq.sh` wired into `in-container.sh check` |
 | P2 — verified core II (pad, nonce, mKEM groups, log) | done | Coq `NmPad`/`NmNonce`/`NmMkem`/`NmLog` + extraction + 18 new tests; `nmverified` is now 7 modules |
 | P3 — CBOR, hash & KDF | done | `nmcbor` (RFC 8949 §4.2.1 encoder + strict decoder) and `nmcore` (SHA-2/SHA-3/SHAKE, HMAC, HKDF, §3.2/§3.7 domain separation); 24 new tests, vectors documented |
-| P4 — AEAD | pending | |
-| P5 — X25519 | pending | |
-| P6 — Ed25519 | pending | |
+| P4 — X25519 | done | `field25519` + `x25519`; RFC 7748 §5.2/§6.1 KATs; 5.709 ms/scalarmult |
+| P5 — Ed25519 | pending | |
+| P6 — AEAD | pending | |
 | P7 — ML-KEM-768 + mKEM | pending | |
 | P8 — NMC3 | pending | |
 | P9 — certificates & log | pending | |
@@ -22,6 +22,53 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P4 (X25519 over GF(2^255-19))
+- `lib/nmcore/field25519.ml` — GF(2^255-19) in **route (b)**: 16 limbs of
+  16 bits in `Int64` (no 63-bit `int` assumptions, so the same code is valid
+  under wasm_of_ocaml's 31-bit `int`), lazy invariant `limb < 2^16` and
+  `value < 2^256`. Reduction folds the carry above bit 256 with **38**
+  (`2^256 = 38 mod p`), two fold rounds per operation; schoolbook multiply
+  accumulates 16 products per column, digitises the 512-bit product, then
+  forms `low + 38*high`; squaring doubles the 120 cross terms. `to_bytes` is
+  canonical and total (two branch-free conditional subtractions of p).
+  `sub` is `a + (p - b mod p)` with a borrow-masked selection, `invert` uses
+  the 255-bit addition chain for `x^(p-2)`, `pow` takes a documented-public
+  little-endian exponent for reuse by Ed25519, `cswap` swaps with a
+  `0 - bool` mask. Exposes exactly the API requested by the brief.
+- `lib/nmcore/x25519.ml` — RFC 7748 §5 ladder (fixed 255 iterations, final
+  conditional swap after the loop), clamping, top-bit masking and
+  non-canonical-u acceptance, all-zero rejection in `shared` with
+  `Error \`Low_order`; wrong scalar/peer lengths are `Error \`Bad_scalar` /
+  `Error \`Bad_peer` in `shared`, while `scalarmult`/`public` are total and
+  right-pad a short scalar or u-coordinate (documented policy) so they never
+  raise. `base_u` is `09 00 …`.
+- `test/unit/test_x25519.ml` (8 alcotest cases, registered in
+  `test/unit/dune`) — RFC 7748 §5.2 vectors 1 and 2; the iterated ladder at
+  1 and 1,000 iterations (the 1,000,000 value
+  `7c3911e0…4f665424` is recorded in the comment but disabled as too slow);
+  §6.1 Alice/Bob public keys and shared secret; clamp rules and idempotence;
+  field arithmetic (`p = 0`, `-1`, `sq = mul`, inversion, `mul_small`,
+  `pow`, `cswap`); 64 fixed-seed DH commutativity pairs with length and
+  `shared = scalarmult` checks; and negatives (all-zero peer, `u = 1`, top
+  bit masking, wrong scalar/peer lengths, non-canonical `p+2` = `u = 2`).
+  Every RFC byte string was fetched from rfc-editor.org, not recalled; all
+  of them matched the values quoted in the brief.
+- `docs/CURVES.md` — representation and wasm32 rationale, the constant-time
+  argument (fixed trip count, masked cswap, no secret tables/branches,
+  fixed inversion chain), the trusted arithmetic base, the known gap (no
+  dudect yet; WASM/JIT give no CT guarantee, spec §3.6) and the measured
+  cost.
+- Timing: 5.709 ms per scalarmult in `nerdmail/core-dev:latest` on this
+  machine (1000 iterations after a 100-iteration warm-up, 5709 ms total);
+  a 64-recipient mKEM group is therefore about 0.37 s. Well below the 25 ms
+  threshold, so no inner-loop optimisation was needed beyond the optimised
+  squaring already in the module.
+- Phase numbering: the §6 table now lists X25519 as P4, Ed25519 as P5 and
+  AEAD as P6 (AEAD was previously P4); P7–P10 are unchanged. This matches
+  the round objective ("P4 = X25519, do not start P5 = Ed25519").
+- Deferred: Ed25519 (P5), AEAD (P6), ML-KEM/mKEM (P7). `Field25519.pow` is
+  in place for Ed25519's fixed exponentiation; no dudect harness yet.
 
 ### P3 (CBOR, hash & KDF)
 - `lib/nmcbor/` — RFC 8949 §4.2.1 deterministic CBOR in one wrapped module

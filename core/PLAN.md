@@ -246,9 +246,9 @@ check` green, updates `PROGRESS.md`, and is committed.
 | P1 | Verified core I | Coq: time algebra (§2), permission lattice, certificate rules (§6.3); extraction infra; property tests | `coq` target green; extracted lib builds; checker-reflection proofs |
 | P2 | Verified core II | Coq: Padmé (§8), NMC3 nonce schedule (§8.2), mKEM group formation (§3.7/§7.1), log invariants (§16.2) | same gate, extended tests |
 | P3 | CBOR, hash & KDF | `nmcbor`; `sha256`, `sha512`, `sha3`, `shake`, `hmac`, `hkdf`; §3.2 domain separation | RFC/FIPS/RFC 8949 KATs pass |
-| P4 | AEAD | table-free `aes256`, `aes_gcm`, optional ChaCha20-Poly1305 | NIST GCM + RFC 8439 KATs pass; tamper tests fail closed |
-| P5 | X25519 | `field25519`, ladder, clamping, all-zero rejection | RFC 7748 §5.2/§6.1 vectors pass |
-| P6 | Ed25519 | RFC 8032 sign/verify, strict checks, seed import helper | RFC 8032 vectors pass; negative small-order/non-canonical cases rejected |
+| P4 | X25519 | `field25519`, ladder, clamping, all-zero rejection | RFC 7748 §5.2/§6.1 vectors pass |
+| P5 | Ed25519 | RFC 8032 sign/verify, strict checks, seed import helper | RFC 8032 vectors pass; negative small-order/non-canonical cases rejected |
+| P6 | AEAD | table-free `aes256`, `aes_gcm`, optional ChaCha20-Poly1305 | NIST GCM + RFC 8439 KATs pass; tamper tests fail closed |
 | P7 | ML-KEM + mKEM | FIPS 203 ML-KEM-768, then §3.7 mKEM with `Comb`, KAT hooks, negative cases | FIPS 203/C2SP vectors pass; N=1 component cross-check; tamper/reorder tests |
 | P8 | NMC3 | NMC3 seal/open on top of `nmcbor` + `nmcore`, chunking, recipients, commit/AAD | round-trip; tampering detected; two suites |
 | P9 | Certificates | sub-cert derivation, Merkle/RFC 6962, grants, validation on extracted rules, evidence, request auth, log | rule tests R1–R11 incl. negative; Merkle vectors from RFC 6962 |
