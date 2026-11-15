@@ -74,4 +74,19 @@
  (libraries alcotest nmcore nmcbor)
  (deps ../vectors/mkem_self_kat.txt))
 
+; §8.1 Padmé byte framing (lib/nmproto/padme.ml over the extracted NmPad).
+(test
+ (name test_padme)
+ (modules test_padme)
+ (libraries alcotest nmproto nmcore nmverified))
+
+; §8 NMC3: round trips, suites, the tamper/reorder/commit matrices, the
+; extracted nonce schedule and the frozen self-generated wire vector under
+; test/vectors/nmc3/nmc3_aes_gcm.hex.
+(test
+ (name test_nmc3)
+ (modules test_nmc3)
+ (libraries alcotest nmproto nmcore nmcbor nmverified)
+ (deps ../vectors/nmc3/nmc3_aes_gcm.hex))
+
 

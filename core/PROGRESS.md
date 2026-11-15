@@ -14,7 +14,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P5 — Ed25519 | done | RFC 8032 sign/verify + strict §3.3 rules; `scalar25519` binary reduction (no division); RFC §7.1 + Sha(abc) + 64-case Wycheproof invalid subset; 22.1 ms sign / 23.0 ms verify |
 | P6 — AEAD | done | table-free `aes` (AES-256), `aes_gcm` (96-bit nonce), §3.1 `aead` dispatch; FIPS 197 / SP 800-38A / GCM-spec / Wycheproof; 0.68 MiB/s; ChaCha20-Poly1305 deferred |
 | P7 — ML-KEM-768 + mKEM | done | FIPS 203 ML-KEM-768 core + §3.7 mMLKEM768-X25519; CCTV/pq-cryptography/FIPS 203 KATs; frozen self-KAT; 27 new tests |
-| P8 — NMC3 | pending | |
+| P8 — NMC3 | done | `nmproto` library: injected `Crypto` interface + `Default` (Nmcore-backed), byte-level Padmé over extracted `NmPad`, `Nmc3` functor with header/recipients/trailer, seal/open, commit/AAD; 21 new tests; frozen self-generated wire vector; `docs/NMC3.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p8`) |
 | P9 — certificates & log | pending | |
 | P10 — ABI + WASI | pending | |
 
@@ -22,6 +22,99 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P8 (NMC3 object container with an injected crypto interface)
+- `lib/nmproto/` is no longer `allow_empty` (and the package now depends on
+  `nmcbor`).  Three modules, all standard library + in-tree:
+  - `crypto.ml{,i}` — the §3.0 seam.  `Crypto.S` has `random`, `sha256`,
+    `hmac_sha256`, `hkdf_extract`, `hkdf_expand`, `aead_seal`/`aead_open`,
+    `ct_eq`, `domain_h`/`domain_kdf`/`expand`/`sig_input` (§3.2 CBOR info) and
+    the suite registry helpers (`suite_to_int`/`suite_of_int`/`aead_available`).
+    `Default` is `Nmcore`-backed; its `aead_available` probes the dispatcher so
+    suite 0x0002 stays "registered but deferred" without a hard-coded table.
+    `Default.random` **raises** — Nmcore has no CSPRNG (pure OCaml, no Unix, no
+    FFI), and returning weak bytes would fail silently; P10 injects the ABI
+    entropy source, tests wrap `Default` and override `random`.
+  - `padme.ml{,i}` — the §8.1 byte frame `u32be(len) || payload || 0x00…` on
+    top of the extracted `NmPad` class arithmetic.  `unpad` validates the
+    embedded length with `frame_ok` (class-consistent total, padding below one
+    size unit), then checks the zero tail.  Trusted gap: only the four-byte
+    length write/read, the zero fill and the zero check are hand-written.
+  - `nmc3.ml{,i}` — functor `Make (C : Crypto.S)` plus `Default`.  Wire format
+    exactly §8.1: `"NMC3" ‖ u16 hdr_len ‖ header ‖ u32 rcp_len ‖ recipients ‖
+    payload ‖ u16 trl_len ‖ trailer`.  Header is a CBOR map with integer keys
+    1..10 (`v=3`, suite, ctx text, chunk, obj_id b16, salt b32, commit b32,
+    origin, pad `"padme"`, s_created); origin is `{kind, signer b16}`;
+    recipients are the `t=2` mKEM group (`grp b16`, `w:[{kid b16, ct b48}]`)
+    and `t=1` vault entry (`kid b16`, `nonce b12`, `ct b48`); trailer is
+    `{1: digest b32, 2: sig b64}`.  The trailer's two fixed-size fields make
+    its canonical encoding exactly **103 bytes**, so the parser positions it
+    from the end and validates the stored u16 against 103 — no scan, no
+    ambiguous length.  Header/recipients/trailer encode/decode helpers,
+    `commit_of_header`, `aad_of_header`, `serialise`, `parse`, `seal` and
+    `open_` are exposed.  Sources of truth: PRK = Extract(salt, DEK), K_enc/
+    K_commit/NP from HKDF-Expand with `["nm/v3/nmc/*", suite, ctx, obj_id]`,
+    commit = HMAC(K_commit, CBOR(header\7)), AAD = SHA-256(CBOR(header)),
+    nonce_i = NP‖u32be(i)‖last through `NmNonce`; chunks default 65536, range
+    1..2^24.  `seal` takes `~chunk` explicitly (pass `Nmc3.default_chunk`):
+    the API is all-labelled, so an optional argument would have to be
+    re-supplied at every call site and could silently return a partial
+    application.  `open_` follows §8.3 literally: expected ctx/obj_id, suite
+    whitelist, **every** resolvable recipient entry tried, constant-time
+    commit match from the accepted DEK, chunk decryption with the verified
+    nonce/last/continuity, digest, signature **last**, then unpadding; every
+    failure is a distinct error and no path returns partial plaintext.  One
+    §8.2-vs-§3.7.3 inconsistency was resolved and documented: §8.2's wrap KDF
+    omits `grp_id`, §3.7.3 (authoritative) includes it, so the wrapper binds
+    `["nm/v3/mkem/wrap", grp, ctx, obj_id]` to the concrete group header.
+    Also documented and tested: because recipient wraps use the full-header
+    AAD, a third-party header flip fails at step 3 (`No_dek`); `Commit` is
+    reached only by a party that re-wraps under the modified header (tested by
+    re-wrapping a vault entry and keeping the stale commit), which is exactly
+    §8.4's "one DEK per header" binding.  OCaml field name `signature` because
+    `sig` is a keyword (wire name remains field 2).
+- `lib/nmcore/domain.ml` — added `Domain.expand` (KDF-Expand with the same
+  §3.2 CBOR info array), used by §8.2's `KDF-Expand(PRK, "nmc/enc"…)` forms;
+  `Domain.kdf` and its tests are untouched.  No other nmcore change.
+- Tests (21 new alcotest cases): `test_padme.ml` (3) — round trips 0..300 and
+  65535/65536/65537/1 MiB, wrong class length, non-zero tail, truncation,
+  embedded length overrun.  `test_nmc3.ml` (18) — sizes 0/1/65535/65536/
+  65537/200000; chunk 1/16/65536; sym-only, mKEM-only (synthetic 32-byte
+  shared secrets shared by seal/open, which pins the wrap wiring while the
+  real mKEM composition stays P9/P10), mixed and empty recipient arrays;
+  suites 0x0001 / 0x0002 fail-closed / 0x0003 + unknown rejected; tamper
+  matrix (magic, header byte, commit, AAD field, recipient grp/kid/ct, sym
+  nonce/ct, payload ct, tag, digest, sig, trailer length), truncation at every
+  region boundary, appended bytes; recipient reorder (array and mKEM entries),
+  forged same-kid shadowing, duplicate kids, unknown group; commit binding
+  via rewrap; header/trailer helper round trips + canonical/duplicate key
+  rejection; 200 000-byte nonce-schedule cross-check (`NmNonce.nonce` per
+  chunk, resealed ciphertext equality, exactly one last flag); one
+  self-generated frozen vector `test/vectors/nmc3/nmc3_aes_gcm.hex`
+  (`test/vectors/README.md` §12; re-parsed, re-opened and re-serialised byte
+  for byte).  Total suite: 211 alcotest cases.
+- `docs/NMC3.md` — frozen field table, origin map, recipient variants,
+  trailer layout and the 103-byte decision, the derivation ladder, the
+  `grp_id` note, the Padmé frame, seal/open order (including the
+  `No_dek`-before-`Commit` consequence), the full error taxonomy, limits,
+  tests, vector provenance, timings and deferrals.
+- Timing (native x86-64, `nerdmail/core-dev:latest`, `Sys.time`,
+  `NMC3_TIMINGS=1`): **1 MiB seal 1.502 s / open 1.503 s** (0.666/0.665
+  MiB/s); **25 MiB seal 37.092 s / open 36.926 s** (0.674/0.677 MiB/s),
+  i.e. exactly the table-free AES-256-GCM cost of `docs/AEAD.md` §6 (the
+  38 389-chunk nonce derivation is negligible).  The nc3 suite adds ~3.2 s
+  and padme ~0.1 s to the gate; the benchmarks are env-gated.
+- Gate: `in-container.sh check` green — standard `nerdmail-work` volume and a
+  pristine `nerdmail-work-p8` volume (Coq 8.18 + extraction determinism +
+  12 test suites / 211 cases + nmcore/nmproto builds), exit 0 both times.
+- Deferred: ChaCha20-Poly1305 (0x0002) still unimplemented (NMC3 fails
+  closed); the real `NmCrypto` and entropy source are P10; the §6.3 chain
+  validity / ingest time / agent-ctx policy of §8.3 step 6 and the
+  group-header `ctx`-references-mail check belong to the P9/P10 resolver and
+  verifier (the container only passes `origin` to `verify`); sealed/open
+  objects are held whole in memory (streaming-friendly chunks, no streaming
+  API); dudect for the commit/tag comparisons remains P10.  Certificates/log
+  (P9) were not started.
 
 ### P7 (FIPS 203 ML-KEM-768 and mMLKEM768-X25519)
 - `lib/nmcore/mlkem.ml` (+ `.mli`) — FIPS 203 **final** ML-KEM-768

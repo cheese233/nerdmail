@@ -50,8 +50,8 @@
   (ocaml (>= 5.2))
   dune
   nmverified
-  nmcore)
- (allow_empty))
+  nmcore
+  nmcbor))
 
 (package
  (name nmabi)

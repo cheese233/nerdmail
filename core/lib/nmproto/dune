@@ -1,0 +1,21 @@
+; The protocol layer (spec §3.0): wire formats written once, primitives reached
+; only through the injected `Crypto` interface.
+;
+; P8 lands the NMC3 object container (§8): `crypto` (the injected interface and
+; the `Nmcore`-backed `Default`), `padme` (the byte layer over the extracted
+; `NmPad` rules) and `nmc3` (header/recipients/trailer, seal/open ordering).
+; Phase P9 adds certificates, Merkle, grants, evidence, request auth and logs.
+;
+; Standard library only: no Unix (the WASI build cannot link it), no Bigarray,
+; no C stubs.  In-tree dependencies: `nmcbor` for every wire object, `nmcore`
+; only behind `crypto.ml`, and `nmverified` for the extracted Padmé/nonce rules.
+
+; in the middle, so the optional argument is never "erased" by a final
+; positional argument.  The API is intentionally all-labelled (the spec's call
+; sites name every field); the warning is disabled for this library only.
+(library
+ (name nmproto)
+ (public_name nmproto)
+ (libraries nmcbor nmcore nmverified)
+
+ (modules crypto padme nmc3))

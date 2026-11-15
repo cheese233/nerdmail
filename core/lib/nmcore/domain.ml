@@ -63,6 +63,15 @@ let kdf ?(salt = "") ~label fields ikm len =
   | Ok s -> s
   | Error `Length -> invalid_arg "Nmcore.Domain.kdf: L must be in 1 .. 255*32"
 
+(** §3.2 KDF-Expand, the second half of `KDF` on an already extracted PRK.
+    NMC3 §8.2 spells its derivations as `KDF-Expand(PRK, label, f1, ...)`, so
+    the info array is built exactly as {!kdf} builds it and only the extract
+    step is skipped.  The length error is returned rather than raised because
+    the caller may be parsing an attacker-supplied object; every NMC3 call
+    site uses a fixed length. *)
+let expand ~(prk : string) ~label fields len : (string, [> `Length ]) result =
+  Hkdf.expand ~prk ~info:(info label fields) len
+
 (** §3.2 H: SHA-256(CBOR(["nm/v3/h/" ^ type, obj])). *)
 let h ty obj = Sha256.digest (info ("h/" ^ ty) [ obj ])
 
