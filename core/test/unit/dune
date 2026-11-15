@@ -89,4 +89,33 @@
  (libraries alcotest nmproto nmcore nmcbor nmverified)
  (deps ../vectors/nmc3/nmc3_aes_gcm.hex))
 
+; §6.2 RFC 6962 Merkle tree: golden 5-leaf vector, sizes 1..33 with every
+; index, tamper/path-length rejects, duplicate public keys.
+(test
+ (name test_merkle)
+ (modules test_merkle)
+ (libraries alcotest nmproto nmcore nmverified))
+
+; §13.1 grants: frozen CBOR, validity, Root vs device deadlines and the
+; permission containment matrix.
+(test
+ (name test_grant)
+ (modules test_grant)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
+; §6.1/§6.3/§6.4 sub-certificates and §6.1 permissions: presets, R6 matrix,
+; frozen CBOR, R1-R11 negative matrix and the full Root->device->agent->ingest
+; chain.
+(test
+ (name test_cert)
+ (modules test_cert)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
+; §6.2 window derivation: the §2 worked example, tip vs full route, sensitivity
+; and delegation.
+(test
+ (name test_cert_chain)
+ (modules test_cert_chain)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
 

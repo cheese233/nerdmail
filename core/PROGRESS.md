@@ -15,13 +15,111 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P6 — AEAD | done | table-free `aes` (AES-256), `aes_gcm` (96-bit nonce), §3.1 `aead` dispatch; FIPS 197 / SP 800-38A / GCM-spec / Wycheproof; 0.68 MiB/s; ChaCha20-Poly1305 deferred |
 | P7 — ML-KEM-768 + mKEM | done | FIPS 203 ML-KEM-768 core + §3.7 mMLKEM768-X25519; CCTV/pq-cryptography/FIPS 203 KATs; frozen self-KAT; 27 new tests |
 | P8 — NMC3 | done | `nmproto` library: injected `Crypto` interface + `Default` (Nmcore-backed), byte-level Padmé over extracted `NmPad`, `Nmc3` functor with header/recipients/trailer, seal/open, commit/AAD; 21 new tests; frozen self-generated wire vector; `docs/NMC3.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p8`) |
-| P9 — certificates & log | pending | |
-| P10 — ABI + WASI | pending | |
+| P9 — sub-certificates, windows, Merkle, grants | done | `nmproto`: `perm` (§6.1/R6), RFC 6962 `merkle`, `grant` (§13.1), `cert` (§6.1/§6.3/§6.4) and `cert_chain` (§6.2); 36 new tests; `docs/CERTS.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p9`) |
+| P10 — ingest evidence, request auth, log | pending | §9 evidence records, §14.2 request auth, §16.2 append-only log, R8 LC integration |
+| P11 — ABI + WASI | pending | `nmabi`, `nmcore_worker`, seal-only audit, WASI build, wasmtime smoke, Cloudflare shim, docs |
 
 ## Round log
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P9 (sub-certificates, window derivation, RFC 6962 Merkle, grants)
+- `lib/nmproto/perm.ml{,i}` — the §6.1 `Perms` shape flattened (the `read`
+  fields sit next to the capability booleans).  The ten booleans, `delegate`,
+  `hist_from_e` and `since_s` are projected onto `NmPerms.coq_Perms` and
+  decided by the extracted `NmPerms.subset`; the three §6.1 fields Coq does not
+  model are frozen and handled in OCaml: `from_filter` is an AND of opaque text
+  clauses, so a child must contain every parent clause; `mailboxes` is an
+  allow-list that may only shrink; `max_msgs` may only shrink and `None`
+  (unbounded) is allowed only under an unbounded parent.  `agent_ok` is exactly
+  the extracted `agent_perms_ok` (the opaque read fields are narrowing and are
+  checked by `subset` against the grant).  §5.2 presets
+  `complete`, `readonly`, `readonly_recent ~vault_epoch` (hist = e−1) and
+  `metadata_only`; the CBOR map omits optional fields (an explicit empty array
+  is distinct from absence), and the decoder rejects unknown keys, missing
+  required keys, `delegate` outside 0..255 and negative bounds.
+- `lib/nmproto/merkle.ml{,i}` — RFC 6962 §2.1 unchanged:
+  `SHA-256(0x00 || u64be w || pk)`, `SHA-256(0x01 || l || r)`, empty root
+  `SHA-256("")`, split at the largest power of two below the length, audit
+  path bottom-up.  `verify_inclusion` rejects wrong leaf/index/root, too-short
+  and too-long paths; a `(root, size)` checkpoint binding, as RFC 9162 notes.
+- `lib/nmproto/grant.ml{,i}` — §13.1 exactly (frozen text-key map; `read`
+  includes `history`; `send` is `none|approve|auto`; rate and refresh maps).
+  `hash = H("grant", cbor)` (32 B), `sig_input = CBOR(["nm/v3/sig/grant", …])`.
+  Validation: v, issuer length/equality, `not_after` aligned to 2^6 and ≤
+  `issuer.not_after` unless Root, agent key lengths, non-zero rates, `push`
+  requires `read.meta ∧ read.body`, `send=auto` requires the documented
+  rate/whitelist policy hook (default rejects), and grant perms ⊆ issuer
+  perms through `Perm.subset`.  `perms_subset_of_cert` maps the enum to the
+  certificate boolean (`none → false`, `approve/auto → true`).  `valid g s =
+  s < g.not_after`; revocation is caller state.  `read.history` is a
+  material-distribution switch, not a cert permission (documented).
+- `lib/nmproto/cert.ml{,i}` — §6.1 record/layout with `role`, `parent`,
+  `grant`, `holder`, `k`, windows, `anchor`, `perms`, `pk_root`; strict
+  decoder (role/grant/pk_root presence rules).  `hash = H("cert", cbor)`,
+  `cert_id` = its 16-byte prefix (the §8.1-style identifier used by `parent`
+  and `grant.issuer`), `hash_sans_root = H("cert-sans-root", cbor \ pk_root)`,
+  `sig_input = CBOR(["nm/v3/sig/cert", …])`.  Builders enforce k = 11/6/11,
+  window order, agent span ≤ 2, holder/anchor lengths; `with_pk_root` attaches
+  the chain root.  `check` builds `NmCert.coq_Cert` values and calls the
+  extracted `NmCert.check` (R3–R7, R9–R11); the OCaml side supplies R1 (parent
+  id `=` computed id / `ik_pub`), R2 (caller's Ed25519 over `sig_input`), R8
+  (`anchor_fresh slot root`), and the §13.1 grant inputs (hash, expiry, issuer,
+  holder, permissions, deadline).  On failure the extracted per-rule predicates
+  identify the failing rule; 38 distinct errors.  `valid_at ?grant` adds the
+  grant deadline; §6.4 helpers (`can_receive_inbound`, `can_vault`,
+  `can_write_log`, `can_sign_nmc`, `can_dkim_send`,
+  `can_sign_ingest_cert/grant/agent_cert`) follow the table.  The virtual Root
+  is `k = 32` (the Coq infinity model), never encoded/signed; its secret is
+  `K_cert`, passed in, not derived.  Documented boundary: R8's LC proof and
+  the first-seen bound, strict Ed25519 verification, grant validity and filter
+  evaluation are caller-supplied.
+- `lib/nmproto/cert_chain.ml{,i}` — §6.2 exactly: seed (salt = anchor.root,
+  fields sans-root hash/holder sig/k/w_first/w_last), `cert/tip`, `cert/step`
+  keyed by the source window, `cert/kem`, `cert/deleg`, `kem_from_seed` with
+  RHO, RFC 6962 leaves/root.  `window.sk` stores the 32-byte mKEM seed.
+  `from_tip` regenerates the same windows backwards (tested byte-for-byte);
+  `deleg_for_child` implements `pw = (not_after−1) >> parent_k` and fails
+  cleanly outside the chain; the derivation is role-blind.  Root note: K_cert
+  is passed directly, `k = 32` for the Coq model, optional synthetic singleton
+  window `{w=0; deleg=K_cert}`.
+- Tests (36 new alcotest cases): `test_merkle.ml` (6) — independent golden
+  5-leaf root/leaves/path, sizes 1..33 every index with wrong
+  leaf/index/root/short/long-path, duplicate public keys, empty tree and the
+  1186-byte/ index guards.  `test_grant.ml` (7) — full-field round trip,
+  golden CBOR digest/length/hash and signature digest, validity boundary, Root
+  long grant, device deadline/alignment/issuer/lengths, push meta/body, auto
+  policy, zero rates, the whole grant-vs-issuer matrix (all booleans, opaque
+  fields, send enum), strict decoder.  `test_cert.ml` (17) — presets; every R6
+  boolean plus hist/since direction, from_filter/mailboxes/max_msgs, agent
+  perms; frozen perms CBOR; cert round trip/decoder; device positive and
+  wrong parent hash, bad signature, missing parent, root key length, version,
+  k, window order, holder/root/delegate lengths, missing pk_root, device
+  lifetime, R7 start-before-anchor, R8, agent-at-Root; agent positive and
+  k≠6, span 3, missing grant, holder/parent/signature, grant hash/expiry/
+  holder/perms/issuer, outliving the grant, outliving the parent, anchor
+  regression, k above parent, R6 under a Root grant; ingest positive and extra
+  perms/pk_root/delegate/grant, k, parent without ingest, lifetime, anchor;
+  valid_at/revocation; every §6.4 purpose; and a real-key Root → device →
+  {agent, ingest} material chain (the two children are siblings; a valid
+  agent → ingest certificate is impossible by R3/R5/R11).  `test_cert_chain.ml`
+  (6) — the §2 example
+  (49 windows, start 15,607,808, not_after 15,708,160), root = MTH(pk_w),
+  sk→pk recomputation, tip equality, rho/salt/seed-material/K_cert
+  sensitivity, clean failures, delegation (incl. Root K_cert) and agent/ingest
+  chains.  Golden vectors are frozen in `docs/CERTS.md` §8.
+- `docs/CERTS.md` — frozen cert/perms/grant CBOR, hash/signing inputs, the
+  exact §6.2 formulas, RFC 6962 layout and golden vector, the Coq/OCaml
+  boundary (R1/R2/R8/grant/filter), §6.4 table, Root k=32 note, the 16-byte
+  cert-id decision and the `read.history` interpretation.
+- `PLAN.md`/`PROGRESS.md`: P9 is certificates/Merkle/grants; the remainder is
+  split into P10 (evidence §9, request auth §14.2, log §16.2, R8 LC) and P11
+  (ABI + WASI + docs).  P10/P11 were not started.
+- Gate: `in-container.sh check` green **twice**, exit 0 both times — the reused
+  `nerdmail-work` volume and the pristine `nerdmail-work-p9` volume.  Coq proofs
+  + extraction determinism/freshness green; 16 suites / **247** alcotest cases
+  (211 earlier + 36 P9); seal-only audit unchanged.
 
 ### P8 (NMC3 object container with an injected crypto interface)
 - `lib/nmproto/` is no longer `allow_empty` (and the package now depends on

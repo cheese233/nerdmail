@@ -251,8 +251,9 @@ check` green, updates `PROGRESS.md`, and is committed.
 | P6 | AEAD | table-free `aes256`, `aes_gcm`, optional ChaCha20-Poly1305 | NIST GCM + RFC 8439 KATs pass; tamper tests fail closed |
 | P7 | ML-KEM + mKEM | FIPS 203 ML-KEM-768, then §3.7 mKEM with `Comb`, KAT hooks, negative cases | FIPS 203/C2SP vectors pass; N=1 component cross-check; tamper/reorder tests |
 | P8 | NMC3 | NMC3 seal/open on top of `nmcbor` + `nmcore`, chunking, recipients, commit/AAD | round-trip; tampering detected; two suites |
-| P9 | Certificates | sub-cert derivation, Merkle/RFC 6962, grants, validation on extracted rules, evidence, request auth, log | rule tests R1–R11 incl. negative; Merkle vectors from RFC 6962 |
-| P10 | ABI + WASI | `nmabi`, `nmcore_worker`, seal-only export audit, WASI build, wasmtime smoke, Cloudflare shim, docs | `wasi` target green; audit passes; docs complete |
+| P9 | Sub-certificates | `perm` (§6.1/R6), RFC 6962 `merkle`, `cert` (§6.1/§6.3/§6.4) on the extracted rules, `cert_chain` (§6.2) and `grant` (§13.1); `docs/CERTS.md` | R1–R11 matrix incl. negatives; frozen CBOR goldens; Merkle tests sizes 1..33; tip-vs-full chain equality; gate |
+| P10 | Evidence, request auth, log | ingest evidence records (§9), request authentication (§14.2), append-only log entries (§16.2), plus the R8 light-client integration that turns `anchor_fresh` into a real proof | gate; negative evidence/auth/log tests; docs |
+| P11 | ABI + WASI | `nmabi`, `nmcore_worker`, seal-only export audit, WASI build, wasmtime smoke, Cloudflare shim, remaining docs | `wasi` target green; audit passes; docs complete |
 
 ---
 

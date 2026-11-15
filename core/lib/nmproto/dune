@@ -1,21 +1,21 @@
 ; The protocol layer (spec §3.0): wire formats written once, primitives reached
 ; only through the injected `Crypto` interface.
 ;
-; P8 lands the NMC3 object container (§8): `crypto` (the injected interface and
+; P8 landed the NMC3 object container (§8): `crypto` (the injected interface and
 ; the `Nmcore`-backed `Default`), `padme` (the byte layer over the extracted
 ; `NmPad` rules) and `nmc3` (header/recipients/trailer, seal/open ordering).
-; Phase P9 adds certificates, Merkle, grants, evidence, request auth and logs.
+; P9 adds the unified sub-certificate layer of §6: `perm` (§6.1/R6), `merkle`
+; (RFC 6962 window tree), `grant` (§13.1), `cert` (§6.1/§6.3/§6.4) and
+; `cert_chain` (§6.2).  P10 adds evidence §9, request auth §14.2 and logs §16.2.
 ;
 ; Standard library only: no Unix (the WASI build cannot link it), no Bigarray,
 ; no C stubs.  In-tree dependencies: `nmcbor` for every wire object, `nmcore`
-; only behind `crypto.ml`, and `nmverified` for the extracted Padmé/nonce rules.
+; for the §3.2 domain separation / SHA-256 / mKEM key derivation, and
+; `nmverified` for the extracted time and certificate rules.
 
-; in the middle, so the optional argument is never "erased" by a final
-; positional argument.  The API is intentionally all-labelled (the spec's call
-; sites name every field); the warning is disabled for this library only.
 (library
  (name nmproto)
  (public_name nmproto)
  (libraries nmcbor nmcore nmverified)
 
- (modules crypto padme nmc3))
+ (modules crypto padme nmc3 perm merkle grant cert cert_chain))
