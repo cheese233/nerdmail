@@ -3,3 +3,8 @@
  (name test_verified)
  (modules test_verified)
  (libraries alcotest nmverified))
+
+(test
+ (name test_verified_p2)
+ (modules test_verified_p2)
+ (libraries alcotest nmverified))

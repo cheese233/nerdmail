@@ -13,7 +13,7 @@
 #      byte-identical;
 #   4. the checked-in extracted OCaml must equal a fresh extraction (a stale
 #      checked-in module fails the gate);
-#   5. the three extracted modules must compile against the OCaml standard
+#   5. the seven extracted modules must compile against the OCaml standard
 #      library alone (compiled with `ocamlc -c` in an otherwise empty directory).
 #
 # Usage: bash scripts/check-coq.sh   (or `wslc ... in-container.sh check`)
@@ -22,7 +22,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COQDIR="$ROOT/lib/nmverified"
 OUTDIR="$ROOT/lib/nmverified_ocaml"
-MODULES="NmTime NmPerms NmCert"
+MODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog"
 EXTRACT="$COQDIR/theories/NmExtract.v"
 
 log() { printf 'check-coq: %s\n' "$*"; }
@@ -78,7 +78,7 @@ for m in $MODULES; do
 done
 log "extraction is deterministic and matches the checked-in OCaml"
 
-# 5. Standard library only: compile the three modules in a clean directory.
+# 5. Standard library only: compile the seven modules in a clean directory.
 PKG="$(mktemp -d)"
 for m in $MODULES; do
   cp "$T1/$m.ml" "$T1/$m.mli" "$PKG/"

@@ -1,7 +1,8 @@
 # NerdMail verified core (Coq 8.18, standard library only).
 #
 # The logical prefix is empty so the extracted modules are exactly NmTime,
-# NmPerms and NmCert, matching lib/nmverified_ocaml/NmTime.ml etc.
+# NmPerms, NmCert, NmPad, NmNonce, NmMkem and NmLog, matching
+# lib/nmverified_ocaml/Nm*.ml.
 -Q theories ""
 
 # Cosmetic warning classes:
@@ -16,4 +17,8 @@
 theories/NmTime.v
 theories/NmPerms.v
 theories/NmCert.v
+theories/NmPad.v
+theories/NmNonce.v
+theories/NmMkem.v
+theories/NmLog.v
 theories/NmExtract.v

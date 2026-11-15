@@ -43,6 +43,38 @@ Proof. induction k; simpl; lia. Qed.
 Lemma pow2_neq_0 : forall k, pow2 k <> 0.
 Proof. intros k; pose proof (pow2_pos k); lia. Qed.
 
+(** ** Laws of [pow2] (added by P2; the padding and nonce models need them).
+
+    [pow2_add] is the multiplicativity law, [pow2_mono] monotonicity,
+    [pow2_gt]/[pow2_gt_succ] the fact that the powers of two dominate the
+    exponent. *)
+
+Lemma pow2_add : forall a b, pow2 (a + b) = pow2 a * pow2 b.
+Proof.
+  intros a. induction a as [|a IH]; intros b.
+  - simpl. nia.
+  - simpl. rewrite IH. nia.
+Qed.
+
+Lemma pow2_mono : forall a b, a <= b -> pow2 a <= pow2 b.
+Proof.
+  intros a b H. induction H.
+  - lia.
+  - simpl. lia.
+Qed.
+
+Lemma pow2_gt : forall k, k < pow2 k.
+Proof.
+  induction k as [|k IH].
+  - simpl. lia.
+  - simpl. pose proof (pow2_pos k). lia.
+Qed.
+
+Lemma pow2_gt_succ : forall k, k < pow2 (S k).
+Proof.
+  intros k. pose proof (pow2_gt k). pose proof (pow2_pos k). simpl. lia.
+Qed.
+
 (** ** Constants of spec §2.
 
     Note on notation: Coq stores numerals above 5000 as [Nat.of_num_uint]

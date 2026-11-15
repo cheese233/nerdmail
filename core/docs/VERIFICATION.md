@@ -1,4 +1,4 @@
-# Verification — the Coq-verified rule layer (phase P1)
+# Verification — the Coq-verified rule layer (phases P1 and P2)
 
 This document is the audit trail for `lib/nmverified/` (Coq) and
 `lib/nmverified_ocaml/` (extracted OCaml): what is proved, how it maps to
@@ -13,16 +13,21 @@ The layer covers the rules that can be stated mathematically:
 | §5.2, §6.3 R6/R10/R11 | `theories/NmPerms.v` | `NmPerms.ml(i)` | `Perms` record, permission subset order, agent / ingest permission predicates, §5.2 presets |
 | §6.1, §6.3 R1–R7, R9–R11 | `theories/NmCert.v` | `NmCert.ml(i)` | `Cert` record, declarative `spec_ok`, executable `check`, validity, inheritance, grant containment |
 | — | `theories/NmExtract.v` | (driver) | extraction mappings and `Separate Extraction` |
+| §8.1 | `theories/NmPad.v` | `NmPad.ml(i)` | Padmé length classes, the NMC3 `u32be(len) | payload` frame, padded-frame validation |
+| §8.2 | `theories/NmNonce.v` | `NmNonce.ml(i)` | payload chunking, block lengths/offsets, `u32be` index encoding, the 12-byte nonce schedule |
+| §3.7.1–3.7.3, §7.1 | `theories/NmMkem.v` | `NmMkem.ml(i)` | public-key checks (prefix, length, 12-bit coefficients), group precondition, access classes, grouping and splitting |
+| §16.2 | `theories/NmLog.v` | `NmLog.ml(i)` | entry record, chain well-formedness, append, no rollback, monotone log maximum |
 
 Every theorem is proved with the Coq 8.18 standard library only (no MathComp,
 no `ZArith`), and every module is built by `coq_makefile`. `scripts/check-coq.sh`
 rejects `Admitted`, `admit`, `Axiom`, `Parameter` and `Conjecture` in the
 theories, so "proved" below means "closed by the kernel".
 
-`test/unit/test_verified.ml` (94 alcotest cases) additionally checks the
+`test/unit/test_verified.ml` (94 alcotest cases, P1) additionally checks the
 extracted code against independent OCaml transcriptions on pseudo-random inputs
 (fixed seeds) and exercises the R1–R11 rule matrix with positive and negative
-certificates.
+certificates. `test/unit/test_verified_p2.ml` (18 alcotest cases, P2) does the
+same for the padding, nonce, mKEM and log modules; its inventory is in §9.
 
 ## 1. Statement inventory — `NmTime`
 
@@ -96,16 +101,40 @@ The following is *not* proved and must be reviewed separately.
    | `Nat.mul` | `( * )` | inlined |
    | `Nat.sub` | `fun a b -> if b <= a then a - b else 0` | inlined; matches Coq's truncated `Nat.sub` |
    | `PeanoNat.Nat.div` | `fun a b -> if b = 0 then 0 else a / b` | inlined; matches Coq's `Nat.div x 0 = 0` |
+   | `PeanoNat.Nat.modulo` | `fun a b -> if b = 0 then a else a mod b` | inlined (P2); matches Coq's `Nat.modulo x 0 = x` |
    | `PeanoNat.Nat.leb` / `PeanoNat.Nat.ltb` | `(<=)` / `(<)` | inlined |
+   | `PeanoNat.Nat.min` / `PeanoNat.Nat.max` | `Stdlib.min` / `Stdlib.max` | inlined (P2); chunk lengths and the log maximum |
    | `implb`, `negb` | `fun b1 b2 -> if b1 then b2 else true`, `not` | inlined |
 
-   `Nat.eqb` is mapped to `( = )` by `ExtrOcamlNatInt`.  `Nat.modulo` is not
-   used by the extracted model; if a later phase starts using it, it must be
-   mapped the same way as `Nat.div` (`fun a b -> if b = 0 then 0 else a mod b`)
-   to preserve Coq's `x mod 0 = 0`.  These mappings are the only
-   "certified-by-inspection" bridge between the model and the running code;
-   `make -C lib/nmverified` compiles the three generated modules with
-   `ocamlc -c` in an empty directory to prove they need nothing else.
+   P2 also uses list functions, mapped to the OCaml standard library so that no
+   generated `List` module is needed (a generated one would not compile alone):
+
+   | Coq | OCaml | Note |
+   |---|---|---|
+   | `Coq.Init.Datatypes.app` | `( @ )` | nonce and recipient-list concatenation |
+   | `Coq.Init.Datatypes.length` | `List.length` | key/length checks |
+   | `Coq.Init.Datatypes.fst` / `snd` | `fst` / `snd` | group keys and recipient lists |
+   | `Coq.Lists.List.map` | `List.map` | access-class keys |
+   | `Coq.Lists.List.forallb` | `fun f l -> List.for_all f l` | byte/coefficient/all-recipients checks |
+   | `Coq.Lists.List.existsb` | `fun f l -> List.exists f l` | duplicate-key scan |
+   | `Coq.Lists.List.seq` | `fun start len -> List.init len (fun i -> start + i)` | coefficient indices `0..767` |
+
+   `Nat.eqb` is mapped to `( = )` by `ExtrOcamlNatInt`, and
+   `ExtrOcamlNativeString` maps `String.eqb` to `( = )` inline (P2 compares
+   hash fields).  These mappings are the only "certified-by-inspection" bridge
+   between the model and the running code; `make -C lib/nmverified` compiles the
+   seven generated modules with `ocamlc -c` in an empty directory to prove they
+   need nothing else.
+
+   **The logarithm.** P2 needs `floor(log2 n)` for the Padmé class
+   (`NmPad.v`). Coq's `Nat.log2` is a `fix` whose extraction references a
+   generated `PeanoNat` module, so the model instead *defines its own*
+   `nlog2` (a fuel recursion that stops after `log2 n` steps and extracts to
+   plain OCaml). `nlog2_eq_log2` proves `nlog2 n = Nat.log2 n` with the
+   standard library's uniqueness lemma, so the model is the textbook function
+   while the extracted code needs nothing outside the standard library.
+   This is the "define a small recursive log2" option; no `Extract Constant`
+   for `Nat.log2` is needed.
 
 3. **R1 and R2 are inputs.** Certificate hashing and signature verification are
    cryptographic primitives, not arithmetic rules. The model therefore carries
@@ -141,6 +170,10 @@ The following is *not* proved and must be reviewed separately.
 * `NmTime.ml`, `NmTime.mli`
 * `NmPerms.ml`, `NmPerms.mli`
 * `NmCert.ml`, `NmCert.mli`
+* `NmPad.ml`, `NmPad.mli` (P2)
+* `NmNonce.ml`, `NmNonce.mli` (P2)
+* `NmMkem.ml`, `NmMkem.mli` (P2)
+* `NmLog.ml`, `NmLog.mli` (P2)
 
 The generated modules only depend on each other and on the OCaml standard
 library. Coq's extraction also emits a handful of (empty or unreferenced)
@@ -151,6 +184,12 @@ letter (`Role`, `Perms`, `Cert` — the names used in spec §6.1) with `coq_`, s
 the OCaml types are `coq_Role`, `coq_Perms`, `coq_Cert`. Record fields and
 functions keep their names (`subset`, `agent_perms_ok`, `check`, `valid_at`,
 `start`, `not_after`, …). The `coq_` prefix is cosmetic and stable across runs.
+The P2 modules follow the same convention: the constants `PK_LEN`, `N_MAX`,
+`ACC_META`, … appear as `coq_PK_LEN`, `coq_N_MAX`, `coq_ACC_META`, while
+functions (`padme_len`, `nonce`, `group_ok`, `wf`, …) and record fields keep
+their names. `NmMkem` exports the type `bytes = int list` (a public key is a
+byte list; converting an OCaml `string` to it is byte-level glue at the ABI
+boundary, phase P10).
 
 `scripts/check-coq.sh` enforces, on every gate run:
 
@@ -179,7 +218,7 @@ wslc run --rm -v C:\path\to\nerdmail\core:/src -v nerdmail-work:/work `
 
 Inside the container, `make -C /work/lib/nmverified` is the entry point:
 `make` type-checks the theories through `coq_makefile` and then runs the
-extraction into a scratch directory, copies the three modules to
+extraction into a scratch directory, copies the seven modules to
 `../nmverified_ocaml/`, and compiles them. The generated files are checked in,
 so `dune build` never needs Coq.
 
@@ -239,6 +278,149 @@ for a later phase. Each keeps a complete proof of the true statement.
    boolean (`bool` results), matching the module contract; `bool` never escapes
    into the models unproved because each executable test has a reflection
    theorem (`*_iff`, `check_spec`, `ingest_only_iff`, …).
+
+## 7b. P2 deviations, weakened statements, deferred items
+
+These extend the P1 list above with the choices forced by the §8/§7.1/§16.2
+models. Each is a complete proof of the true statement, not a gap.
+
+1. **The frame "round trip" recovers the class maximum, not the exact length.**
+   The map `n ↦ padded_frame_len n = padme_len (4 + n)` is *not injective*:
+   `padded_frame_len 1000 = padded_frame_len 1020 = 1024`
+   (`example_frame_class_not_injective`). So "for every `n`,
+   `unpadded_len (padded_frame_len n) = Some n`" is false and is not claimed.
+   What is proved instead: `frame_ok n (padded_frame_len n)` (a declared length
+   validates against its own padded frame, `frame_ok_spec`), `unpadded_len_frame`
+   (the recovered value is `pf - 4`, the largest admissible length),
+   `unpadded_len_maximal` (every admissible `n` is at most the recovered one),
+   `unpadded_len_unique` (the function is single-valued) and `frame_ok_class`
+   (all admissible lengths share one Padmé class). The exact true length
+   travels in the `u32be` field inside the AEAD; reading and zero-checking the
+   actual bytes is `nmproto`'s unpadding (phase P8).
+2. **`group_ok_spec` is slightly stronger than the requested conjunction.** It
+   also requires every byte of a public key to be `< 256` (`bytes_ok`), which
+   is exactly what makes `coeff_at_bound` (and hence the `coeff < q` test)
+   meaningful: without it a "coefficient" could exceed 4095.
+3. **`partition_same_class` assumes class consistency.** The statement carries
+   the hypothesis `forall c c' r, In (c,r) l -> In (c',r) l -> c = c'`; a
+   recipient listed twice with two different access classes would make "the
+   class of that recipient" ambiguous. `grouping_spec` carries the same
+   hypothesis, and the §7.1 caller computes one class per recipient.
+4. **`split_groups_same_class` includes the membership witness.** Class equality
+   alone is not enough to connect a split chunk's recipients to the input
+   group, so the theorem states
+   `exists g0, In g0 gs /\ fst g = fst g0 /\ (forall r, In r (snd g) -> In r (snd g0))`.
+5. **The log hash and signature are opaque.** `prev`/`h` are strings; collision
+   resistance and `SIG(signer, "log", entry)` are cryptographic, not arithmetic.
+   `append` therefore *checks* the link (`linkable`) and the invariant carries
+   it; it cannot prove that a caller's `prev` is the real hash. Fork detection
+   across devices (countersigned log heads, §16.2 last bullet) is a property of
+   two logs, not of one list, and is not modelled here.
+6. **`access_of` is the 4-bit mask of §7.1.** `access(x) = {meta, ev} ∪ body? ∪
+   idx?` is modelled as `1 + 2 + (body ? 4 : 0) + (search ? 8 : 0)`, whose
+   canonical values are `{3, 7, 11, 15}`; ARCH is `15`. Whether a recipient can
+   read the body or search is decided by the permission/certificate layer (P1),
+   not recomputed here.
+
+## 9. Statement inventory — P2 modules
+
+The P2 proofs extend the P1 module `NmTime` additively with four generic laws of
+`pow2` (`pow2_add`, `pow2_mono`, `pow2_gt`, `pow2_gt_succ`); they are
+`Prop`-valued, so the extracted `NmTime.ml(i)` is unchanged. Everything else
+below is in the four new theories.
+
+### 9.1 `NmPad` (spec §8.1)
+
+| Statement | Plain meaning | Proof technique |
+|---|---|---|
+| `nlog2_iter_spec`, `nlog2_spec` | the fuel logarithm returns `E` with `2^E <= n < 2^(E+1)` | generalised induction on the fuel with the invariant `2^k <= n < 2^(k+fuel+1)` |
+| `nlog2_mono`, `nlog2_unique`, `nlog2_lt_lin`, `nlog2_ge_1`, `nlog2_lt_class`, `nlog2_lower`, `nlog2_upper`, `nlog2_le_of_pow2_le`, `nlog2_lt_of_lt_pow2` | monotonicity, uniqueness, the linear bound, the class bound and the two reflection helpers | `nlog2_spec` + `pow2_mono` + `lia` |
+| `nlog2_eq_log2` | `nlog2` is Coq's `Nat.log2` | `Nat.log2_unique` |
+| `padme_len_eq_padded` | the `0`/`1` special cases coincide with the general formula | reflexivity |
+| `padme_padded_ge`, `padme_len_ge` | padding never shortens | `Nat.div_mod` + `lia` |
+| `padme_padded_lt`, `padme_len_overhead` | the rounding adds less than one class size | `Nat.div_mod` + `Nat.mod_upper_bound` |
+| `padme_padded_low_bits`, `padme_len_low_bits_zero` | the padded length is a multiple of the class size | `Nat.div_mul` |
+| `padme_padded_le_class`, `padme_len_le_class` | rounded `n` never exceeds `2^(E+1)` | "next multiple" argument (`div_of_add_mul`, `next_multiple_le`, `pow2_div_mul`) |
+| `padme_len_mono`, `padded_frame_len_mono` | larger payload never yields a smaller padded size | class split: same class → same modulus; larger class → bounded by the next power of two |
+| `padme_padded_fixed`, `padme_padded_idem`, `padme_len_idem` | padding is idempotent | the class of `padded` is `E` or `E+1`; in both cases the class modulus divides `padded` |
+| `frame_ok_spec` | `frame_ok n pf` ⇔ `pf = padme_len (4+n)`; the other two conjuncts follow | `Nat.leb_le`, `Nat.eqb_eq`, `padme_len_ge`, `padme_len_overhead` |
+| `frame_ok_frame` | every length validates against its padded frame | `frame_ok_spec` |
+| `unpadded_len_frame` | `unpadded_len` of a padded frame is its class maximum `pf - 4` | idempotence + `frame_ok_spec` |
+| `unpadded_len_sound`, `unpadded_len_unique`, `unpadded_len_maximal` | extracted function is sound, single-valued, maximal | case analysis on the `pf < 4` test; `unpadded_len_frame` |
+| `frame_ok_class`, `frame_ok_range` | admissible lengths share a class and are at most `pf - 4` | `frame_ok_spec` |
+| `example_*` (14 examples) | `padme_len 0/1/2/100/1000/65536/1000000`, `padme_size 1000/1000000`, four padded frame lengths, and the 1000 ≡ 1020 class collision | `vm_compute` on the reflected `Nat.eqb` identity |
+
+### 9.2 `NmNonce` (spec §8.2)
+
+| Statement | Plain meaning | Proof technique |
+|---|---|---|
+| `sum_range_succ`, `sum_range_ext`, `sum_range_const` | initial-segment sums | induction |
+| `nchunks_zero`, `nchunks_pos`, `nchunks_ceil` | `nchunks` is ceil division, or 0 when a side is 0 | case analysis |
+| `nchunks_mul_ge`, `nchunks_pred_mul_lt`, `nchunks_le_len`, `nchunks_bound` | `len <= nchunks*chunk`, `(nchunks-1)*chunk < len`, `nchunks <= len`, `nchunks <= 2^32` for `len < 2^32` | `Nat.div_mod` + `Nat.mod_upper_bound` |
+| `chunk_off_strict` | block offsets increase strictly | `Nat.mul_lt_mono_pos_r` |
+| `chunk_len_le`, `chunk_len_pos`, `chunk_len_full`, `chunk_len_last` | every block is `1..chunk`, all but the last are full, the last is `len - (k-1)*chunk` | `Nat.min` case analysis + the `nchunks` bounds |
+| `chunk_partition_sum`, `chunk_partition` | the blocks cover `[0, len)`: `Σ chunk_len = len`, non-empty, `<= chunk`, offsets increasing | the last block plus `nchunks-1` full blocks |
+| `u32be_len`, `div256_lt` | index encoding is four bytes; `i/256^3 < 256` under `2^32` | `Nat.div_lt_upper_bound` |
+| `u32be_value` | the four big-endian bytes reconstruct `i` (`i < 2^32`) | base-256 digit decomposition (`Nat.div_mod`, `Nat.div_div`, `Nat.mod_small`) |
+| `u32be_inj` | the encoding is injective | `u32be_value` |
+| `nonce_len` | a 7-byte prefix gives a 12-byte nonce | list length arithmetic |
+| `nonce_i_inj` | same prefix, different index ⇒ different nonce | `app_inv_head` + `app_inj_tail` + `u32be_inj` |
+| `nonce_flag_diff` | the flag byte separates last from non-last | `app_inj_tail` + `discriminate` |
+| `chunk_is_last_spec`, `chunk_is_last_iff` | the flag predicate means "index = nchunks-1" | `Nat.eqb_eq` |
+| `last_flag_unique`, `last_flag_exists` | exactly one block has the last flag | the two preceding lemmas |
+| `nodup_map`, `nonce_distinct` | all nonces of one message are pairwise distinct | `seq_NoDup` + injectivity on the index range |
+
+### 9.3 `NmMkem` (spec §3.7.1–3.7.3, §7.1)
+
+| Statement | Plain meaning | Proof technique |
+|---|---|---|
+| `bytes_okb_spec`, `prefix_ok_spec`, `t_hat_coeffs_ok_spec` | the executable byte/prefix/coefficient tests decide their declarative forms | `forallb_forall`, `in_seq`, case analysis on the list |
+| `byte_at_ok` | `byte_at` on a byte list is a byte | induction |
+| `coeff_at_bound` | a decoded 12-bit coefficient is `< 4096` | the two bit offsets `r = 0/4` and `Nat.div_lt_upper_bound` |
+| `pk_ok_spec` | `pk_ok p` ⇔ length 1186, `0xFF01` prefix, byte list, coefficients `< 3329` | conjunction reflection |
+| `bytes_eqb_eq` | byte-list equality test is sound and complete | induction + `Nat.eqb_eq` |
+| `existsb_bytes_eqb` | the duplicate scan finds membership | `existsb_exists` |
+| `nodupb_NoDup` | `nodupb` ⇔ `NoDup` | induction; the `existsb` result decides the branch |
+| `group_ok_spec` | `group_ok` ⇔ `1 <= N <= 64`, pairwise distinct, every key well formed | `andb` decomposition + the reflection lemmas |
+| `arch_access_full`, `metadata_access_meta_ev`, `access_of_range` | ARCH = 15, metadata-only = 3, masks are `{3,7,11,15}` | computation |
+| `add_to_group_sound`, `part_acc_sound` | every collected recipient came from the input with its group's class | induction, invariant over the accumulator |
+| `add_to_group_count`, `part_acc_count`, `partition_flatten` | the groups contain exactly the input recipients (count equality) | counting lemmas + the accumulator invariant |
+| `partition_same_class` | a recipient never changes class inside a group | the soundness invariant |
+| `add_to_group_keys_in`, `add_to_group_keys_notin`, `nodup_app`, `add_to_group_keys_nodup`, `part_acc_keys_nodup`, `partition_keys_nodup` | group keys are pairwise distinct | decidability of key membership + a hand-rolled `NoDup_app` |
+| `add_to_group_nonempty`, `part_acc_nonempty`, `partition_groups_nonempty` | every group has at least one recipient | induction on the accumulator |
+| `take_drop`, `take_length`, `take_pos`, `drop_length` | chunking helpers | induction |
+| `split_list_fuel_flatten`, `split_list_flatten`, `split_list_fuel_sizes`, `split_list_chunks_size` | chunking is a partition into `1..N_MAX`-sized chunks | induction on the fuel with `length l <= fuel` |
+| `flatten_groups_app`, `flatten_add_class_chunks`, `flatten_groups_cons` | flattening respects concatenation and chunking | induction |
+| `split_groups_flatten` | splitting preserves the recipient multiset | count equalities |
+| `split_groups_size` | every output group is `1..64` | the chunk-size theorem |
+| `split_groups_same_class` | output groups keep the class and the recipients of their input group | membership witness through the chunk |
+| `grouping_spec` | composite: union, size bounds and class preservation for `split_groups (partition_by_access l)` | the three theorems above |
+
+### 9.4 `NmLog` (spec §16.2)
+
+| Statement | Plain meaning | Proof technique |
+|---|---|---|
+| `wf_nil`, `wf_single`, `wf_two` | empty/single/two-entry histories | computation + `andb` reflection |
+| `wf_step` | one unfolding of `wf` | reflexivity |
+| `wf_append` | a correctly linked new head preserves well-formedness | `linkable` + `wf` of the tail |
+| `wf_linkable` | a well-formed history with a new head yields the link | `andb` decomposition |
+| `wf_sorted` | slots are non-increasing from head to tail | induction + `Nat.leb_le` |
+| `wf_head_max` | the head's slot is a maximum of the history | induction generalised over the head |
+| `wf_prev_chain` | every entry stores the previous entry's hash | `String.eqb_eq` |
+| `append_length`, `head_after_append`, `head_hash_after_append`, `max_slot_append` | the append is the new head | computation |
+| `suffix_length_le`, `no_rollback`, `strict_suffix_shorter` | a suffix is never longer; an appended history is not a suffix of the older one; a strict suffix is shorter | list length arithmetic |
+| `log_append_preserves_max` | max slot, length, head and head hash can only grow/advance | the preceding lemmas |
+
+## 10. P2 test coverage map
+
+`test/unit/test_verified_p2.ml`, 18 alcotest cases:
+
+| Group | Covers |
+|---|---|
+| §8.1 Padmé | the length table (0, 1, 2, 100, 1000, 65536, 1 000 000, 16 MB), 0..2000 against an independent transcription, idempotence 0..2000, class laws (`n <= padded`, overhead `< class`, multiple of the class, monotone), the frame round trip 0..2000 (`frame_ok`, `unpadded_len`, re-padding), the 1000/1020 class collision |
+| §8.2 nonce schedule | chunk partition for lengths 0, 1, 65535, 65536, 65537, 200000 (sum, sizes, full blocks, increasing offsets, one last flag); `u32be` big-endian for 0, 1, 255, 256, `0x01020304`, `0xFFFFFFFF`; 12-byte nonces with the index and flag bytes in place; all nonces distinct; injectivity over 0..300 |
+| §3.7.2/§7.1 mKEM | 12-bit coefficient decoding against an independent encoder (768 coefficients), `group_ok` for N = 1..64, reject N = 0/65/duplicates/wrong prefix/wrong length/truncated/coefficient 3329, access masks (3/7/11/15), grouping with 1–3 classes at sizes 1..200 (union, `1..64` sizes, same class, distinct partition keys, contiguous class runs, first-seen order) |
+| §16.2 log | a five-entry chain, append keeps `wf`, head/length/max after append, wrong `prev` and a decreasing slot rejected, equal slots allowed, the two-entry form, no-rollback suffix checks |
 
 ## 8. Test coverage map
 

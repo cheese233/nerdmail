@@ -8,7 +8,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 |-------|--------|-------|
 | P0 — bootstrap | done | dev image, build driver, plan |
 | P1 — verified core I (time, perms, cert) | done | Coq model + extraction + 94 tests; gate `check-coq.sh` wired into `in-container.sh check` |
-| P2 — verified core II (pad, nonce, mKEM groups, log) | pending | |
+| P2 — verified core II (pad, nonce, mKEM groups, log) | done | Coq `NmPad`/`NmNonce`/`NmMkem`/`NmLog` + extraction + 18 new tests; `nmverified` is now 7 modules |
 | P3 — CBOR, hash & KDF | pending | |
 | P4 — AEAD | pending | |
 | P5 — X25519 | pending | |
@@ -22,6 +22,48 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P2 (verified core II)
+- Added four Coq modules (Coq 8.18 stdlib only), extracted to
+  `lib/nmverified_ocaml/` and wired into the same gate:
+  - `NmPad.v` — §8.1 Padmé classes: a fuel `nlog2` (extracts cleanly, proved
+    equal to `Nat.log2`), `padme_len`/`padme_size`, the NMC3
+    `u32be(len) ‖ payload` frame (`frame_ok`, `unpadded_len`,
+    `padded_frame_len`), with `padme_len_ge`, `padme_len_overhead`,
+    `padme_len_low_bits_zero`, `padme_len_mono`, `padme_len_idem`, the frame
+    validation/round-trip/class theorems and 14 `vm_compute` examples.
+  - `NmNonce.v` — §8.2: `nchunks` (ceil), block lengths/offsets, the
+    `u32be` index encoding with reconstruction and injectivity, `nonce_len`,
+    `nonce_i_inj`, the unique last flag and `nonce_distinct` for one message.
+  - `NmMkem.v` — §3.7.1–3.7.3/§7.1: 1186-byte public keys with the `0xFF01`
+    prefix and FIPS 203 12-bit coefficient unpacking (`coeff_at_bound`),
+    `group_ok_spec` (1 ≤ N ≤ 64, distinct, well formed), the access masks,
+    grouping by class and the `N_MAX` split, and the composite `grouping_spec`.
+  - `NmLog.v` — §16.2: entry record, `wf`, `linkable`/`append`, `wf_sorted`,
+    `wf_prev_chain`, `wf_head_max`, `no_rollback` and
+    `log_append_preserves_max`.
+- `theories/NmExtract.v` now maps `Nat.min`/`Nat.max`/`Nat.modulo` and the
+  list functions (`app`, `length`, `fst`, `snd`, `map`, `forallb`, `existsb`,
+  `seq`) to the OCaml standard library, so the extracted code still compiles in
+  an empty directory; `scripts/check-coq.sh` and the Makefile know the seven
+  modules (`NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog`).
+- `test/unit/test_verified_p2.ml` — 18 alcotest cases: the Padmé table and
+  0..2000 properties against an independent transcription, the frame round
+  trip, the nonce chunk partition/layout/distinctness, 12-bit coefficient
+  decoding against an independent encoder, `group_ok` for N = 1..64 and its
+  negative matrix, access masks, grouping/splitting up to 200 recipients, and
+  the log chain/append/rebuild/rollback cases.
+- `docs/VERIFICATION.md` — P2 statement inventory (§9), trusted-base additions
+  (list/min/max/modulo mappings, the `nlog2` choice, the corrected
+  `Nat.modulo 0` note), P2 deviations (§7b: the frame round trip is a class
+  representative, `bytes_ok`, class-consistency hypotheses, opaque log hashes)
+  and the P2 test map (§10).
+- `NmTime.v` gained four generic `pow2` laws (`pow2_add`, `pow2_mono`,
+  `pow2_gt`, `pow2_gt_succ`) used by the padding/nonce proofs; they are
+  `Prop`-valued, so the extracted `NmTime.ml(i)` did not change.
+- Deferred: byte-level pad/unpad and `u32be` frame reading live in `nmproto`
+  (P8); the RFC 6962 log head/Merkle binding and cross-log fork detection are
+  P9; converting OCaml strings to the `int list` key type is ABI glue (P10).
 
 ### P1 (verified core I)
 - Coq model in `lib/nmverified/theories/` (Coq 8.18 stdlib only, built with
