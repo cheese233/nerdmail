@@ -19,8 +19,7 @@
   "Time/window algebra, permission lattice, certificate rules, Padme padding, NMC3 nonce\nschedule, mKEM group formation and append-only log invariants. The Coq proofs live in\nlib/nmverified; lib/nmverified_ocaml is the extracted, checked-in OCaml code.")
  (depends
   (ocaml (>= 5.2))
-  dune)
- (allow_empty))
+  dune))
 
 (package
  (name nmcore)

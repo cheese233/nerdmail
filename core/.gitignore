@@ -24,3 +24,7 @@ result
 *.bc.js
 *.bc.wasm.js
 *.assets/
+lib/nmverified/Makefile.coq
+lib/nmverified/.extract/
+lib/nmverified/.coqdeps.d
+lib/nmverified/theories/.coqdeps.d

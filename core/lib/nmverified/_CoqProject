@@ -1,0 +1,19 @@
+# NerdMail verified core (Coq 8.18, standard library only).
+#
+# The logical prefix is empty so the extracted modules are exactly NmTime,
+# NmPerms and NmCert, matching lib/nmverified_ocaml/NmTime.ml etc.
+-Q theories ""
+
+# Cosmetic warning classes:
+#  - abstract-large-number: decimal literals in nat are elaborated through
+#    Init.Nat.of_num_uint; expected for slot numbers (spec §2) and harmless.
+#  - deprecated: a few arithmetic lemmas have been renamed in Coq 8.17/8.18
+#    (Nat.div_le_mono -> Div0.div_le_mono, ...); the old names still denote the
+#    same theorems.
+-arg -w -arg -abstract-large-number
+-arg -w -arg -deprecated
+
+theories/NmTime.v
+theories/NmPerms.v
+theories/NmCert.v
+theories/NmExtract.v

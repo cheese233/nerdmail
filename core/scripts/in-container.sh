@@ -72,7 +72,13 @@ case "$cmd" in
       coq)    run_coq ;;
       wasi)   run_wasi ;;
       check)
-        run_coq
+        # Coq gate: proofs, extraction, determinism and stdlib-only checks.
+        # Falls back to a plain `make` if the gate script is not available.
+        if [ -f "$WORK/scripts/check-coq.sh" ]; then
+          bash "$WORK/scripts/check-coq.sh"
+        else
+          run_coq
+        fi
         dune build @all
         dune runtest
         if [ -x "$WORK/scripts/check-seal-only.sh" ]; then

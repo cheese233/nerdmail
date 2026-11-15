@@ -1,0 +1,5 @@
+; Tests for the extracted Coq model (lib/nmverified_ocaml).
+(test
+ (name test_verified)
+ (modules test_verified)
+ (libraries alcotest nmverified))
