@@ -12,7 +12,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P3 — CBOR, hash & KDF | done | `nmcbor` (RFC 8949 §4.2.1 encoder + strict decoder) and `nmcore` (SHA-2/SHA-3/SHAKE, HMAC, HKDF, §3.2/§3.7 domain separation); 24 new tests, vectors documented |
 | P4 — X25519 | done | `field25519` + `x25519`; RFC 7748 §5.2/§6.1 KATs; 5.709 ms/scalarmult |
 | P5 — Ed25519 | done | RFC 8032 sign/verify + strict §3.3 rules; `scalar25519` binary reduction (no division); RFC §7.1 + Sha(abc) + 64-case Wycheproof invalid subset; 22.1 ms sign / 23.0 ms verify |
-| P6 — AEAD | pending | |
+| P6 — AEAD | done | table-free `aes` (AES-256), `aes_gcm` (96-bit nonce), §3.1 `aead` dispatch; FIPS 197 / SP 800-38A / GCM-spec / Wycheproof; 0.68 MiB/s; ChaCha20-Poly1305 deferred |
 | P7 — ML-KEM-768 + mKEM | pending | |
 | P8 — NMC3 | pending | |
 | P9 — certificates & log | pending | |
@@ -22,6 +22,97 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P6 (table-free AES-256, AES-256-GCM and the AEAD dispatcher)
+- `lib/nmcore/aes.ml` (+ `.mli`) — table-free AES-256 (Nk = 8, Nr = 14).
+  GF(2^8) is the 8-step Russian-peasant multiply (fixed trip count,
+  mask-selected adds); squaring is the linear map
+  `sum a_i x^(2i) mod 0x11b` implemented as eight mask-selected constants and
+  no multiplication; `x^254` is a fixed addition chain (7 squarings + 6
+  multiplications). The S-box and inverse S-box are **computed**:
+  `sbox x = affine (inv x)` with
+  `affine a = a ^ rotl1 ^ rotl2 ^ rotl3 ^ rotl4 ^ 0x63` and
+  `inv_affine a = rotl1 ^ rotl3 ^ rotl6 ^ 0x05`; there is no S-box table in
+  the library. SubBytes uses **batch inversion** over the 16 round bytes
+  (prefix products: 15 mults, one inversion, 31 mults = 59 instead of
+  16 x 13 = 208); zeros are mapped to 1 with `x lor (1 - nz)` and masked back
+  to 0 with `land (- nz)`, and the only array indices are the fixed
+  round-byte positions, so no memory is indexed by a secret. MixColumns uses
+  the `t = a0^a1^a2^a3` form; InvMixColumns builds `0e/0b/0d/09` from `xtime`.
+  The 60-word (240 B) schedule uses the same computed S-box, and decryption is
+  the straight InvCipher (round keys in reverse, no equivalent-inverse key
+  transform). `key_size = 32`, `block_size = 16`; a wrong length is a
+  programmer error (`Invalid_argument`, documented). `schedule_of_key` +
+  `encrypt_scheduled` avoid re-expanding the key per block (AES-GCM uses them).
+- `lib/nmcore/aes_gcm.ml` (+ `.mli`) — SP 800-38D with `J0 = nonce ||
+  0x00000001`, GCTR from counter 2 with `inc32` on `Int32` (overflow is
+  rejected, not wrapped), GHASH over two `Int64` limbs: the bit-serial
+  SP 800-38D §6.3 multiply, 128 fixed iterations, both conditional steps
+  masked, `R = 0xE1 || 0^120`, and **no table of any kind**; the final length
+  block carries 64-bit bit lengths; empty AAD and empty plaintext are
+  supported. The tag is compared with `Bytes_util.equal_ct` and decryption
+  runs only after the comparison succeeds, so a failure never yields
+  plaintext even partially. `ct` shorter than the 16-byte tag is `Error
+  `Auth`. Only 12-byte nonces are accepted (`Invalid_argument` otherwise —
+  NMC3 §8.2 fixes the layout; long-IV GCM would need the `J0 = GHASH(IV)`
+  path, which is deliberately absent). `max_plaintext_len =
+  (2^32 - 2) * 16 = 64 GiB - 32 B` is enforced with `Int64`.
+- `lib/nmcore/aead.ml` (+ `.mli`) — the §3.1 registry and dispatcher:
+  `0x0001` AES-256-GCM is compiled, `0x0002` ChaCha20-Poly1305 is recognised
+  but returns `Error `Unsupported` (deferred, see below), `0x0003`
+  (AES-256-GCM-SIV) and every unknown value are rejected by `of_int` with
+  `Error `Unsupported`. `seal` returns a result so an unavailable suite is an
+  error value instead of an exception; `open_` returns only `Auth` or
+  `Unsupported`.
+- `test/unit/test_aead.ml` (11 alcotest cases) + generated
+  `test/unit/aead_vectors.ml` + `test/vectors/wycheproof/aes_gcm_aes256.txt`
+  (39 valid + 27 invalid, with a header recording source, licence and subset
+  rule): all 256 entries of FIPS 197 Figures 7 and 14 and
+  `inv_sbox ∘ sbox = id`; the FIPS 197 C.3 AES-256 KAT; four SP 800-38A
+  F.1.5 ECB-AES256 blocks; the four AES-256 GCM cases 13–16 with a 96-bit IV
+  from the McGrew-Viega GCM specification; the Wycheproof AES-256 subset
+  (every invalid case must be `Auth`); ≥ 85 derived tamper cases (tag bit
+  flips, ciphertext flip, wrong key, wrong nonce, AAD flip, truncated tag,
+  empty tag, truncated and extended ciphertext); round trips for 0, 1, 15,
+  16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 257 bytes, 1 MiB and 1 MiB + 1
+  with bit flips on every axis; the length policy; and the dispatcher.
+  Totals: **43 valid** AES-256-GCM vectors (39 Wycheproof + 4 GCM spec) and
+  **≥ 112 invalid** (27 vendored + ≥ 85 derived).
+- Provenance — the FIPS 197, NIST SP 800-38A and McGrew-Viega GCM PDFs were
+  fetched inside the container and parsed mechanically (no hand
+  transcription); Wycheproof came from the C2SP `testvectors_v1` file. Two
+  findings recorded instead of papered over: NIST SP 800-38D has **no test
+  vectors** (its Appendix B is "Authentication Assurance" — checked in the
+  fetched text), so the NIST-lineage GCM anchors are the GCM specification
+  cases; and the Wycheproof AES-256/96-bit-IV/128-bit-tag groups contain only
+  `ModifiedTag` invalid cases, so the "modified ciphertext / wrong key /
+  wrong IV / truncated tag" categories are derived structurally in the test
+  rather than vendored. The two AES-256 invalid cases with `ivSize = 0` and
+  all non-96-bit-IV groups are excluded because a non-12-byte nonce is a
+  documented `Invalid_argument` before any tag check.
+- `docs/AEAD.md` — registry, nonce/tag layout, the S-box and batch-inversion
+  construction, GHASH, the constant-time argument with its gaps, the
+  nonce/`inc32` limits, measured throughput, the ChaCha deferral and open
+  items; `test/vectors/README.md` §10 — the provenance table for this group.
+- Throughput: **0.68 MiB/s** for seal and for open on 1 MiB (seal 1.473 s,
+  open 1.481 s; `Sys.time` CPU time, native x86-64 in
+  `nerdmail/core-dev:latest`, one 64 KiB warm-up seal). That is about 0.09 s
+  of AEAD work per 64 KiB NMC3 chunk and ~1.5 s per MiB, per direction.
+  Table-free AES (59 GF multiplications per 16-byte block) plus a bit-serial
+  128-iteration GHASH is the cost; §19's Workers CPU budget is still open and
+  the number is recorded rather than tuned. The new suite adds about 10 s to
+  the gate.
+- Gate: `in-container.sh check` green from the reused `nerdmail-work` volume
+  and again from a pristine `nerdmail-work-p6` volume; Coq proofs,
+  extraction freshness, CBOR, hash/KDF, domain separation, X25519 and
+  Ed25519 all stay green.
+- Deferred: ChaCha20-Poly1305 (`0x0002`) is registered but returns
+  `Unsupported` — there is no `chacha20_poly1305.ml` and no RFC 8439 §2.8.2
+  or Wycheproof ChaCha vector set yet; dudect (spec §3.6) is P10; the ABI
+  handle table should cache the expanded AES schedule (P10) so
+  `encrypt_block`'s per-call expansion is not on the request path;
+  AES-256-GCM-SIV (`0x0003`) remains reserved. ML-KEM/mKEM (P7) was not
+  started.
 
 ### P5 (Ed25519 signing and strict verification)
 - `lib/nmcore/scalar25519.ml` (+ `.mli`) — arithmetic modulo

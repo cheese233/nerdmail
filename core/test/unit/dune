@@ -41,3 +41,12 @@
  (modules test_ed25519 ed25519_vectors)
  (libraries alcotest nmcore)
  (deps ../vectors/wycheproof/ed25519_invalid.txt))
+
+; AES-256 / AES-256-GCM / §3.1 AEAD suite dispatch (lib/nmcore).
+; FIPS 197 and SP 800-38A anchors plus the GCM-spec cases live in the
+; generated aead_vectors.ml; the Wycheproof AES-256 subset is vendored.
+(test
+ (name test_aead)
+ (modules test_aead aead_vectors)
+ (libraries alcotest nmcore)
+ (deps ../vectors/wycheproof/aes_gcm_aes256.txt))

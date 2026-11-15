@@ -163,3 +163,42 @@ Deviations, documented deliberately:
 The RFC §7.1 vectors themselves are inlined rather than vendored: the long
 TEST 1024 message is reproduced byte for byte (the generator concatenated the
 hex-only lines across the RFC's page breaks and asserted 1023 bytes).
+
+## 10. AES-256 and AES-256-GCM — FIPS 197, SP 800-38A, GCM spec, Wycheproof
+
+| Vector | Used in | Source | License |
+|---|---|---|---|
+| S-box (Figure 7) and inverse S-box (Figure 14), all 256 entries | `test/unit/aead_vectors.ml`, checked by `test_aead.ml` (`aes_sbox`) | FIPS 197 (2001), <https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.197.pdf>, fetched 2026-11-15 and parsed mechanically out of the PDF text | US Government work, public domain |
+| Appendix C.3 AES-256 example: key `00..1f`, plaintext `001122..ff`, ciphertext `8ea2b7ca..6089` | `test/unit/aead_vectors.ml`, `test_aead.ml` (`aes_fips197`) | same FIPS 197 fetch | public domain |
+| Appendix F.1.5 `ECB-AES256.Encrypt`, four blocks (key `603deb..dff4`) | `test/unit/aead_vectors.ml`, `test_aead.ml` (`aes_sp800_38a`) | NIST SP 800-38A (2001), <https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-38a.pdf>, fetched 2026-11-15 and parsed mechanically | public domain |
+| Appendix B AES test cases 13–16 (the AES-256 cases with a 96-bit IV) | `test/unit/aead_vectors.ml`, `test_aead.ml` (`gcm_spec`) | McGrew & Viega, "The Galois/Counter Mode of Operation (GCM)", fetched 2026-11-15. The `csrc.nist.gov/CSRC/media/.../gcm/gcm-spec.pdf` path is gone after the 2025 CSRC restructuring, so the fetched copy is the NIST-mirror host <https://csrc.nist.rip/groups/ST/toolkit/BCM/documents/proposedmodes/gcm/gcm-spec.pdf>; every key, IV, AAD, plaintext, ciphertext and tag was matched against the extracted text | the fetched document carries no explicit licence line; it is a public NIST submission reproduced here as a test anchor |
+| Wycheproof AES-256/96-bit-IV/128-bit-tag subset: 39 valid + 27 invalid | `test/vectors/wycheproof/aes_gcm_aes256.txt`, consumed by `test_aead.ml` (`wycheproof`) | <https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/aes_gcm_test.json> (C2SP mirror of google/wycheproof; schema `aead_test_schema_v1.json`, `numberOfTests` 316 in the full file), fetched 2026-11-15 | Apache License 2.0 (wycheproof repository `LICENSE`) |
+
+Notes, matching the header of the vendored file:
+
+- The subset rule is exactly `(keySize, ivSize, tagSize) = (256, 96, 128)`; it
+  contains 39 valid and **all 27 invalid** cases of those groups (tcId 130–156,
+  every one flagged `ModifiedTag`). Wycheproof puts "modified ciphertext",
+  "wrong key/IV" and "truncated tag" cases in groups with other IV or tag
+  sizes, which §3.1/§8.2 do not use; `test_aead.ml` therefore derives those
+  tamper cases itself from the valid vectors (see below). The two AES-256
+  invalid cases with `ivSize = 0` are excluded because a non-12-byte nonce is
+  rejected by a documented `Invalid_argument` before any tag check.
+- Non-96-bit-IV groups are not vendored at all: §8.2 fixes the nonce at 12
+  bytes, and long-IV GCM (`J0 = GHASH(IV)`) is a different code path.
+- The derived tamper matrix in `test_aead.ml` (tag bit flips, ciphertext flip,
+  wrong key, wrong nonce, AAD flip, truncated tag, empty tag, truncated and
+  extended ciphertext) is **not** an external vector set; it is a structural
+  test generated in-process, and the test only asserts that each case fails
+  closed with `Error `Auth`.
+
+Deviations from the phase brief's vector wish-list:
+
+- NIST SP 800-38D itself contains **no** test vectors (its Appendix B is
+  "Authentication Assurance"), which was verified against the fetched text.
+  The AES-256 GCM known answers therefore come from the GCM specification
+  (cases 13–16) and Wycheproof, not from SP 800-38D.
+- There is no second *published* AES-256 block-cipher vector besides FIPS 197
+  C.3 in FIPS 197; SP 800-38A F.1.5 supplies four more, and the GCM-spec
+  `E(K, Y0)` value of test case 13 supplies a third independent anchor. All
+  are used.

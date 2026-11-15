@@ -4,7 +4,9 @@
 ; §3.2/§3.7 domain-separation module.  Phase P4 adds the curve layer:
 ; `field25519` (GF(2^255-19)) and `x25519` (RFC 7748).  Phase P5 adds
 ; `scalar25519` (arithmetic modulo L) and `ed25519` (RFC 8032 sign/verify).
-; AEAD and ML-KEM/mKEM arrive in later phases.
+; Phase P6 adds the AEAD layer: table-free `aes` (AES-256), `aes_gcm`
+; (AES-256-GCM, 96-bit nonce) and the §3.1 `aead` suite dispatcher.  ChaCha20-
+; Poly1305 is deliberately not compiled in yet (see docs/AEAD.md).
 ;
 ; Standard library only: no Unix (the WASI build cannot link it), no Bigarray
 ; (wasm_of_ocaml), no C stubs, no external opam crypto package.  The only
@@ -14,4 +16,4 @@
  (public_name nmcore)
  (libraries nmcbor)
  (modules bytes_util sha256 sha512 sha3 hmac hkdf domain field25519 x25519
-   scalar25519 ed25519))
+   scalar25519 ed25519 aes aes_gcm aead))

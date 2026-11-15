@@ -1,0 +1,492 @@
+(* AES-256, AES-256-GCM and the §3.1 AEAD suite dispatcher.
+
+   Vector provenance (fetch dates in test/vectors/README.md §10):
+
+   - AES-256 block cipher: FIPS 197 Appendix C.3 (key 00..1f, plaintext
+     001122..ff, ciphertext 8ea2b7ca..6089) — parsed out of the fetched FIPS
+     197 text — plus the four ECB-AES256.Encrypt blocks of NIST SP 800-38A
+     Appendix F.1.5, and the AES-256 block E(K, Y0) published in the
+     McGrew-Viega GCM specification Appendix B test case 13.
+   - S-box / inverse S-box: every one of the 256 entries of FIPS 197
+     Figure 7 and Figure 14, parsed out of the fetched text into
+     `aead_vectors.ml`.  The implementation never reads a table; these tables
+     exist only as the oracle.
+   - AES-256-GCM known answers: the four AES-256 cases with a 96-bit IV from
+     the GCM specification Appendix B (test cases 13..16), and the Wycheproof
+     `aes_gcm_test.json` subset with keySize 256, ivSize 96, tagSize 128
+     (39 valid + all 27 invalid cases of that subset), vendored at
+     `test/vectors/wycheproof/aes_gcm_aes256.txt`.
+   - Negative coverage is also derived here: every valid vector is re-run
+     with a flipped tag bit, a flipped ciphertext bit, a wrong key, a wrong
+     nonce, a truncated tag, a truncated ciphertext and an extended
+     ciphertext.  Those are structural tamper cases, not published vectors;
+     they must all return `Error `Auth` and never plaintext.
+
+   Throughput is measured, printed, and recorded in docs/AEAD.md.  Table-free
+   AES is expected to be slow; the number is reported honestly, not tuned
+   into a range.
+
+   Fixed `Random.State` seeds make every property failure reproducible. *)
+
+module Aes = Nmcore.Aes
+module Gcm = Nmcore.Aes_gcm
+module Aead = Nmcore.Aead
+module B = Nmcore.Bytes_util
+open Aead_vectors
+
+let of_hex s =
+  match B.hex_decode s with Ok v -> v | Error `Hex -> Alcotest.fail "bad test hex"
+
+let hex = B.hex_encode
+let check_hex name expected got = Alcotest.(check string) name expected (hex got)
+
+let check_auth name = function
+  | Error `Auth -> ()
+  | Ok _ -> Alcotest.failf "%s: expected Error `Auth, got plaintext" name
+
+let raises_invalid_arg f =
+  match f () with exception Invalid_argument _ -> true | _ -> false
+
+let rnd_bytes st n = String.init n (fun _ -> Char.chr (Random.State.int st 256))
+
+let flip s i =
+  let b = Bytes.of_string s in
+  Bytes.set b i (Char.chr (Char.code (Bytes.get b i) lxor 0x01));
+  Bytes.unsafe_to_string b
+
+(* ------------------------------------------------------------------ *)
+(* AES-256 block cipher                                                *)
+(* ------------------------------------------------------------------ *)
+
+let aes_sbox () =
+  (* FIPS 197 Figure 7 and Figure 14, all 256 entries.  This is the check
+     that the algebraic S-box construction is actually the AES S-box. *)
+  for x = 0 to 255 do
+    let expected = fips197_sbox.(x lsr 4).(x land 15) in
+    Alcotest.(check int) (Printf.sprintf "sbox(%02x)" x) expected (Aes.sbox x);
+    let expected = fips197_inv_sbox.(x lsr 4).(x land 15) in
+    Alcotest.(check int)
+      (Printf.sprintf "inv_sbox(%02x)" x)
+      expected (Aes.inv_sbox x)
+  done;
+  for x = 0 to 255 do
+    Alcotest.(check int)
+      (Printf.sprintf "inv_sbox(sbox(%02x))" x)
+      x (Aes.inv_sbox (Aes.sbox x));
+    Alcotest.(check int)
+      (Printf.sprintf "sbox(inv_sbox(%02x))" x)
+      x (Aes.sbox (Aes.inv_sbox x))
+  done
+
+let aes_fips197 () =
+  let key = of_hex fips197_aes256_key in
+  let pt = of_hex fips197_aes256_pt in
+  Alcotest.(check int) "key length" 32 (String.length key);
+  Alcotest.(check int) "block length" 16 (String.length pt);
+  check_hex "FIPS 197 C.3 AES-256" fips197_aes256_ct
+    (Aes.encrypt_block ~key pt);
+  check_hex "FIPS 197 C.3 AES-256 inverse" fips197_aes256_pt
+    (Aes.decrypt_block ~key (of_hex fips197_aes256_ct));
+  (* the block published as E(K, Y0) in GCM spec test case 13 *)
+  check_hex "GCM spec case 13 AES-256 block"
+    "530f8afbc74536b9a963b4f1c4cb738b"
+    (Aes.encrypt_block ~key:(String.make 32 '\000')
+       (of_hex "00000000000000000000000000000001"))
+
+let aes_sp800_38a () =
+  let key = of_hex sp800_38a_aes256_key in
+  let sched = Aes.schedule_of_key key in
+  Array.iteri
+    (fun i (pt_hex, ct_hex) ->
+      let pt = of_hex pt_hex and ct = of_hex ct_hex in
+      check_hex (Printf.sprintf "SP 800-38A F.1.5 block %d" i) ct_hex
+        (Aes.encrypt_scheduled sched pt);
+      check_hex (Printf.sprintf "SP 800-38A F.1.5 inverse block %d" i) pt_hex
+        (Aes.decrypt_scheduled sched ct))
+    sp800_38a_aes256_blocks
+
+let aes_roundtrip () =
+  let st = Random.State.make [| 0xA35EED6 |] in
+  for _ = 1 to 32 do
+    let key = rnd_bytes st 32 and pt = rnd_bytes st 16 in
+    let ct = Aes.encrypt_block ~key pt in
+    Alcotest.(check int) "ciphertext length" 16 (String.length ct);
+    Alcotest.(check string) "decrypt(encrypt) = id" pt (Aes.decrypt_block ~key ct);
+    Alcotest.(check bool) "ciphertext != plaintext" true (ct <> pt)
+  done;
+  (* length policy: programmer errors, documented in aes.mli *)
+  Alcotest.(check bool) "short key rejected" true
+    (raises_invalid_arg (fun () -> Aes.encrypt_block ~key:(String.make 31 '\000')
+                                      (String.make 16 '\000')));
+  Alcotest.(check bool) "long key rejected" true
+    (raises_invalid_arg (fun () -> Aes.decrypt_block ~key:(String.make 33 '\000')
+                                      (String.make 16 '\000')));
+  Alcotest.(check bool) "short block rejected" true
+    (raises_invalid_arg (fun () -> Aes.encrypt_block ~key:(String.make 32 '\000')
+                                      (String.make 15 '\000')))
+
+(* ------------------------------------------------------------------ *)
+(* AES-256-GCM known answers                                           *)
+(* ------------------------------------------------------------------ *)
+
+let gcm_spec () =
+  Array.iter
+    (fun (c : gcm_case) ->
+      let sealed = Gcm.seal ~key:(of_hex c.key) ~nonce:(of_hex c.iv)
+                     ~aad:(of_hex c.aad) (of_hex c.pt) in
+      Alcotest.(check int)
+        (Printf.sprintf "GCM spec case %d ciphertext length" c.id)
+        (String.length (of_hex c.pt) + 16)
+        (String.length sealed);
+      check_hex (Printf.sprintf "GCM spec case %d ct||tag" c.id) (c.ct ^ c.tag) sealed;
+      (match Gcm.open_ ~key:(of_hex c.key) ~nonce:(of_hex c.iv) ~aad:(of_hex c.aad) sealed with
+       | Ok pt -> check_hex (Printf.sprintf "GCM spec case %d open" c.id) c.pt pt
+       | Error `Auth -> Alcotest.failf "GCM spec case %d: unexpected Auth" c.id);
+      (* one flipped tag bit is enough to prove the tag is checked *)
+      let bad = flip sealed (String.length sealed - 1) in
+      check_auth (Printf.sprintf "GCM spec case %d tag flip" c.id)
+        (Gcm.open_ ~key:(of_hex c.key) ~nonce:(of_hex c.iv) ~aad:(of_hex c.aad) bad))
+    gcm_spec_cases
+
+type wy_case = {
+  result : string;
+  tc_id : int;
+  key : string;
+  iv : string;
+  aad : string;
+  msg : string;
+  ct : string;
+  tag : string;
+  flags : string;
+}
+
+let wycheproof () =
+  let candidates =
+    [
+      "../vectors/wycheproof/aes_gcm_aes256.txt";
+      "test/vectors/wycheproof/aes_gcm_aes256.txt";
+    ]
+  in
+  let rec open_vectors = function
+    | [] -> Alcotest.fail "AES-GCM Wycheproof subset file not found"
+    | path :: rest -> (
+      match open_in_bin path with
+      | ic -> ic
+      | exception Sys_error _ -> open_vectors rest)
+  in
+  let ic = open_vectors candidates in
+  let cases = ref [] in
+  (try
+     while true do
+       let line = input_line ic in
+       if String.length line > 0 && line.[0] <> '#' then
+         match String.split_on_char '\t' line with
+         | [ result; tc; key; iv; aad; msg; ct; tag; flags; _comment ] ->
+           let tc_id =
+             match int_of_string_opt tc with
+             | Some v -> v
+             | None -> Alcotest.fail "bad tcId in Wycheproof subset"
+           in
+           cases :=
+             {
+               result;
+               tc_id;
+               key = of_hex key;
+               iv = of_hex iv;
+               aad = of_hex aad;
+               msg = of_hex msg;
+               ct = of_hex ct;
+               tag = of_hex tag;
+               flags;
+             }
+             :: !cases
+         | _ -> Alcotest.fail "malformed Wycheproof subset line"
+     done
+   with End_of_file -> close_in ic);
+  let cases = List.rev !cases in
+  Alcotest.(check int) "subset size (39 valid + 27 invalid)" 66 (List.length cases);
+  let valid = ref 0 and invalid = ref 0 in
+  List.iter
+    (fun c ->
+      Alcotest.(check int) "iv is 96 bits" 12 (String.length c.iv);
+      Alcotest.(check int) "tag is 128 bits" 16 (String.length c.tag);
+      Alcotest.(check int) "key is 256 bits" 32 (String.length c.key);
+      match c.result with
+      | "valid" ->
+        incr valid;
+        Alcotest.(check int)
+          (Printf.sprintf "tc%d ciphertext length" c.tc_id)
+          (String.length c.msg)
+          (String.length c.ct);
+        let sealed = Gcm.seal ~key:c.key ~nonce:c.iv ~aad:c.aad c.msg in
+        check_hex (Printf.sprintf "tc%d seal" c.tc_id) (hex (c.ct ^ c.tag)) sealed;
+        (match Gcm.open_ ~key:c.key ~nonce:c.iv ~aad:c.aad sealed with
+         | Ok pt ->
+           Alcotest.(check string) (Printf.sprintf "tc%d open" c.tc_id) c.msg pt
+         | Error `Auth -> Alcotest.failf "tc%d: valid case rejected" c.tc_id)
+      | "invalid" ->
+        incr invalid;
+        check_auth
+          (Printf.sprintf "tc%d invalid (%s)" c.tc_id c.flags)
+          (Gcm.open_ ~key:c.key ~nonce:c.iv ~aad:c.aad (c.ct ^ c.tag))
+      | other -> Alcotest.failf "tc%d: unexpected result %s" c.tc_id other)
+    cases;
+  Alcotest.(check int) "valid Wycheproof cases" 39 !valid;
+  Alcotest.(check int) "invalid Wycheproof cases (all of the subset)" 27 !invalid;
+  (* the two vector groups together: 39 Wycheproof + 4 GCM spec = 43 valid *)
+  Alcotest.(check bool) "at least 40 valid AES-256-GCM cases" true
+    (!valid + Array.length gcm_spec_cases >= 40)
+
+(* ------------------------------------------------------------------ *)
+(* Structural tamper cases derived from every valid vector             *)
+(* ------------------------------------------------------------------ *)
+
+let gcm_tamper () =
+  let st = Random.State.make [| 0x7A11 |] in
+  let vectors =
+    Array.to_list
+      (Array.map
+         (fun (c : gcm_case) -> (of_hex c.key, of_hex c.iv, of_hex c.aad, of_hex c.pt))
+         gcm_spec_cases)
+  in
+  let vectors =
+    (* a few extra random-shaped vectors so the matrix is not only the four
+       published cases *)
+    let more =
+      List.init 6 (fun _ ->
+          (rnd_bytes st 32, rnd_bytes st 12, rnd_bytes st (Random.State.int st 40),
+           rnd_bytes st (Random.State.int st 70)))
+    in
+    vectors @ more
+  in
+  let checked = ref 0 in
+  let bump () = incr checked in
+  List.iteri
+    (fun vi (key, nonce, aad, pt) ->
+      let tag = Gcm.seal ~key ~nonce ~aad pt in
+      let ct = String.sub tag 0 (String.length tag - 16) in
+      let tg = String.sub tag (String.length tag - 16) 16 in
+      (* 1. modified tag *)
+      check_auth (Printf.sprintf "v%d modified tag" vi)
+        (Gcm.open_ ~key ~nonce ~aad (ct ^ flip tg 0));
+      bump ();
+      check_auth (Printf.sprintf "v%d modified tag (last bit)" vi)
+        (Gcm.open_ ~key ~nonce ~aad (ct ^ flip tg 15));
+      bump ();
+      (* 2. modified ciphertext *)
+      if String.length ct > 0 then begin
+        check_auth (Printf.sprintf "v%d modified ct" vi)
+          (Gcm.open_ ~key ~nonce ~aad (flip ct 0 ^ tg));
+        bump ()
+      end;
+      (* 3. wrong key *)
+      check_auth (Printf.sprintf "v%d wrong key" vi)
+        (Gcm.open_ ~key:(flip key 0) ~nonce ~aad tag);
+      bump ();
+      (* 4. wrong nonce *)
+      check_auth (Printf.sprintf "v%d wrong nonce" vi)
+        (Gcm.open_ ~key ~nonce:(flip nonce 11) ~aad tag);
+      bump ();
+      (* 5. modified AAD *)
+      if String.length aad > 0 then begin
+        check_auth (Printf.sprintf "v%d modified aad" vi)
+          (Gcm.open_ ~key ~nonce ~aad:(flip aad 0) tag);
+        bump ()
+      end;
+      (* 6. truncated tag *)
+      check_auth (Printf.sprintf "v%d truncated tag" vi)
+        (Gcm.open_ ~key ~nonce ~aad (ct ^ String.sub tg 0 15));
+      bump ();
+      check_auth (Printf.sprintf "v%d empty tag" vi) (Gcm.open_ ~key ~nonce ~aad ct);
+      bump ();
+      (* 7. truncated ciphertext, tag kept *)
+      if String.length ct > 0 then begin
+        check_auth (Printf.sprintf "v%d truncated ct" vi)
+          (Gcm.open_ ~key ~nonce ~aad (String.sub ct 0 (String.length ct - 1) ^ tg));
+        bump ()
+      end;
+      (* 8. extended ciphertext *)
+      check_auth (Printf.sprintf "v%d extended ct" vi)
+        (Gcm.open_ ~key ~nonce ~aad (ct ^ "\000" ^ tg));
+      bump ())
+    vectors;
+  Alcotest.(check bool) "at least 40 derived invalid cases" true (!checked >= 40)
+
+(* ------------------------------------------------------------------ *)
+(* Round-trip properties and sizes                                     *)
+(* ------------------------------------------------------------------ *)
+
+let gcm_roundtrip () =
+  let st = Random.State.make [| 0x5EED |] in
+  let key = rnd_bytes st 32 in
+  let nonce = rnd_bytes st 12 in
+  List.iter
+    (fun n ->
+      let pt = rnd_bytes st n in
+      let aad =
+        if n mod 2 = 0 then "" else rnd_bytes st (Random.State.int st 48)
+      in
+      let sealed = Gcm.seal ~key ~nonce ~aad pt in
+      Alcotest.(check int)
+        (Printf.sprintf "n=%d ciphertext length" n)
+        (n + 16) (String.length sealed);
+      (match Gcm.open_ ~key ~nonce ~aad sealed with
+       | Ok got -> Alcotest.(check string) (Printf.sprintf "n=%d round trip" n) pt got
+       | Error `Auth -> Alcotest.failf "n=%d: round trip failed" n);
+      (* every one-byte change on every axis must fail closed *)
+      if n > 0 then begin
+        check_auth (Printf.sprintf "n=%d ct bit flip" n)
+          (Gcm.open_ ~key ~nonce ~aad (flip sealed 0));
+        check_auth (Printf.sprintf "n=%d tag bit flip" n)
+          (Gcm.open_ ~key ~nonce ~aad (flip sealed (n + 15)))
+      end;
+      if String.length aad > 0 then
+        check_auth (Printf.sprintf "n=%d aad bit flip" n)
+          (Gcm.open_ ~key ~nonce ~aad:(flip aad 0) sealed);
+      check_auth (Printf.sprintf "n=%d nonce bit flip" n)
+        (Gcm.open_ ~key ~nonce:(flip nonce 0) ~aad sealed))
+    [ 0; 1; 15; 16; 17; 31; 32; 33; 63; 64; 65; 255; 256; 257 ];
+  (* 1 MiB: one block-aligned size and one byte past a block boundary *)
+  List.iter
+    (fun n ->
+      let pt = rnd_bytes st n in
+      let aad = rnd_bytes st 100 in
+      let sealed = Gcm.seal ~key ~nonce ~aad pt in
+      Alcotest.(check int) "1MiB ciphertext length" (n + 16) (String.length sealed);
+      (match Gcm.open_ ~key ~nonce ~aad sealed with
+       | Ok got -> Alcotest.(check string) "1MiB round trip" pt got
+       | Error `Auth -> Alcotest.failf "n=%d: 1MiB round trip failed" n);
+      check_auth (Printf.sprintf "n=%d 1MiB tag flip" n)
+        (Gcm.open_ ~key ~nonce ~aad (flip sealed (n + 7))))
+    [ 1 lsl 20; (1 lsl 20) + 1 ];
+  (* empty plaintext and empty AAD exactly *)
+  let sealed = Gcm.seal ~key ~nonce ~aad:"" "" in
+  Alcotest.(check int) "empty pt gives 16-byte output" 16 (String.length sealed);
+  (match Gcm.open_ ~key ~nonce ~aad:"" sealed with
+   | Ok got -> Alcotest.(check string) "empty round trip" "" got
+   | Error `Auth -> Alcotest.fail "empty round trip rejected");
+  let sealed = Gcm.seal ~key ~nonce ~aad:(String.make 16 '\000') "" in
+  check_auth "empty pt with aad, one-byte tag change"
+    (Gcm.open_ ~key ~nonce ~aad:(String.make 16 '\000') (flip sealed 3))
+
+let gcm_length_policy () =
+  let key = String.make 32 '\000' and nonce = String.make 12 '\000' in
+  Alcotest.(check bool) "11-byte nonce rejected by seal" true
+    (raises_invalid_arg (fun () -> Gcm.seal ~key ~nonce:(String.make 11 '\000') ~aad:"" "x"));
+  Alcotest.(check bool) "13-byte nonce rejected by seal" true
+    (raises_invalid_arg (fun () -> Gcm.seal ~key ~nonce:(String.make 13 '\000') ~aad:"" "x"));
+  Alcotest.(check bool) "11-byte nonce rejected by open_" true
+    (raises_invalid_arg (fun () ->
+         Gcm.open_ ~key ~nonce:(String.make 11 '\000') ~aad:"" (String.make 16 '\000')));
+  Alcotest.(check bool) "31-byte key rejected" true
+    (raises_invalid_arg (fun () -> Gcm.seal ~key:(String.make 31 '\000') ~nonce ~aad:"" "x"));
+  Alcotest.(check bool) "33-byte key rejected" true
+    (raises_invalid_arg (fun () ->
+         Gcm.open_ ~key:(String.make 33 '\000') ~nonce ~aad:"" (String.make 16 '\000')));
+  (* ciphertext shorter than the tag: `Error `Auth`, never an exception *)
+  for n = 0 to 15 do
+    check_auth (Printf.sprintf "ct length %d" n)
+      (Gcm.open_ ~key ~nonce ~aad:"" (String.make n '\000'))
+  done;
+  (* all-zero key/nonce with an empty message is the valid GCM case 13 tag *)
+  check_hex "zero key/nonce/empty message tag" "530f8afbc74536b9a963b4f1c4cb738b"
+    (Gcm.seal ~key ~nonce ~aad:"" "")
+
+(* ------------------------------------------------------------------ *)
+(* Suite dispatcher                                                    *)
+(* ------------------------------------------------------------------ *)
+
+let aead_dispatch () =
+  Alcotest.(check int) "to_int 0x0001" 0x0001 (Aead.to_int Aead.Aes256_gcm);
+  Alcotest.(check int) "to_int 0x0002" 0x0002 (Aead.to_int Aead.Chacha20_poly1305);
+  Alcotest.(check bool) "of_int 0x0001" true (Aead.of_int 0x0001 = Ok Aead.Aes256_gcm);
+  Alcotest.(check bool) "of_int 0x0002" true
+    (Aead.of_int 0x0002 = Ok Aead.Chacha20_poly1305);
+  List.iter
+    (fun v ->
+      match Aead.of_int v with
+      | Error `Unsupported -> ()
+      | Ok _ -> Alcotest.failf "suite 0x%04x must be Unsupported" v)
+    [ 0x0000; 0x0003; 0x0004; 0x1234; 0xFF01 ];
+  Alcotest.(check string) "suite name" "aes-256-gcm" (Aead.name Aead.Aes256_gcm);
+  let key = String.make 32 '\007' and nonce = String.make 12 '\001' in
+  let pt = "suite dispatcher" and aad = "ctx/mail/body" in
+  let sealed =
+    match Aead.seal ~suite:Aead.Aes256_gcm ~key ~nonce ~aad pt with
+    | Ok v -> v
+    | Error `Unsupported -> Alcotest.fail "AES-256-GCM must be compiled in"
+  in
+  check_hex "dispatcher seal == aes_gcm seal" (hex (Gcm.seal ~key ~nonce ~aad pt))
+    sealed;
+  (match Aead.open_ ~suite:Aead.Aes256_gcm ~key ~nonce ~aad sealed with
+   | Ok got -> Alcotest.(check string) "dispatcher open" pt got
+   | Error `Auth | Error `Unsupported -> Alcotest.fail "dispatcher open failed");
+  (match Aead.open_ ~suite:Aead.Aes256_gcm ~key ~nonce ~aad (flip sealed 0) with
+   | Error `Auth -> ()
+   | Ok _ -> Alcotest.fail "dispatcher must return Auth on tampering"
+   | Error `Unsupported -> Alcotest.fail "unexpected Unsupported");
+  (* 0x0002 is registered but deferred: it must not silently use AES. *)
+  (match Aead.seal ~suite:Aead.Chacha20_poly1305 ~key ~nonce ~aad pt with
+   | Error `Unsupported -> ()
+   | Ok _ -> Alcotest.fail "ChaCha20-Poly1305 must report Unsupported");
+  (match Aead.open_ ~suite:Aead.Chacha20_poly1305 ~key ~nonce ~aad sealed with
+   | Error `Unsupported -> ()
+   | Ok _ -> Alcotest.fail "ChaCha20-Poly1305 open must report Unsupported"
+   | Error `Auth -> Alcotest.fail "deferred suite must not report Auth")
+
+(* ------------------------------------------------------------------ *)
+(* Throughput (measured, printed, recorded in docs/AEAD.md)            *)
+(* ------------------------------------------------------------------ *)
+
+let throughput () =
+  let key = String.make 32 '\011' and nonce = String.make 12 '\022' in
+  let aad = "ctx/idx/shard" in
+  let n = 1 lsl 20 in
+  let pt = String.make n 'A' in
+  (* warm-up: one 64 KiB message so the JIT/allocator is not measured cold *)
+  let _ = Gcm.seal ~key ~nonce ~aad (String.sub pt 0 (64 * 1024)) in
+  let t0 = Sys.time () in
+  let ct = Gcm.seal ~key ~nonce ~aad pt in
+  let t1 = Sys.time () in
+  let seal_s = t1 -. t0 in
+  let t0 = Sys.time () in
+  let opened =
+    match Gcm.open_ ~key ~nonce ~aad ct with
+    | Ok v -> v
+    | Error `Auth -> Alcotest.fail "throughput open failed"
+  in
+  let t1 = Sys.time () in
+  let open_s = t1 -. t0 in
+  Alcotest.(check string) "throughput round trip" pt opened;
+  let mib = float_of_int n /. (1024. *. 1024.) in
+  let seal_rate = mib /. (if seal_s <= 0. then 1e-9 else seal_s) in
+  let open_rate = mib /. (if open_s <= 0. then 1e-9 else open_s) in
+  Printf.printf
+    "\nP6 throughput, table-free AES-256-GCM, 1 MiB:\n\
+    \  seal: %.3f s -> %.3f MiB/s\n\
+    \  open: %.3f s -> %.3f MiB/s\n%!"
+    seal_s seal_rate open_s open_rate
+
+(* ------------------------------------------------------------------ *)
+
+let () =
+  Alcotest.run "aead"
+    [
+      ( "aes",
+        [
+          Alcotest.test_case "FIPS 197 S-box tables" `Quick aes_sbox;
+          Alcotest.test_case "FIPS 197 C.3 AES-256" `Quick aes_fips197;
+          Alcotest.test_case "SP 800-38A F.1.5 ECB-AES256" `Quick aes_sp800_38a;
+          Alcotest.test_case "32 random block round trips" `Quick aes_roundtrip;
+        ] );
+      ( "aes-gcm",
+        [
+          Alcotest.test_case "GCM spec cases 13-16" `Quick gcm_spec;
+          Alcotest.test_case "Wycheproof AES-256 subset" `Quick wycheproof;
+          Alcotest.test_case "derived tamper matrix" `Quick gcm_tamper;
+          Alcotest.test_case "round trips and sizes" `Quick gcm_roundtrip;
+          Alcotest.test_case "length policy" `Quick gcm_length_policy;
+        ] );
+      ("aead", [ Alcotest.test_case "suite dispatcher" `Quick aead_dispatch ]);
+      ("bench", [ Alcotest.test_case "throughput" `Slow throughput ]);
+    ]
