@@ -32,3 +32,12 @@
  (name test_x25519)
  (modules test_x25519)
  (libraries alcotest nmcore))
+
+; RFC 8032 Ed25519, strict verification and the modulo-L scalar layer.
+; The RFC §7.1 vectors are generated into ed25519_vectors.ml from the fetched
+; RFC text; the Wycheproof invalid subset is vendored under test/vectors/.
+(test
+ (name test_ed25519)
+ (modules test_ed25519 ed25519_vectors)
+ (libraries alcotest nmcore)
+ (deps ../vectors/wycheproof/ed25519_invalid.txt))

@@ -1,13 +1,28 @@
-# Curves — X25519 and the GF(2^255-19) field
+# Curves — X25519, Ed25519 and the GF(2^255-19) field
 
-This note records how `lib/nmcore/field25519.ml` and `lib/nmcore/x25519.ml`
-implement the classical half of the NerdMail KEM, and what has to be trusted
-when they run as `nmcore.wasm`.
+This note records how `lib/nmcore/field25519.ml`, `x25519.ml`,
+`scalar25519.ml` and `ed25519.ml` implement the classical half of the
+NerdMail protocol, and what has to be trusted when they run as
+`nmcore.wasm`.
 
 Specification links (see [`../../docs/CRYPTO-CORE.md`](../../docs/CRYPTO-CORE.md)):
 
 - §3.1 — X25519 is the classical half of `mMLKEM768-X25519`; every public-key
   primitive is elliptic-curve primary, and the Worker contains no RSA.
+  Ed25519 is the **only internal signature algorithm** (certificates, log,
+  objects, ingest, requests); DKIM is the separate WebCrypto-side path (§12).
+- §3.2 — `SIG(sk, type, obj) = Ed25519.Sign(sk, CBOR(["nm/v3/sig/" ‖ type,
+  obj]))`; the signature input is the CBOR domain-separation array, assembled
+  by `Nmcore.Domain.sig_input` (P3), not by string concatenation here.
+- §3.3 — `ed_verify` is RFC 8032 **without cofactor**, with the extra rules
+  `S < L`, canonical and non-small-order `A` and `R`, and no exception
+  channel.  This is the shape of `Ed25519.verify`.
+- §6 — certificate hashes/bodies and `SIG(signer(parent), "cert", cert)` are
+  Ed25519 signatures over the §3.2 domain-separated CBOR input.
+- §9 — ingest certificates and checkpoint signatures use the same Ed25519
+  operation; the evidence record's trailer is signed by the ingest key.
+- §12 — DKIM is a different path: the client owns the DKIM key and signs MIME
+  headers, and the Worker never performs DKIM (no RSA in the Worker).
 - §3.7.1 — `sk_x = clamp(x)`, `pk_x = X25519(sk_x, 9)`; the public key is the
   last 32 bytes of the 1186-byte `0xFF01`-prefixed KEM public key.
 - §3.7.2 — encapsulation computes `ss_x_i = X25519(clamp(esk), pk_x_i)` for
@@ -189,3 +204,172 @@ structure.
 - `X25519.base_u` is `09 00 ... 00` (32 bytes).
 - `Field25519.zero` and `Field25519.one` are shared immutable values: the
   library never writes to them, and callers must not either.
+## Ed25519 — group and point encoding
+
+`lib/nmcore/ed25519.ml` implements RFC 8032 Ed25519 on top of the same
+`Field25519` arithmetic. Points use extended twisted-Edwards coordinates
+`(X : Y : Z : T)` with affine `x = X/Z`, `y = Y/Z`, `x*y = T/Z`, on
+
+```
+-x^2 + y^2 = 1 + d x^2 y^2,      d = -121665/121666 (mod p)
+```
+
+The neutral element is `(0, 1, 1, 0)`. Addition is the complete
+"add-2008-hwcd-3" formula and doubling is "dbl-2008-hwcd", both as printed in
+RFC 8032 §5.1.4 (`C = T1*2d*T2`, `D = Z1*2*Z2`). Since both formulas are
+complete on this curve there is no exceptional case, and no branch on whether
+two inputs are equal. `point_equal` compares `X1*Z2 = X2*Z1` and
+`Y1*Z2 = Y2*Z1` projectively; `is_identity` is `X = 0 && Y = Z`;
+`is_small_order P` is `8P == identity`, i.e. `point_double` three times.
+
+The wire encoding (RFC 8032 §5.1.2) is 32 little-endian bytes: canonical `y`
+in bits 0..254, and bit 255 set to the least significant bit of canonical
+`x`. Decoding (§5.1.3) is deliberately strict:
+
+1. clear bit 255, read the remaining 255-bit `y`, and **reject `y >= p`**
+   (non-canonical). `Field25519.of_bytes` masks bit 255 for X25519 semantics,
+   so Ed25519 uses the added `Field25519.of_bytes_unmasked` and compares
+   `Field25519.to_bytes y` with the input — equality is exactly `y < p`.
+2. `u = y^2 - 1`, `v = d*y^2 + 1`, then
+   `x = u*v^3*(u*v^7)^((p-5)/8)`. If `v*x^2 = u`, that is the root; if
+   `v*x^2 = -u`, multiply by `sqrt(-1)`; otherwise reject (no square root).
+3. reject `x = 0` with the sign bit set, otherwise negate `x` when its parity
+   differs from the requested sign.
+
+`d` is recomputed as `-121665 * inverse(121666)` and `sqrt(-1)` as
+`2^((p-1)/4)` at module initialisation, with both exponents passed to
+`Field25519.pow` as documented-public little-endian strings. Only the base
+point coordinates are pasted, as the little-endian forms of the RFC 8032
+§5.1 `X` and `Y`; the unit tests decode the encoding and check `[L]B` is the
+identity and `8B` is not.
+
+## Scalar arithmetic modulo L — and why there is no division
+
+`lib/nmcore/scalar25519.ml` works modulo
+`L = 2^252 + 27742317777372353535851937790883648493`, in 16 limbs of 16 bits
+held in `Int64` (the same wasm32-safe representation as the field). It
+supports only what Ed25519 needs: `of_bytes_le`/`to_bytes_le`, unsigned
+`compare`, `is_zero`, `bit`, raw add/sub with carries, `add_mod`/`sub_mod`,
+schoolbook `mul_wide` (32 limbs, every column below `2^36`), and
+`reduce`/`mulmod`/`muladd`/`reduce512`.
+
+The reduction is the textbook **MSB-first binary reduction**, not Montgomery
+or Barrett reduction:
+
+```
+acc = 0
+for i = 16*len - 1 downto 0:
+    acc = 2*acc + bit_i(wide)      # 2*acc + bit <= 2L - 1
+    if acc >= L then acc = acc - L # restores acc < L
+```
+
+The invariant is proved inline in the module: before each step `acc < L`;
+after the doubling `2*acc + bit <= 2(L-1)+1 = 2L-1 < 2L`; the conditional
+subtraction maps that into `[0, L)`; and since `2L < 2^253`, the doubling
+cannot carry out of the 256-bit representation. The point of the design is
+that this needs **no division**: `mul_wide` produces a 512-bit value, and the
+reduction consumes its bits one at a time. That removes the fragile long
+division / Montgomery-constant step entirely, at the cost of 512 cheap
+iterations per digest reduction.
+
+The `if acc >= L` is written branch-free: `cond_sub_order` computes the
+difference and selects with a borrow mask, like `Field25519.cond_sub_p`.
+`muladd a b c` adds `c` into the wide product before reduction, so
+`a*b + c < 2^508 + 2^256` stays inside 32 limbs. The scalar nil is rejected
+explicitly for a wide value passed to `to_bytes_le` (serialising half of it
+would silently drop bits).
+
+## Strict verification — the rules and their source
+
+`Ed25519.verify` is the RFC 8032 §5.1.7 equation with the three extra
+constraints spec §3.3 names, and nothing else:
+
+| Check | Source |
+|---|---|
+| `pub` is 32 bytes, `signature` is 64 bytes | RFC 8032 §5.1.7 step 1; §3.3 error path |
+| `R` and `A` decode, `y < p`, `x^2` a square, `x = 0` with sign bit rejected | RFC 8032 §5.1.3 |
+| `R` and `A` are not small order (`8P == identity`) | spec §3.3 ("reject small-order ... A and R") |
+| `S` is parsed as a 256-bit little-endian integer with `S < L` (not `S mod L`) | spec §3.3; RFC 8032 §5.1.7 step 1 |
+| `h = SHA-512(R ‖ A ‖ M) mod L` and `[S]B == R + [h]A`, **no cofactor multiplication** | RFC 8032 §5.1.7 step 3 as qualified by spec §3.3 (no cofactor) |
+
+Every failure returns `Error `Invalid`; the function never raises, including
+for wrong lengths, non-canonical points and malformed hex-shaped inputs.
+`verify_bool` is the same result projected to `bool`.
+
+Notably *not* enforced: prime-subgroup membership of `A` beyond
+"not small order". The specification asks for small-order rejection, not a
+full torsion-free check, and the plain no-cofactor equation already rejects
+the classic mixed-order forgeries that matter. This is documented in
+`test/vectors/README.md` §9 together with the Wycheproof cases that are
+deliberately not used.
+
+## Constant-time argument for signing
+
+`scalarmult k P` runs exactly 256 iterations (the scalar representation is
+256 bits wide, which covers both the clamped signing scalar and reduced
+scalars):
+
+```
+R = identity
+for i = 255 downto 0:
+    R = 2R
+    T = R + P
+    R = select(bit_i(k), T, R)   # Field25519.cswap on all four coordinates
+```
+
+Both `2R` and `R+P` are always computed, so the amount of work does not
+depend on the scalar. The bit is used only as the boolean argument of
+`Field25519.cswap`, which turns it into an all-ones/all-zero mask once and
+then uses XOR/AND per limb; there is no branch and no table indexed by a
+scalar bit. Signing performs `[a]B` (public key), `[r]B` and `a*h + r`;
+`mul_wide`, `add_mod` and the mask-based reduction have fixed loops, and
+`SHA-512`/HKDF are data-independent in length. Verification has no secret
+input at all (public key, message, signature are public), so its branches on
+decoding success and on `point_equal` are not a side channel.
+
+The same caveats as X25519 apply: there is **no dudect measurement** yet
+(spec §3.6 / P10 must add one), WASM and its JIT give no constant-time
+guarantee, allocation/GC adds timing noise, and secrets live in ordinary
+OCaml strings/limb arrays with no zeroization. The argument above is
+source-level: fixed trip count, masked selects, no secret indexing.
+
+## Trusted base for Ed25519
+
+- RFC 8032 §5.1 curve constants and formulas; `d` and `sqrt(-1)` are
+  recomputed from their defining expressions, the base point is the RFC's
+  `X`,`Y` as little-endian bytes, and the test suite pins the base encoding
+  `58 66 66 ... 66`, decodes it back, checks `[L]B = identity`, `[0]B =
+  identity`, `[2]B = 2B`, `[3]B = 2B + B` and `[L+5]B = [5]B`.
+- RFC 8032 §7.1 TEST 1, TEST 2, TEST 3, TEST 1024 (1023-byte message) and
+  SHA(abc), parsed straight from the fetched RFC text into
+  `test/unit/ed25519_vectors.ml` (no hand transcription). Public key and
+  signature for each vector are checked in both directions.
+- Wycheproof `ed25519_test.json` invalid subset: the 64 cases with
+  `"result": "invalid"`, vendored verbatim under
+  `test/vectors/wycheproof/ed25519_invalid.txt` with source URL, licence
+  (Apache-2.0) and the subset rule in its header. All 64 are rejected.
+- The scalar layer is checked against an independent in-test reference that
+  uses plain OCaml `int` limbs and the same documented binary-reduction
+  invariant, plus known values (`reduce(0)`, `reduce(L)`, `reduce(L+1)`,
+  `2^256`, `2^512-1` by repeated doubling, `(L-1)^2 = 1`) and `muladd`
+  against repeated addition for small operands.
+- An X25519 regression: `of_bytes` still masks bit 255; Ed25519 added
+  `of_bytes_unmasked` and `equal` only, and the RFC 7748 suite is unchanged
+  and still green.
+
+## Performance
+
+Measured in the development container (`nerdmail/core-dev:latest`, OCaml
+5.4, native x86-64) with a 10-iteration warm-up and 1000 iterations per
+operation, on a 256-byte message:
+
+```
+sign:   22.143 ms/op  (1000 iterations)
+verify: 22.985 ms/op  (1000 iterations)
+```
+
+That is below the phase brief's 100 ms verify budget with room for the
+protocol's CBOR work. Sign is two scalar multiplications (`[a]B` and `[r]B`);
+verify is two (`[S]B` and `[h]A`). If the budget is ever tightened the next
+lever is the same as for X25519 (fewer field limbs / a ref10 layout), or a
+constant-time fixed window with a linear-scan table; neither is needed now.

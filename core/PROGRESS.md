@@ -11,7 +11,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P2 — verified core II (pad, nonce, mKEM groups, log) | done | Coq `NmPad`/`NmNonce`/`NmMkem`/`NmLog` + extraction + 18 new tests; `nmverified` is now 7 modules |
 | P3 — CBOR, hash & KDF | done | `nmcbor` (RFC 8949 §4.2.1 encoder + strict decoder) and `nmcore` (SHA-2/SHA-3/SHAKE, HMAC, HKDF, §3.2/§3.7 domain separation); 24 new tests, vectors documented |
 | P4 — X25519 | done | `field25519` + `x25519`; RFC 7748 §5.2/§6.1 KATs; 5.709 ms/scalarmult |
-| P5 — Ed25519 | pending | |
+| P5 — Ed25519 | done | RFC 8032 sign/verify + strict §3.3 rules; `scalar25519` binary reduction (no division); RFC §7.1 + Sha(abc) + 64-case Wycheproof invalid subset; 22.1 ms sign / 23.0 ms verify |
 | P6 — AEAD | pending | |
 | P7 — ML-KEM-768 + mKEM | pending | |
 | P8 — NMC3 | pending | |
@@ -22,6 +22,88 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P5 (Ed25519 signing and strict verification)
+- `lib/nmcore/scalar25519.ml` (+ `.mli`) — arithmetic modulo
+  `L = 2^252 + 27742317777372353535851937790883648493` in 16 limbs of 16
+  bits held in `Int64` (same wasm32-safe layout as the field). `mul_wide`
+  is a 32-limb schoolbook product (columns < 2^36); reduction is the
+  **MSB-first binary** method, with the invariant proved in the module:
+  before each step `acc < L`, after doubling `2*acc+bit <= 2L-1 < 2L`, then a
+  mask-based conditional subtraction restores `acc < L` (`2L < 2^253`, so no
+  256-bit overflow). No division, no Montgomery or Barrett constants. Also
+  `compare`/`is_zero`/`bit` (width-aware, so wide values work),
+  `add_raw`/`sub_raw` with carries, `add_mod`/`sub_mod`, `mulmod`,
+  `muladd` (adds `c` into the wide product, keeping it in 32 limbs) and
+  `reduce512`.
+- `lib/nmcore/ed25519.ml` (+ `.mli`) — extended twisted-Edwards
+  `(X:Y:Z:T)` points with the RFC 8032 §5.1.4 complete add and double
+  formulas, identity `(0,1,1,0)`, projective `point_equal`, `is_identity`,
+  `is_small_order` (`8P == identity`). Encoding/decoding per §5.1.2/§5.1.3:
+  canonical `y < p` enforced by comparing `to_bytes` with the sign-bit-stripped
+  input (hence `Field25519.of_bytes_unmasked`), square root
+  `u v^3 (u v^7)^((p-5)/8)` with the `sqrt(-1) = 2^((p-1)/4)` correction and a
+  final `v x^2 = u` check, `x = 0` with the sign bit rejected, parity selects
+  the root. `d = -121665/121666` and `sqrt(-1)` are recomputed from their
+  expressions; only the base point `X`,`Y` are pasted (RFC §5.1, as
+  little-endian bytes). `scalarmult` is fixed 256 iterations of
+  double-then-add with both candidates computed and `Field25519.cswap`
+  selecting, so no scalar bit reaches a branch or an index. `sign` follows
+  §5.1.6 (`a = clamp(SHA-512(seed)[0..31])` not reduced; `r` and `h` from
+  `reduce512`; `S = muladd a h r`), `verify` is the strict §3.3 variant:
+  32/64-byte lengths, canonical and non-small-order `A`/`R`, `S < L` as a
+  256-bit comparison, `[S]B = R + [h]A` with **no** cofactor. Every failure
+  is `Error `Invalid`; the path raises on no input.
+- `lib/nmcore/field25519.ml` — additive only: `read_bytes` extracted from
+  `of_bytes` (which still masks bit 255), plus `of_bytes_unmasked` and
+  `equal`. The RFC 7748 X25519 suite is unchanged and still green.
+- `test/unit/test_ed25519.ml` + generated `test/unit/ed25519_vectors.ml`
+  (8 alcotest cases): RFC §7.1 TEST 1, TEST 2, TEST 3 (2 bytes), TEST 1024
+  (the 1023-byte message) and SHA(abc), with public key and signature checked
+  in both directions and the message length asserted; the base point encodes
+  to `5866…66`, decodes back, `[L]B = identity`, `8B != identity` and the
+  small scalar laws; the eight small-order encodings (Wycheproof tcId
+  152–159) decode and satisfy `8P = identity`, and each is a negative both
+  as `A` and as `R`; sign→verify round trips for fixed-seed messages of
+  length 0..300 plus sampled one-bit flips of `R`, `S`, `A` and `M`; strict
+  negatives `S = L`, `L+1`, `2^255`, `2^256-1`, non-canonical `y = p` and
+  `p+1` as `A` and `R`, wrong lengths 31/33 (pub) and 31/63/65 (sig), wrong
+  message and wrong key; the scalar layer (`reduce(0)`, `reduce(L)`,
+  `reduce(L+1)`, `2^256`, `2^512-1` by repeated doubling, `(L-1)^2 = 1`,
+  `muladd` against repeated addition) and a 512-bit reduction cross-checked
+  against an independent in-test reference written with plain `int` limbs.
+- Vectors and provenance — the RFC text was fetched from
+  <https://www.rfc-editor.org/rfc/rfc8032.txt> inside the container and
+  parsed mechanically into `ed25519_vectors.ml` (no hand transcription);
+  Wycheproof `ed25519_test.json` came from the C2SP mirror
+  (`testvectors_v1/`, schema `eddsa_verify_schema_v1`, upstream 0.9rc5) and
+  its **64 `invalid` cases** are vendored, with URL, Apache-2.0 licence,
+  subset rule and format, at `test/vectors/wycheproof/ed25519_invalid.txt`;
+  `test/vectors/README.md` §9 documents the group and the deliberate
+  deviations. All 64 are rejected. Deviations: Ed25519ctx/ph vectors are
+  not used (§3.1/§3.2 define plain Ed25519 only); the 21 `acceptable`
+  mixed-order-public-key cases are neither required nor claimed, because
+  §3.3 names only small-order and non-canonical encodings; non-strict `S`
+  malleability (`s + kL`) is rejected by the `S < L` rule.
+- `docs/CURVES.md` — Ed25519 point encoding/decoding, the modulo-L
+  representation and the binary-reduction invariant (why there is no
+  division), the strictness table with its §3.3/RFC 8032 sources, the
+  signing constant-time argument and caveats, the trusted base (RFC
+  constants, RFC §7.1 vectors, Wycheproof subset, independent reduction
+  reference) and the measured cost.
+- Timing: **sign 22.143 ms/op, verify 22.985 ms/op** (1000 iterations each
+  after a 10-iteration warm-up, 256-byte message, native x86-64 in
+  `nerdmail/core-dev:latest`); verify is well under the 100 ms budget. The
+  new suite adds about 80 s to the gate (0..300 round trips plus 2000 timed
+  operations).
+- Gate: `in-container.sh check` green from the reused `nerdmail-work`
+  volume and again from a pristine `nerdmail-work-p5` volume; Coq,
+  extraction freshness, X25519, CBOR, hash/KDF and the seal-only audit all
+  stay green.
+- Deferred: no dudect measurement (spec §3.6 / P10); `ed_from_seed` and the
+  handle/usage gating are the P10 ABI layer; certificate, log, ingest and
+  request signatures only need the §3.2 CBOR input from P3 and are wired in
+  P8/P9. AEAD (P6) was not started.
 
 ### P4 (X25519 over GF(2^255-19))
 - `lib/nmcore/field25519.ml` — GF(2^255-19) in **route (b)**: 16 limbs of

@@ -141,7 +141,7 @@ let reduce_product (prod : Int64.t array) : t =
   done;
   normalize_limbs c
 
-let of_bytes (s : string) : t =
+let read_bytes (s : string) : t =
   if String.length s <> 32 then invalid_arg "Field25519.of_bytes: need 32 bytes";
   let a = Array.make limb_count 0L in
   for i = 0 to limb_count - 1 do
@@ -149,9 +149,21 @@ let of_bytes (s : string) : t =
     let hi = Char.code (String.unsafe_get s ((2 * i) + 1)) in
     a.(i) <- Int64.of_int (lo lor (hi lsl 8))
   done;
+  a
+
+let of_bytes (s : string) : t =
+  let a = read_bytes s in
   (* RFC 7748: the unused most significant bit MUST be masked. *)
   a.(15) <- Int64.logand a.(15) 0x7FFFL;
   a
+
+(** [of_bytes_unmasked s] reads 32 little-endian bytes as a 256-bit integer
+    *without* masking bit 255.  Ed25519 point decoding needs exactly this:
+    bit 255 carries the x sign and must be stripped by the caller, while the
+    remaining 255-bit y must be range-checked against p (a canonicality test
+    that `of_bytes`'s implicit reduction would hide).  X25519's masking
+    semantics in `of_bytes` are unchanged. *)
+let of_bytes_unmasked (s : string) : t = read_bytes s
 
 let to_bytes (a : t) : string =
   let c = reduce_canonical a in
@@ -273,6 +285,10 @@ let is_zero (a : t) : bool =
     acc := Int64.logor !acc c.(i)
   done;
   Int64.equal !acc 0L
+
+(** True iff the canonical residues are equal.  Used by Ed25519's projective
+    equality and decoding checks; it branches only on a public result. *)
+let equal (a : t) (b : t) : bool = is_zero (sub a b)
 
 (** Constant-time conditional swap.  The boolean is turned into an all-ones
     or all-zero mask once (0 - bool); from then on only XOR/AND are used, so

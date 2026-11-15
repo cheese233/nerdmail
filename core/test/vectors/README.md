@@ -3,7 +3,10 @@
 Every known-answer value used by the `core` test suites is listed here with its
 source URL and license. Vectors are **inlined in the test sources**
 (`test/unit/*.ml`) rather than vendored as data files, so this file is the
-provenance record for them; `test/unit/dune` maps each group to its suite.
+provenance record for them; `test/unit/dune` maps each group to its suite. The
+one deliberate exception is the Wycheproof Ed25519 negative subset in §9,
+which is vendored under `test/vectors/wycheproof/` because it is large, is
+data rather than a few anchors, and has an explicit upstream licence header.
 
 The rule from `PLAN.md` §5 applies: no test shells out to another language's
 crypto. The oracles are the published vectors below. The development-time
@@ -120,3 +123,43 @@ test input rather than in the implementation:
 
   `test_hash.ml` now uses the 80-byte info; the implementation was unchanged.
 * No other mismatch was found, so no vector was bent to fit the code.
+## 9. Ed25519 — RFC 8032 and Wycheproof
+
+| Vector | Used in | Source | License |
+|---|---|---|---|
+| §7.1 TEST 1 (empty), TEST 2 (1 byte), TEST 3 (2 bytes), TEST 1024 (1023 bytes), SHA(abc) | `test/unit/ed25519_vectors.ml`, consumed by `test_ed25519.ml` | <https://www.rfc-editor.org/rfc/rfc8032.txt>, fetched 2026-11-15 | IETF Trust Legal Provisions; code components under the Simplified BSD License (RFC 8032 §Copyright Notice) |
+| 64 cases with `"result": "invalid"` from `ed25519_test.json` | `test/vectors/wycheproof/ed25519_invalid.txt`, consumed by `test_ed25519.ml` | <https://raw.githubusercontent.com/C2SP/wycheproof/main/testvectors_v1/ed25519_test.json> (C2SP mirror of google/wycheproof; schema `eddsa_verify_schema_v1`, upstream version `0.9rc5`, 210 tests), fetched 2026-11-15 | Apache License 2.0 (wycheproof repository `LICENSE`) |
+| eight small-order point encodings | inlined in `test_ed25519.ml` (`small_order_encodings`) | same Wycheproof file, `SmallOrderPublicKey` group tcId 152–159; cross-checked against RFC 8032 §5.1.3 | Apache License 2.0 |
+
+The vendored subset is exactly the `invalid` half of the file: every case whose
+`result` is `invalid` (64 of 210) is invalid under **every** verification
+policy Wycheproof knows about, so a strict verifier must reject all of them
+regardless of cofactor or `S < L` choices. Tests with `result: "valid"` or
+`"acceptable"` are **not** vendored: several of them are valid only under the
+cofactored equation or with mixed-order public keys, while spec §3.3's strict
+rules (no cofactor, reject small-order A/R) legitimately differ — for example
+Wycheproof marks the eight small-order public keys "acceptable" because lax
+verifiers accept universal forgeries for them, and our list expects rejection.
+The vendored file's own header records the rule and the format
+(`tcId<TAB>flags<TAB>pk<TAB>msg<TAB>sig<TAB>comment`).
+
+Deviations, documented deliberately:
+
+- **Ed25519ctx / Ed25519ph** cases (RFC 8032 §7.2/§7.3) are not used at all;
+  §3.1/§3.2 define only plain Ed25519 with the empty `dom2` and no context.
+- **Mixed-order public keys** (Wycheproof `MixedOrderPublicKey`, 21
+  "acceptable" cases plus one invalid regression case) are not required to be
+  rejected by §3.3, which names
+  small-order and non-canonical encodings only. Plain no-cofactor verification
+  may accept or reject them depending on the signature; this implementation
+  does not add a prime-subgroup check, matching the spec text.
+- **Non-strict `S` malleability** (`SignatureMalleability`, `s + kL`) is
+  rejected by construction because §3.3 requires `S < L`; those are among the
+  64 `invalid` cases and all pass.
+- Cases whose `sig` is truncated, padded or carries garbage
+  (`TruncatedSignature`, `SignatureWithGarbage`, `CompressedSignature`) are
+  rejected by the 64-byte length check or by point decoding, as required.
+
+The RFC §7.1 vectors themselves are inlined rather than vendored: the long
+TEST 1024 message is reproduced byte for byte (the generator concatenated the
+hex-only lines across the RFC's page breaks and asserted 1023 bytes).
