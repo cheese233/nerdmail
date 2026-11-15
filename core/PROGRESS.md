@@ -13,7 +13,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P4 — X25519 | done | `field25519` + `x25519`; RFC 7748 §5.2/§6.1 KATs; 5.709 ms/scalarmult |
 | P5 — Ed25519 | done | RFC 8032 sign/verify + strict §3.3 rules; `scalar25519` binary reduction (no division); RFC §7.1 + Sha(abc) + 64-case Wycheproof invalid subset; 22.1 ms sign / 23.0 ms verify |
 | P6 — AEAD | done | table-free `aes` (AES-256), `aes_gcm` (96-bit nonce), §3.1 `aead` dispatch; FIPS 197 / SP 800-38A / GCM-spec / Wycheproof; 0.68 MiB/s; ChaCha20-Poly1305 deferred |
-| P7 — ML-KEM-768 + mKEM | pending | |
+| P7 — ML-KEM-768 + mKEM | done | FIPS 203 ML-KEM-768 core + §3.7 mMLKEM768-X25519; CCTV/pq-cryptography/FIPS 203 KATs; frozen self-KAT; 27 new tests |
 | P8 — NMC3 | pending | |
 | P9 — certificates & log | pending | |
 | P10 — ABI + WASI | pending | |
@@ -22,6 +22,105 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P7 (FIPS 203 ML-KEM-768 and mMLKEM768-X25519)
+- `lib/nmcore/mlkem.ml` (+ `.mli`) — FIPS 203 **final** ML-KEM-768
+  (n = 256, q = 3329, k = 3, η1 = η2 = 2, du = 10, dv = 4) in pure OCaml on
+  31-bit `int` (no Int64: the widest product is 3329² < 2^24).  NTT/NTT⁻¹
+  with the Appendix A zeta table (pasted, and re-derived by the test as
+  `17^BitRev7(i)` / `17^(2·BitRev7(i)+1)`), BaseCaseMultiply/MultiplyNTTs,
+  SampleNTT (unbounded loop, so the "unlucky" vectors work), CBD_η,
+  Compress_d/Decompress_d in exact integer round-half-up form,
+  ByteEncode/ByteDecode_d for d = 1/4/10/12 (ByteDecode12 reduces mod q as
+  Algorithm 6 says; a separate raw decoder serves the §7.2 modulus check),
+  and K-PKE.KeyGen/Encrypt/Decrypt.  `A[i,j] = SampleNTT(ρ‖j‖i)` (column byte
+  first; the final standard's order, documented in the module).  ML-KEM
+  KeyGen from `d‖z`, Encaps, Decaps with implicit rejection `J(z‖c)`: the
+  ciphertext comparison is a byte-wise XOR accumulator and the K selection is
+  a byte mask, so no secret reaches a branch.  `keygen_derand`,
+  `encaps_derand` and `Internal` expose the fixed-seed hooks; `keygen`/`encaps`
+  take the ABI's `random(n)` callback and check its length.  Errors are
+  `result` values that never carry input bytes.
+- `lib/nmcore/mkem.ml` (+ `.mli`) — §3.7 mMLKEM768-X25519.  Public key
+  `0xFF01 ‖ Encode12(t̂) ‖ pk_x` (1186 B); `derive_rho`; `kem_from_seed`
+  ((σ,z,x) = KDF(seed, "mkem/kg", 96), shared/`e2`-keyed CBDs, X25519);
+  `kem_generate`; `encap` (1 ≤ N ≤ 64 distinct keys checked by the extracted
+  Coq predicate `NmMkem.group_ok`; shared `c1`, per-recipient
+  `c2_i`/`ss_i`; whole group aborts on any all-zero X25519 share) and
+  `decap` (all matching `kid` entries tried, explicit `rho_id` mismatch,
+  constant-time implicit rejection, one `ss` per match).  `Comb` follows
+  §3.7.3 [F11] (K_pq ‖ ss_x as HKDF IKM, public values in CBOR info,
+  salt = Hs("mkem-rho", RHO)); `wrap_key` is the one-shot per-object KDF.
+  Header CBOR is defined once (`header_to_cbor` / strict `header_of_cbor`
+  with exactly six text keys, frozen lengths, ≤ 64 entries) and frozen in
+  `docs/MKEM.md`, because `grp_id = Hs("mkem-grp", CBOR(header))[0..16)`.
+  `Internal.encap_derand` injects m and esk (never in the ABI).
+  **Deviation from the brief's signature, documented:** `encap`,
+  `kem_from_seed` and `kem_generate` take an explicit `~rho`.  §3.7.3's Comb
+  salt is `Hs("mkem-rho", RHO)` and `t̂ = Â ∘ ŝ + ê` needs the matrix seed,
+  but the ABI only passes the 8-byte `rho_id`; the baseline resolves RHO by
+  `rho_id`.  Every entry point re-derives `rho_id` from `~rho` and returns
+  `Rho_mismatch` on a disagreement.  `decap` needs no extra argument because
+  the handle stores RHO.
+- Tests (27 new alcotest cases, `test_mlkem.ml` + `test_mkem.ml`) — FIPS 203
+  KATs: the five pq-cryptography `kat_MLKEM_768.rsp` vectors byte for byte
+  (ek/dk/c/K, all d/z/m-seeded), the C2SP CCTV intermediate trace (A[0,0],
+  SampleNTT order, s[0]/NTT(s[0]), ek/dk from explicit (ρ,σ), u, v,
+  compress(v), c1, c2, K, c, H(ek), K-PKE round trip), the CCTV unlucky
+  SampleNTT and strcmp ciphertext vectors, and 780-line modulus suite (15
+  vendored keys plus the derived 768-position × {q, q+1, 4095} matrix).
+  Components: zeta tables, NTT round trip and negacyclic multiplication vs a
+  schoolbook reference, CBD bounds, Compress/Decompress ranges + round trip,
+  ByteEncode/Decode 1/4/10/12, SampleNTT determinism and index order, 100
+  derandomised keygen/encaps/decaps round trips, tampered-ciphertext
+  `J(z‖c)` checks, wrong dk, length checks.  mKEM: N = 1, 2, 3, 5, 64
+  round trips with every recipient decapped and wrapping keys compared;
+  N = 0/65, duplicate, wrong length/prefix/coefficient, standard ML-KEM ek
+  and low-order pk_x rejected; c1/c2/ctx tamper is implicit rejection
+  (checked against the recomputed reject value), epk tamper is **not** (the
+  accept value with a moved `ss_x`, as §3.7.6 [F15] requires); reordering
+  leaves every `ss_i` unchanged; a forged same-kid entry is tried but does
+  not shadow the real one; kem/rho_id mismatch is explicit; N = 1 c1/c2_i
+  equal the K-PKE components with `r = σ_r` and the same e2_i; header CBOR
+  round trip and strictness; frozen self-KAT.
+- **Vector provenance finding.**  The CCTV intermediate/unlucky/strcmp
+  material was generated from the FIPS 203 **initial public draft**, whose
+  K-PKE.KeyGen expands `G(d)`; the final standard (Appendix C.2) added the
+  module-rank byte `G(d‖k)`.  The trace is therefore used for the components
+  it pins given (ρ,σ) and for Encaps/Decaps with the supplied keys, while
+  final key generation is pinned by the pq-cryptography vectors.  The same
+  gap appears in the published pq-crystals accumulated digest: running the
+  10 000-vector procedure with the ipd keygen reproduces
+  `f7db260e…548d3` byte for byte (verified, ~52 s), while final mode produces
+  `f959d18d…c1c1` (this implementation's own digest, recorded in the test).
+  That localises the entire difference to that one byte and independently
+  re-validates the lattice/FO pipeline against pq-crystals.
+- `test/vectors/mlkem/` + `test/vectors/mkem_self_kat.txt` — vendored with
+  source URL, licence, upstream SHA-256 and subset rule (README §11); the
+  self-KAT (14 571 B: RHO, seeds, pks, kids, m, esk, c1 + its SHA3-256, epk,
+  K_pq, every c2_i/ss_i, grp_id and the full header CBOR) was emitted by this
+  implementation and is re-rendered by the test; no official mKEM vectors
+  exist (§3.7.6).
+- `docs/MKEM.md` — byte-level instantiation, frozen header layout, formulas
+  as implemented, the three §3.7 deviations plus `ctx` in the coins, the
+  abbreviated §3.7.5 security layering, vector provenance (including the ipd
+  finding), the self-KAT procedure and the measured cost.  It also states
+  that **ARCHA/ARCH keys are ordinary `kem_from_seed` keys** (same 1186-byte
+  format, same kid, same seed persistence).
+- Timing (native x86-64 in `nerdmail/core-dev:latest`, `Sys.time`,
+  `MKEM_TIMINGS=1`): **kem_from_seed 6.62 ms**, **encap N = 1 16.2 ms**,
+  **encap N = 64 604 ms**, **decap (one matching entry) 7.16 ms** (also
+  7.17 ms on a 64-entry header, since only the matching entry does lattice
+  work).  X25519 at 5.7 ms/scalarmult dominates; a 64-recipient group is
+  ~0.6 s of CPU.  The two new suites add about 2.2 s to the gate.
+- Gate: `in-container.sh check` green twice — from the reused
+  `nerdmail-work` volume and from a pristine `nerdmail-work-p7` volume (Coq
+  8.18 + extraction freshness + all earlier suites + seal-only audit).
+- Deferred: dudect for the CT claims and the nmkem.wasm cross-browser
+  differential run (P10); `Â` must be cached by `rho_id` in the ABI handle
+  table (P10) — the module re-expands it per call; amKyber for the long-lived
+  ARCH key (Q13), the HKP+21 Appendix G MLWER analysis at N = 64 and the
+  §19 Worker CPU budget remain open; NMC3 (P8) was not started.
 
 ### P6 (table-free AES-256, AES-256-GCM and the AEAD dispatcher)
 - `lib/nmcore/aes.ml` (+ `.mli`) — table-free AES-256 (Nk = 8, Nr = 14).
@@ -401,3 +500,5 @@ deferred to a later phase. Newest first.
 - Wrote `PLAN.md` (constraints, layout, module contracts, phases, commit protocol).
 - dune skeleton: `dune-project` with the five public packages`allow_empty` until the
   libraries land.
+
+

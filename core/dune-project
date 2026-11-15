@@ -29,7 +29,8 @@
  (depends
   (ocaml (>= 5.2))
   dune
-  nmcbor))
+  nmcbor
+  nmverified))
 
 (package
  (name nmcbor)
@@ -64,3 +65,4 @@
   nmcore
   nmproto)
  (allow_empty))
+

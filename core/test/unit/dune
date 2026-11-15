@@ -50,3 +50,28 @@
  (modules test_aead aead_vectors)
  (libraries alcotest nmcore)
  (deps ../vectors/wycheproof/aes_gcm_aes256.txt))
+
+; FIPS 203 ML-KEM-768: the CCTV intermediate trace, pq-cryptography KAT vectors,
+; the modulus/strcmp/unlucky suites and 100 derandomised round trips.
+(test
+ (name test_mlkem)
+ (modules test_mlkem)
+ (flags (:standard -w -21))
+ (libraries alcotest nmcore)
+ (deps ../vectors/mlkem/cctv-ML-KEM-768-intermediate.txt
+       ../vectors/mlkem/cctv-ML-KEM-768-unlucky.txt
+       ../vectors/mlkem/cctv-ML-KEM-768-strcmp.txt
+       ../vectors/mlkem/cctv-ML-KEM-768-modulus-subset.txt
+       ../vectors/mlkem/pqc-kat_MLKEM_768-count0-4.rsp))
+
+
+; §3.7 mMLKEM768-X25519: round trips, the tamper/reorder matrix, the N=1 K-PKE
+; cross-check and the frozen self-KAT under test/vectors/mkem_self_kat.txt.
+(test
+ (name test_mkem)
+ (modules test_mkem)
+ (flags (:standard -w -21))
+ (libraries alcotest nmcore nmcbor)
+ (deps ../vectors/mkem_self_kat.txt))
+
+
