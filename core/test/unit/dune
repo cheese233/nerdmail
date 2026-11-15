@@ -8,3 +8,21 @@
  (name test_verified_p2)
  (modules test_verified_p2)
  (libraries alcotest nmverified))
+
+; Deterministic CBOR (lib/nmcbor).
+(test
+ (name test_cbor)
+ (modules test_cbor)
+ (libraries alcotest nmcbor))
+
+; SHA-2 / SHA-3 / SHAKE / HMAC / HKDF (lib/nmcore).
+(test
+ (name test_hash)
+ (modules test_hash)
+ (libraries alcotest nmcore))
+
+; §3.2 / §3.7 domain separation (lib/nmcore, lib/nmcbor).
+(test
+ (name test_domain)
+ (modules test_domain)
+ (libraries alcotest nmcore nmcbor))

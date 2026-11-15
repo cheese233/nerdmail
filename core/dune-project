@@ -28,8 +28,8 @@
   "SHA-2, SHA-3/SHAKE, HMAC, HKDF, AES-256-GCM, X25519, Ed25519, ML-KEM-768 and the\nmMLKEM768-X25519 multi-recipient KEM. No C stubs, no FFI: the same code runs natively\nand on wasm32-wasi.")
  (depends
   (ocaml (>= 5.2))
-  dune)
- (allow_empty))
+  dune
+  nmcbor))
 
 (package
  (name nmcbor)
@@ -38,8 +38,7 @@
   "RFC 8949 4.2.1 deterministic encoding, strict decoding, canonical map ordering and\nbounds checks. Kept separate so both the primitives (domain separation) and the protocol\nlayer (NMC3, certificates) use exactly one encoder.")
  (depends
   (ocaml (>= 5.2))
-  dune)
- (allow_empty))
+  dune))
 
 (package
  (name nmproto)

@@ -1,0 +1,9 @@
+; Deterministic CBOR (RFC 8949 §4.2.1).
+;
+; One module, wrapped as `Nmcbor`, so the type is `Nmcbor.t` everywhere. The
+; library depends on the OCaml standard library only (it has to keep building
+; under wasm_of_ocaml for the WASI target, so no Unix, no Bigarray, no C stubs).
+(library
+ (name nmcbor)
+ (public_name nmcbor)
+ (modules nmcbor))

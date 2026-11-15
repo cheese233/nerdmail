@@ -9,7 +9,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P0 — bootstrap | done | dev image, build driver, plan |
 | P1 — verified core I (time, perms, cert) | done | Coq model + extraction + 94 tests; gate `check-coq.sh` wired into `in-container.sh check` |
 | P2 — verified core II (pad, nonce, mKEM groups, log) | done | Coq `NmPad`/`NmNonce`/`NmMkem`/`NmLog` + extraction + 18 new tests; `nmverified` is now 7 modules |
-| P3 — CBOR, hash & KDF | pending | |
+| P3 — CBOR, hash & KDF | done | `nmcbor` (RFC 8949 §4.2.1 encoder + strict decoder) and `nmcore` (SHA-2/SHA-3/SHAKE, HMAC, HKDF, §3.2/§3.7 domain separation); 24 new tests, vectors documented |
 | P4 — AEAD | pending | |
 | P5 — X25519 | pending | |
 | P6 — Ed25519 | pending | |
@@ -22,6 +22,71 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P3 (CBOR, hash & KDF)
+- `lib/nmcbor/` — RFC 8949 §4.2.1 deterministic CBOR in one wrapped module
+  (`Nmcbor.t`): the seven-value model (integers restricted to `|v| < 2^62`, with
+  the bound kept in `Int64` because `2^62` is not representable in a 63-bit
+  OCaml `int`), shortest-form heads, definite lengths only, map keys sorted by
+  the bytewise order of their *encoded* bytes. The encoder refuses duplicate
+  map keys and invalid UTF-8; the decoder rejects indefinite lengths,
+  non-minimal heads, duplicate keys, non-canonical key order, tags, floats,
+  extended simple values, invalid UTF-8 (own validator, no overlong/surrogate/
+  >U+10FFFF forms), trailing bytes, nesting deeper than 16 and inputs over
+  16 MiB — the last two configurable. `error` is a small variant with fixed
+  messages that never echo input bytes. Helpers: `equal`, `map_find`,
+  `map_mem`, `map_bindings`, `map_get`, `map_iter`.
+- `lib/nmcore/` — `bytes_util` (hex encode/decode, big-endian u32/u64,
+  branch-free constant-time comparison, xor, zeroize, bounds-checked
+  substrings, all documented); `sha256` (Int32) and `sha512` (Int64) with
+  incremental contexts and `ctx_len`; `sha3` with Keccak-f[1600] (24 rounds,
+  FIPS 202 rho offsets and round constants), SHA3-224/256/384/512 and
+  SHAKE128/256 whose contexts can be updated and then squeezed repeatedly;
+  `hmac` (generic ipad/opad construction plus SHA-256/512); `hkdf` (RFC 5869
+  extract with the HashLen-zeros salt rule, expand with 1 ≤ L ≤ 255*32, a
+  `derive` wrapper); `domain` (§3.2 `kdf` / `h` / `hs` / `sig_input`, §3.7
+  `gm` / `jm` / `prf` / `prf_e2` / `h_sha3`). Every label is an element of a
+  CBOR array; the only raw concatenations are the spec's own `PRF(s ‖ b)` and
+  `PRF_e2(s ‖ 0xE2 ‖ h)` (documented in the module comment with the full
+  function/label table).
+- `dune-project` — `nmcore` and `nmcbor` are no longer `allow_empty`; the
+  nmcore package declares its `nmcbor` dependency.
+- Tests (24 new alcotest cases) — `test_cbor.ml`: RFC 8949 Appendix A
+  examples (incl. `2^32`, `min_int + 1`), canonical map ordering and prefix
+  rule, duplicate/unsorted key rejection (decode *and* encode), non-minimal
+  `0x1800`/`0x190018`, indefinite lengths, trailing bytes, tags/floats/
+  undefined, `±2^62` range errors, seven UTF-8 rejection forms, depth 16/17,
+  the 16 MiB limit and its configurability, map helpers, and a 2 000-value
+  random round-trip corpus (encode → decode → `equal` → identical re-encoding).
+  `test_hash.ml`: FIPS 180-4/RFC 6234 SHA-256 and SHA-512 KATs including the
+  10^6 × `'a'` messages, FIPS 202 SHA3-256/512 and SHAKE128/256 KATs, SHAKE
+  prefix stability and multi-squeeze streaming, incremental-vs-one-shot
+  equality at **every** split point (SHA-256, SHA-512, SHA3-256, SHA3-512),
+  RFC 4231 HMAC cases 1–4/6/7 for both hashes (plus key-boundary and generic-
+  construction checks), RFC 5869 HKDF cases 1–3 and the `L = 0 / 255*32 /
+  255*32+1` bounds, and the `bytes_util` helpers. `test_domain.ml`: a
+  hand-derived golden hex of the `kdf` info bytes (array of
+  `"nm/v3/nmc/enc", 1, "mail/body", h'01020304'`) with the byte layout
+  explained, a label × field-list matrix with no info collisions (and the
+  `"a"/["b"]` vs `"a/b"/[]` anti-concatenation case), `h === hs`,
+  `sig_input` ≠ digest, G_m/J_m label separation, `prf`/`prf_e2` byte layout,
+  and the exact §3.7 sizes (prf/prf_e2 128 B, jm 32 B, h_sha3/gm as specified).
+- `test/vectors/README.md` — source URL and licence for every vector group,
+  and the C2SP CCTV note: `main` no longer contains SHA2/SHA3/SHAKE/HKDF/HMAC
+  directories (`…/SHA3/SHA3-256.txt` is 404 as of 2026-11-15), so the extra
+  vectors come from FIPS 202/RFC 6234 and every anchor was cross-checked
+  against Python's OpenSSL-backed `hashlib`/`hmac`. All anchors matched; the
+  single mismatch found was an error in *test input* (RFC 5869 A.2's `info` is
+  80 octets, not 16), corrected from the RFC text with the implementation
+  untouched.
+- Gate: `in-container.sh check` green from the reused `nerdmail-work` volume
+  and again from a pristine `nerdmail-work-p3` volume (Coq 8.18 + extraction
+  freshness + 136 alcotest cases: 24 new, 94 P1, 18 P2). `docs/VERIFICATION.md`
+  is unchanged because the trusted base did not move (no Coq work this phase).
+- Deferred: AEAD (P4), X25519 (P5), Ed25519 (P6), ML-KEM/mKEM (P7); the CBOR
+  encoder always builds a fresh buffer, so a streaming encoder can be added
+  with `nmproto` if a call site needs it; the concrete certificate/NMC3/request
+  labels remain P8/P9 work.
 
 ### P2 (verified core II)
 - Added four Coq modules (Coq 8.18 stdlib only), extracted to

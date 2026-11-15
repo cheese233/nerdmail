@@ -1,0 +1,14 @@
+; Pure-OCaml cryptographic primitives (NerdMail Crypto Core v3).
+;
+; Phase P3 lands the hash/KDF layer: SHA-2, SHA-3/SHAKE, HMAC, HKDF and the
+; §3.2/§3.7 domain-separation module.  AEAD, X25519, Ed25519 and ML-KEM/mKEM
+; arrive in later phases.
+;
+; Standard library only: no Unix (the WASI build cannot link it), no Bigarray
+; (wasm_of_ocaml), no C stubs, no external opam crypto package.  The only
+; in-tree dependency is `nmcbor`, because §3.2 puts every label in CBOR.
+(library
+ (name nmcore)
+ (public_name nmcore)
+ (libraries nmcbor)
+ (modules bytes_util sha256 sha512 sha3 hmac hkdf domain))
