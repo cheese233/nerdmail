@@ -1,0 +1,288 @@
+# NerdMail Crypto Core — Monorepo Plan
+
+This directory (`core/`) is the **from-scratch OCaml implementation** of the NerdMail
+Crypto Core v3 framework specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).
+
+> **Provenance rule.** The specification is the only input. The existing Python
+> reference code under `../algos/` and the review notes under `../docs/reviews/` are
+> **out of scope**: do not read, copy, translate, or diff against them. The OCaml
+> implementation, the Coq model and every test vector must be derived from the
+> specification and from public standards (FIPS, RFC, NIST/ACVP, C2SP).
+
+---
+
+## 1. Hard constraints
+
+1. **OCaml only.** The implementation language is OCaml (>= 5.2, toolchain pins OCaml
+   5.4). No bindings, ports, subprocesses, or `ctypes` wrappers to code written in
+   another language. No `openssl`, no `libsodium`, no Rust/C crypto crates, no
+   `zarith`/GMP, no C stubs anywhere in the shipped libraries.
+2. **No FFI crypto.** All primitives used by the protocol live in `lib/nmcore` and
+   are written in pure OCaml. This is forced twice: (a) `wasm_of_ocaml` cannot link
+   C stubs, and (b) the spec requires a self-contained, auditable `nmcore.wasm`
+   (§3.4: no host dependencies, imports limited to entropy/abort).
+   Popular **pure-OCaml** libraries are used where they fit (`alcotest`, `cmdliner`,
+   `fmt`, `logs`, `dune`, Coq); a Bigarray-based library such as `cstruct` is
+   avoided so the same code runs on the WASI target.
+3. **Verified core.** Every *algorithmic rule* that can be stated mathematically —
+   slot/window/expiry algebra (§2), permission lattice and certificate rules (§6.3),
+   Padmé padding (§8), NMC3 nonce schedule (§8.2), mKEM group formation and size
+   bounds (§3.7, §7.1), append-only log invariants (§16.2) — is defined in Coq,
+   proved, and **extracted** to OCaml. The extracted module is the implementation;
+   hand-written OCaml may only wrap it.
+4. **WASI target.** The ABI layer builds to `wasm32-wasi` with `wasm_of_ocaml`
+   (`--enable wasi`, from the WASI backend branch) and is executed under `wasmtime`
+   in CI. Worker-facing artifacts are **seal-only** (§3.4): no `aead_open`, no
+   `mkem_decap`, no `kem_generate`, no `ed_from_seed`, no RSA/ECDSA. The export
+   table is audited statically with `wasm-objdump`.
+5. **Monorepo.** One dune project with independently versioned libraries:
+   `nmverified` (extracted Coq), `nmcore` (primitives), `nmproto` (wire formats and
+   protocol rules), `nmabi` (the NMCA v3 surface), plus WASI executables and tests.
+6. **Commit per phase.** Each phase in §6 ends with a signed-off, self-contained
+   commit. Never commit red code: `scripts/in-container.sh check` must pass first.
+
+---
+
+## 2. Toolchain
+
+The development environment is the Tarides OCaml devcontainer, run through `wslc`
+(WSL Containers, no Docker Desktop). The image is built from
+[`docker/Dockerfile`](docker/Dockerfile) on top of `cuihtlauac/ocaml-devcontainer`.
+
+Host-side commands (PowerShell, from the repository root
+`C:\Users\meow\Desktop\nerdmail`):
+
+```powershell
+# one-time (re)build of the derived image
+wslc build -t nerdmail/core-dev:latest -f core/docker/Dockerfile core/docker
+
+# build + Coq + tests + seal-only audit (the gate for every phase)
+wslc run --rm `
+  -v C:\Users\meow\Desktop\nerdmail\core:/src `
+  -v nerdmail-work:/work `
+  nerdmail/core-dev:latest bash /src/scripts/in-container.sh check
+
+# individual targets
+wslc run --rm -v C:\Users\meow\Desktop\nerdmail\core:/src -v nerdmail-work:/work `
+  nerdmail/core-dev:latest bash /src/scripts/in-container.sh build
+# ... test | coq | wasi | sync | shell
+```
+
+`in-container.sh` copies `core/` into the container-local volume `/work` and builds
+there (never in the Windows bind mount), then evaluates `opam env`. Tool versions in
+the image: OCaml 5.4.0, dune 3.22, Coq 8.18, wabt, wasmtime v50, and
+`wasm_of_ocaml-compiler`.
+
+---
+
+## 3. Repository layout
+
+```
+core/
+├── docker/Dockerfile              reproducible dev image (Tarides base + Coq + wasmtime)
+├── scripts/
+│   ├── in-container.sh            build driver (sync → build → test → audit)
+│   ├── check-seal-only.sh         wasm export/import audit for nmcore.wasm
+│   └── wasi-smoke.sh              run the WASI binaries under wasmtime
+├── lib/
+│   ├── nmverified/                Coq model: theories/ + extraction
+│   ├── nmverified_ocaml/          extracted OCaml (generated; checked in)
+│   ├── nmcore/                    pure-OCaml primitives (SHA-2/3, HKDF, AES-GCM,
+│   │                              X25519, Ed25519, ML-KEM-768, mKEM)
+│   ├── nmcbor/                    deterministic CBOR (RFC 8949 §4.2.1)
+│   ├── nmproto/                   CBOR, NMC3, sub-certificates, grants, Merkle,
+│   │                              evidence records, request auth, logs
+│   └── nmabi/                     NMCA v3 ABI, profiles, handle table, op gating
+├── wasi/
+│   ├── nmcore_worker/             seal-only WASI command (nmcore.wasm)
+│   ├── nmkem/                     client-side KEM module (nmkem.wasm)
+│   └── cloudflare/                Worker glue + wrangler config
+├── test/
+│   ├── vectors/                   vendored public KATs (with source + license notes)
+│   ├── unit/                      alcotest suites per library
+│   └── diff/                      cross-profile differential tests
+├── docs/
+│   ├── ARCHITECTURE.md            module map + dataflow
+│   ├── SPEC-MAP.md                § of CRYPTO-CORE.md → module / test
+│   ├── VERIFICATION.md            Coq statements, proof inventory, extraction map
+│   └── WASI.md                    wasm_of_ocaml→WASI, imports/exports, Workers
+├── PLAN.md                        this file
+├── PROGRESS.md                    phase checkboxes (updated by every phase)
+└── dune-project
+```
+
+Package split (dune public libraries): `nmverified`, `nmcbor`, `nmcore`, `nmproto`,
+`nmabi`.
+Tests are private libraries/executables. Nothing depends on `Unix` inside the
+libraries; `Unix` is allowed only in test drivers (`test/`) and the dev CLI.
+
+---
+
+## 4. Module contracts
+
+### 4.1 `nmverified` (Coq → OCaml)
+
+The extracted module exposes pure functions over `int`, `bool`, `string` and lists:
+
+```ocaml
+(* time algebra, §2 *)
+val slot_at : int -> int                  (* floor((unix - GENESIS_TIME) / 12) *)
+val win : int -> int -> int               (* s >> k *)
+val expired : int -> int -> bool          (* not_after <= s *)
+val align_down : int -> int -> int
+val window_count : int -> int -> int -> int
+val check_device_lifetime : int -> int -> int -> bool   (* k, start, not_after *)
+
+(* permissions, §5.2/§6.3 *)
+val perms_subset : perms -> perms -> bool
+val agent_perms_ok : perms -> bool
+
+(* certificates, §6.3 *)
+val valid_at : cert -> int -> bool
+val check_rules : parent option -> cert -> int -> rule_error list
+
+(* padding, §8.1 *)
+val pad : bytes -> bytes
+val unpad : bytes -> bytes option
+val pad_len : int -> int
+
+(* nonce schedule, §8.2 *)
+val nchunks : int -> int -> int
+val nonce : bytes -> int -> int -> bool -> bytes   (* prefix, i, last *)
+
+(* mKEM grouping, §3.7/§7.1 *)
+val mkem_group_ok : string list -> bool    (* 1 ≤ N ≤ 64, NoDup, 1186 B, 0xFF01 *)
+val group_by_access : ('a * int) list -> ('a * 'a list) list
+
+(* log, §16.2 *)
+val log_well_formed : log_entry list -> bool
+val append_entry : log_entry list -> log_entry -> log_entry list option
+```
+
+Proof obligations (see `docs/VERIFICATION.md`): alignment and monotonicity lemmas,
+`expired_iff`, window-count formula, child-validity-implies-parent-window theorem,
+agent/ingest/device lifetime bounds, permission subset partial order, Padmé
+round-trip and length bounds, nonce injectivity and unique `last`, mKEM size/distinctness
+precondition and group-partition totality, append-only log monotonicity.
+
+### 4.2 `nmcore` (primitives, pure OCaml)
+
+* `sha256`, `sha512`, `sha3_256`, `sha3_512`, `shake256`, Keccak-f[1600]
+* `hmac` (SHA-256/512), `hkdf` (RFC 5869: extract + expand, `L <= 255*32`)
+* `aes256` (table-free S-box, branch-free), `aes_gcm` (GHASH without secret-dependent
+  tables; 96-bit nonce, 128-bit tag), optional `chacha20_poly1305`
+* `field25519` + `x25519` (constant-time Montgomery ladder, RFC 7748)
+* `ed25519` (RFC 8032 sign/verify, strict verification per §3.3 incl. `S < L`,
+  canonical `A`/`R`, small-order rejection)
+* `mlkem768` (FIPS 203: K-PKE, NTT, CBD, compress/decompress, FO transform)
+* `mkem` (§3.7 `mMLKEM768-X25519`: shared `c1`, per-recipient `c2_i`, `Comb`,
+  implicit rejection, `kid`, `rho_id`); test hooks for fixed `m`/`esk` live in
+  `Mkem.Internal`, never in the ABI.
+
+`Nmcore.Domain` implements §3.2 exactly (CBOR info arrays, `KDF`, `SIG`, `H`,
+`G_m`, `J_m`, `PRF`, `PRF_e2`, `H_sha3`). No ad-hoc string concatenation: the
+decision sits on `nmcbor`, and every label is a CBOR array element.
+
+### 4.3 `nmcbor` and `nmproto`
+
+`nmcbor`: deterministic encoding (RFC 8949 §4.2.1) — shortest-form integers, definite
+lengths only, canonical map ordering, UTF-8 text, no duplicate keys on decode, depth
+and size limits. This is the only CBOR implementation in the tree; `nmcore` uses it
+for §3.2/§3.7 domain separation and `nmproto` for every wire object.
+
+`nmproto`:
+
+* deterministic CBOR (RFC 8949 §4.2.1): encoder + strict decoder, canonical map
+  ordering, no indefinite lengths, no duplicate keys, depth/size limits.
+* NMC3 (§8): header/trailer schema, `commit`, AAD, chunked payload, recipient
+  entries (`mkem` t=2, `sym` t=1), `open` ordering and error taxonomy.
+* sub-certificates (§6): derivation chain, window keys, Merkle tree (RFC 6962
+  `MTH` + inclusion/consistency proofs), certificate/grant hashing and rules wiring
+  to `nmverified`.
+* evidence (§9): record builder/parser, DNS-chain shape, checkpoint leaf/cp hash.
+* request auth (§14.2), vault wrap (`sym`), log entries (§16.2).
+* `nmproto` never calls `crypto.subtle` or a WASM export: all primitives come from
+  an injected `Nmcore_abi.S` module.
+
+### 4.4 `nmabi`
+
+* the `NmCrypto` interface of §3.3 (synchronous core + `Result` error type),
+* profiles `seal` / `full` / `legacy`, `ops` gating table, `KeyH` handle table with
+  kind/usage binding, zeroization discipline,
+* the exported operation surface is enumerated in one place so the WASI export
+  audit can compare it against `seal.profile`.
+
+---
+
+## 5. Testing policy
+
+* **KAT first.** Every primitive lands with official vectors: RFC 6234 (SHA-2),
+  FIPS 202 (SHA-3/SHAKE), RFC 4231 (HMAC), RFC 5869 (HKDF), NIST GCM
+  (`gcmEncryptExtIV256`), RFC 7748 (X25519), RFC 8032 (Ed25519), FIPS 203 / C2SP
+  CCTV (ML-KEM-768). Vectors are vendored under `test/vectors/` with source URL and
+  license.
+* **Negative vectors** matter as much as positives: Wycheproof-style Ed25519 edge
+  cases, GCM tag tampering, X25519 all-zero output, ML-KEM malformed keys, mKEM
+  `epk`/`c1`/`c2` tampering and recipient reordering (§3.7.6).
+* **Differential**: seal (Worker) profile vs full profile on the same inputs; mKEM
+  `c1`/`c2` lattice ops cross-checked against the ML-KEM K-PKE path in-process.
+* **Property tests** for the verified core: the extracted function and a direct
+  OCaml transcription agree on random inputs (guards extraction mistakes).
+* `scripts/check-seal-only.sh` fails the build if `nmcore.wasm` exports any
+  decryption-capable symbol or imports anything outside the allow-list.
+* No test may shell out to another language's crypto; oracles are the public
+  vectors themselves.
+
+---
+
+## 6. Phases
+
+Every phase is executed as its own Ralph round, ends with `scripts/in-container.sh
+check` green, updates `PROGRESS.md`, and is committed.
+
+| # | Phase | Deliverable | Acceptance |
+|---|-------|-------------|------------|
+| P0 | Bootstrap | `docker/`, `scripts/`, dune skeleton, this plan, `PROGRESS.md` | image builds; `in-container.sh sync` works |
+| P1 | Verified core I | Coq: time algebra (§2), permission lattice, certificate rules (§6.3); extraction infra; property tests | `coq` target green; extracted lib builds; checker-reflection proofs |
+| P2 | Verified core II | Coq: Padmé (§8), NMC3 nonce schedule (§8.2), mKEM group formation (§3.7/§7.1), log invariants (§16.2) | same gate, extended tests |
+| P3 | CBOR, hash & KDF | `nmcbor`; `sha256`, `sha512`, `sha3`, `shake`, `hmac`, `hkdf`; §3.2 domain separation | RFC/FIPS/RFC 8949 KATs pass |
+| P4 | AEAD | table-free `aes256`, `aes_gcm`, optional ChaCha20-Poly1305 | NIST GCM + RFC 8439 KATs pass; tamper tests fail closed |
+| P5 | X25519 | `field25519`, ladder, clamping, all-zero rejection | RFC 7748 §5.2/§6.1 vectors pass |
+| P6 | Ed25519 | RFC 8032 sign/verify, strict checks, seed import helper | RFC 8032 vectors pass; negative small-order/non-canonical cases rejected |
+| P7 | ML-KEM + mKEM | FIPS 203 ML-KEM-768, then §3.7 mKEM with `Comb`, KAT hooks, negative cases | FIPS 203/C2SP vectors pass; N=1 component cross-check; tamper/reorder tests |
+| P8 | NMC3 | NMC3 seal/open on top of `nmcbor` + `nmcore`, chunking, recipients, commit/AAD | round-trip; tampering detected; two suites |
+| P9 | Certificates | sub-cert derivation, Merkle/RFC 6962, grants, validation on extracted rules, evidence, request auth, log | rule tests R1–R11 incl. negative; Merkle vectors from RFC 6962 |
+| P10 | ABI + WASI | `nmabi`, `nmcore_worker`, seal-only export audit, WASI build, wasmtime smoke, Cloudflare shim, docs | `wasi` target green; audit passes; docs complete |
+
+---
+
+## 7. Commit protocol
+
+Every phase commit is authored by the running model with the bot identity and
+credits the repository's default identity:
+
+```powershell
+$BOT_NAME = "DeepSeek V4.1 Flash"; $BOT_EMAIL = "bot+git@c23.me"
+$DN = git config --get user.name; $DE = git config --get user.email
+git -c user.name="$BOT_NAME" -c user.email="$BOT_EMAIL" commit `
+  -m "<phase>: <subject>" -m "<body: what/why/tests>" `
+  -m "Co-Authored-By: $DN <$DE>"
+```
+
+One commit per phase, message prefix `core: P<N> — ...`. Do not amend or rewrite
+earlier phases. Do not commit generated build output (`_build`, `.dune-cache`), the
+dev-container image, or anything under `../algos`.
+
+---
+
+## 8. `PROGRESS.md` convention
+
+`PROGRESS.md` is the durable memory across Ralph rounds. Each round:
+
+1. read `PLAN.md` and `PROGRESS.md`;
+2. pick the lowest-numbered phase whose status is not `done`;
+3. implement it, run the gate, commit with subject `core: P<N> — ...`, mark the
+   phase `done` in `PROGRESS.md` with a one-paragraph note (what changed, what is
+   deferred). The commit hash is located with `git log --grep`; do **not** put the
+   hash of the commit being created inside that same commit;
+4. report completion of the *objective* only when all phases are `done`.

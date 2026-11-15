@@ -1,0 +1,4 @@
+# The container builds this tree on Linux; keep every text file LF.
+* text=auto eol=lf
+*.png binary
+*.wasm binary

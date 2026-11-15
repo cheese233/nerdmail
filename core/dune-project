@@ -1,0 +1,68 @@
+(lang dune 3.22)
+
+(name nerdmail_core)
+(version 0.1.0)
+
+(license MIT)
+(authors "NerdMail")
+(maintainers "NerdMail")
+(homepage "https://github.com/nerdmail/nerdmail")
+(bug_reports "https://github.com/nerdmail/nerdmail/issues")
+
+(implicit_transitive_deps false)
+(generate_opam_files true)
+
+(package
+ (name nmverified)
+ (synopsis "Coq-verified core rules of NerdMail Crypto Core v3, extracted to OCaml")
+ (description
+  "Time/window algebra, permission lattice, certificate rules, Padme padding, NMC3 nonce\nschedule, mKEM group formation and append-only log invariants. The Coq proofs live in\nlib/nmverified; lib/nmverified_ocaml is the extracted, checked-in OCaml code.")
+ (depends
+  (ocaml (>= 5.2))
+  dune)
+ (allow_empty))
+
+(package
+ (name nmcore)
+ (synopsis "Pure-OCaml cryptographic primitives for NerdMail Crypto Core v3")
+ (description
+  "SHA-2, SHA-3/SHAKE, HMAC, HKDF, AES-256-GCM, X25519, Ed25519, ML-KEM-768 and the\nmMLKEM768-X25519 multi-recipient KEM. No C stubs, no FFI: the same code runs natively\nand on wasm32-wasi.")
+ (depends
+  (ocaml (>= 5.2))
+  dune)
+ (allow_empty))
+
+(package
+ (name nmcbor)
+ (synopsis "Deterministic CBOR codec for NerdMail Crypto Core v3")
+ (description
+  "RFC 8949 4.2.1 deterministic encoding, strict decoding, canonical map ordering and\nbounds checks. Kept separate so both the primitives (domain separation) and the protocol\nlayer (NMC3, certificates) use exactly one encoder.")
+ (depends
+  (ocaml (>= 5.2))
+  dune)
+ (allow_empty))
+
+(package
+ (name nmproto)
+ (synopsis "NMC3 containers, deterministic CBOR, sub-certificates and logs")
+ (description
+  "Wire formats and protocol rules of NerdMail Crypto Core v3. Primitive access goes\nthrough an injected ABI module; protocol logic is written exactly once.")
+ (depends
+  (ocaml (>= 5.2))
+  dune
+  nmverified
+  nmcore)
+ (allow_empty))
+
+(package
+ (name nmabi)
+ (synopsis "NMCA v3 cryptographic ABI with seal-only and full profiles")
+ (description
+  "The NmCrypto surface of Crypto Core v3, with profile gating, handle kinds/usages and\nthe operation table audited in the Worker WASM build.")
+ (depends
+  (ocaml (>= 5.2))
+  dune
+  nmverified
+  nmcore
+  nmproto)
+ (allow_empty))
