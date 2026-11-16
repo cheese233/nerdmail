@@ -78,7 +78,7 @@ Paths are relative to `core/`.
 | DKIM/DMARC test corpus | **out of scope** |
 | Mailbox-state merge semantics | **out of scope** |
 | DNS provider token capability research | **out of scope** |
-| Workers CPU budget measurement | **not done**; the measured building blocks are in `docs/AEAD.md`/`docs/MKEM.md` |
+| Workers CPU budget measurement | **done**: `docs/BUDGET.md` (measured wasm + native AEAD, MKEM.md mKEM timings, Paid/Free verdict and the 25 MiB cap); building blocks in `docs/AEAD.md` §6 and `docs/MKEM.md` §8 |
 | Constant-time testing (dudect, Liftoff/TurboFan) | **not done** |
 | Per-fork gindex table / block-root proof format | **out of scope** |
 | Padmé size mapping / opaque object naming | Padmé frame **done** (`Padme`); listing size mapping out of scope |
@@ -91,7 +91,7 @@ Paths are relative to `core/`.
 * **JMAP replacement (§14.1)**, **Worker `email()` handler (§7)**, **DNSSEC
   validation (§10.1)**, **DKIM/DMARC (§12, §10.1)**, **BLS/SSZ light client
   (§15.2)**, **ECDSA/RSA legacy primitives (§3.1, §3.3)**, **ChaCha20-Poly1305
-  (§3.1)**, **dudect (§3.6)**, **Workers CPU budget (§19)** — all are
+  (§3.1)**, **dudect (§3.6)** — all are
   unimplemented or explicitly out of scope, and none is claimed anywhere.
 * No Python or other-language crypto is used or referenced: the tree is
   self-contained OCaml plus public vectors, as `PLAN.md` requires.

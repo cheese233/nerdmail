@@ -48,5 +48,11 @@ val encrypt_block : key:string -> string -> string
 (** Convenience: expands the key per call.  Use {!schedule_of_key} plus
     {!encrypt_scheduled} for bulk work. *)
 
+val round_key : schedule -> int -> string
+(** One 16-byte round key of an expanded schedule (round 0..14) in FIPS 197
+    state-byte order.  Exposed for the bitsliced {!Aes_bs}, which precomputes
+    all fifteen rounds as bitsliced words once per key.
+    @raise Invalid_argument for a round outside 0..14. *)
+
 val decrypt_block : key:string -> string -> string
 (** Convenience: expands the key per call. *)

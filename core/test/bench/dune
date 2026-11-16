@@ -1,0 +1,7 @@
+; Throughput harness for the AEAD path (native).  The same code is reachable
+; as `wasmtime -W=all-proposals=y dist/nmcore.wasm bench`, which is the number
+; that matters for the Workers CPU budget (docs/BUDGET.md).
+(executable
+ (name bench_aead)
+ (modules bench_aead)
+ (libraries nmcore))

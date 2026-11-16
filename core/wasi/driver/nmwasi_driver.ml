@@ -1,13 +1,14 @@
 (* Shared command driver for the two WASI executables.
 
    Both artifacts are WASI preview1 *commands*: one instantiation per request,
-   arguments from [argv], stdout for the response.  They expose the same four
+   arguments from [argv], stdout for the response.  They expose the same five
    commands:
 
    {v
      version            ABI info, one line each
      selftest           fast internal check, "selftest ok" + exit 0/1
      kat                deterministic known-answer report
+     bench              AEAD throughput table (one line per size, MiB/s)
      invoke <hex>       CBOR request -> CBOR response, both hex
    v}
 
@@ -110,6 +111,23 @@ let run ~info ~selftest ~kat ~dispatch (argv : string array) : int =
       kat ();
       flush stdout;
       0
+  | "bench" ->
+      (* optional extra sizes on the command line: `... bench 10240 102400` *)
+      let sizes =
+        match Array.to_list argv with
+        | _ :: _ :: rest ->
+            List.filter_map
+              (fun s ->
+                match int_of_string_opt s with
+                | Some n when n > 0 && n <= 64 * 1024 * 1024 -> Some n
+                | _ -> None)
+              rest
+        | _ -> []
+      in
+      let sizes = if sizes = [] then None else Some sizes in
+      Nmcore.Bench_aead.run ?sizes ();
+      flush stdout;
+      0
   | "invoke" ->
       let payload =
         if Array.length argv >= 3 then argv.(2) else if Array.length argv = 2 then "-" else ""
@@ -145,5 +163,5 @@ let run ~info ~selftest ~kat ~dispatch (argv : string array) : int =
       end
   | other ->
       prerr_endline ("unknown command: " ^ other);
-      prerr_endline "commands: version | selftest | kat | invoke <hex>";
+      prerr_endline "commands: version | selftest | kat | bench | invoke <hex>";
       2

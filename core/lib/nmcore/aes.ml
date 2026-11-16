@@ -311,6 +311,14 @@ let encrypt_block ~key block =
     invalid_arg "Aes.encrypt_block: key must be 32 bytes";
   encrypt_scheduled (schedule_of_key key) block
 
+(** One 16-byte round key of an expanded schedule (round r = 0..14).  Used by
+    the bitsliced `Aes_bs`, which needs each round key as bytes to bitslice it
+    once per key; the byte order is the FIPS 197 state order (byte 4c+r).
+    @raise Invalid_argument for a round outside 0..14. *)
+let round_key sched r =
+  if r < 0 || r > rounds then invalid_arg "Aes.round_key: round out of range";
+  String.init block_size (fun i -> Char.chr (sched.((16 * r) + i) land 0xff))
+
 let decrypt_block ~key block =
   if String.length key <> key_size then
     invalid_arg "Aes.decrypt_block: key must be 32 bytes";

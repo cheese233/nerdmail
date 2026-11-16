@@ -18,6 +18,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P9 — sub-certificates, windows, Merkle, grants | done | `nmproto`: `perm` (§6.1/R6), RFC 6962 `merkle`, `grant` (§13.1), `cert` (§6.1/§6.3/§6.4) and `cert_chain` (§6.2); 36 new tests; `docs/CERTS.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p9`) |
 | P10 — ingest evidence, request auth, log, R8 | done | `nmproto`: `wire`, `evidence` (§9.2), `checkpoint` (§9.3), `request` (§14.2), `log` (§16.2), `lc_fresh` (§2 F(k)/R8); Coq `NmTime` gained the F(k)/R8 arithmetic; 37 new tests; `docs/INGEST.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p10`) |
 | P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
+| P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it (public-indexed GHASH tables + table-free `Strict` fallback), `bench_aead` + `bench` command in both wasm artifacts, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6; seal 0.68 → 33.7 MiB/s native / 9.2 MiB/s wasm; gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
 
 ## Independent final verification (lead agent, 2026-11-16)
 
@@ -44,31 +45,34 @@ trailer, and no commit touched a path outside `core/`.
 
 ## Final state
 
-All phases P0–P11 are done.  The deliverable is:
+All phases P0–P12 are done.  The deliverable is:
 
 * **Libraries**: `nmverified`, `nmcbor`, `nmcore`, `nmproto`, `nmabi` (all pure
   OCaml, no C stubs/FFI, no `Unix` inside the libraries).
 * **Verified core**: Coq proofs + checked-in extraction for time, permissions,
   certificates, Padmé, the NMC3 nonce schedule, mKEM grouping and log
   invariants; `scripts/check-coq.sh` enforces determinism/freshness.
-* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 166,714 B,
-  sha256 `67e462c47459bb5aed789bc2367d6546246ba9efda623d9ecd81dd8fabc9c18e`) and
-  `dist/nmkem.wasm` (full, 180,209 B, sha256
-  `9297ec3d85d9546fcec848205c0472999d0ea17cbf41cb107bda3f9d2f08a920`).
-  Imports: the nine `wasi_snapshot_preview1` functions listed in docs/WASI.md §3.
+* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 183,265 B,
+  sha256 `b6027276dd41074115f0f3229224f3c05b3112bda348e8bf1d5cbfcd49c17fab`) and
+  `dist/nmkem.wasm` (full, 196,231 B, sha256
+  `c11e34cc084f3499d47d4ae437bc1228f0a81be95cb5f083daeedeac3801700d`).
+  Imports: the ten `wasi_snapshot_preview1` functions listed in docs/WASI.md §3
+  (`clock_time_get` is the P12 `bench` clock).
   Exports: exactly `_start` and `memory`.  `dist/nmcore.exports.sha256` holds the
   §4 export-table hash.
 * **Gates**: `scripts/in-container.sh check` (Coq + extraction + build + 22
-  alcotest suites / 292 cases + the integration flow + seal-only audit +
+  alcotest suites / 296 cases + the integration flow + seal-only audit +
   wasm build), `in-container.sh wasi`, `scripts/check-seal-only.sh`,
   `scripts/wasi-smoke.sh` (wasmtime + cross-process mKEM + Node Worker-shim).
-  Green twice, including from a pristine `nerdmail-work-p11` volume.
+  Green twice, including from a pristine `nerdmail-work-p12` volume (P12's run
+  is in the round log).
 * **Docs**: README (status/artifacts/gates/limitations), `docs/ABI.md`,
   `docs/WASI.md`, `docs/SPEC-MAP.md`, `docs/ARCHITECTURE.md`, plus the P3–P10
   documents.
 
 Known limitations are listed in README and docs/WASI.md / docs/SPEC-MAP.md
-§19–§21: AES-GCM ~0.68 MiB/s, ChaCha deferred, RSA/ECDSA deferred, WASI backend
+§19–§21: AES-GCM 33.7 MiB/s native / 9.2 MiB/s in `nmcore.wasm` (was 0.68),
+ChaCha deferred, RSA/ECDSA deferred, WASI backend
 prototype (incl. the wasm32 31-bit integer ceiling for ABI-decoded CBOR), no
 standard mKEM vectors, dudect/browser/release-pipeline work not run.
 
@@ -76,6 +80,82 @@ standard mKEM vectors, dudect/browser/release-pipeline work not run.
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P12 (bitsliced AES-256, fast GHASH, Workers CPU budget)
+- `lib/nmcore/aes_bs.ml` (+ `.mli`) — a 16-block **bitsliced** AES-256. The
+  state is 4 rows x 8 bit-planes of `Int64` (bit `16c+b` of plane `p` is bit
+  `p` of the byte at row `r`, column `c` of block `b`); `SubBytes` is the
+  Boyar–Peralta 115-gate network, `ShiftRows` is `ror (16r)`, `MixColumns` is
+  the bit-plane XOR/`xtime` network, and the 15 round keys are bitsliced once
+  per `ctx` from the audited `Aes.round_key`. The network is written inline at
+  the four row sites (a ref-taking helper is not inlined by the wasm JIT and
+  boxes every gate; inline raised the wasm AES from 9.1 to 14.5 MiB/s and the
+  native rate from 20 to 44 MiB/s). `encrypt_blocks` handles 1..n blocks with
+  a padded, discarded tail; `transpose8` is exposed and tested bit-by-bit.
+  Table-free and constant time: no S-box table, no secret-indexed access, no
+  branch on key/plaintext; the key schedule still uses `Aes`'s algebraic
+  S-box. `Aes` itself is unchanged and remains the oracle + the decrypt path.
+- `lib/nmcore/aes_gcm.ml` — same public API (`seal`/`open_`/`max_plaintext_len`
+  /nonce and key length policy), now on `Aes_bs`; a single 16-block batch
+  yields both `H = AES_K(0^16)` and `AES_K(J0)`; CTR builds 16 counter blocks
+  per batch with the same `inc32` overflow rule. Two GHASH implementations:
+  - `Table` (default): 4-bit tables **per nibble position**
+    (`tab[q*16+n] = n*H*x^(4q)`), and 256-entry byte-position tables for
+    inputs >= 64 KiB. Every index is a nibble/byte of the ciphertext or AAD,
+    so no secret-derived address exists (the textbook single-table form's
+    per-nibble `x^4` reduction table would have been indexed by the secret
+    accumulator — this replaces it). The tables hold only multiples of H: the
+    nettle/OpenSSL `Htable` trade, documented in `AEAD.md` §4.2. AES stays
+    table-free (§3.4).
+  - `Strict`: table-free bit-serial GHASH with `H^2..H^4` precomputed and
+    four-block aggregation (`Z' = (Z^X1)H^4 ^ X2H^3 ^ X3H^2 ^ X4H`), selected
+    with `?ghash` and covered by the tests (both modes must be byte-identical).
+    `Table` is the default because it is the faster of the two.
+- Throughput (`bench_aead`, best of 3; the same table is printed by the
+  artifact): **native 1 MiB seal 33.7 / open 35.2 MiB/s, 8 MiB 34.9 / 34.2**;
+  **`dist/nmcore.wasm` 1 MiB seal 9.2 / open 9.4 MiB/s, 8 MiB 9.9 / 10.2**;
+  before P12: 0.68 MiB/s (both directions, native). That is **49x native** and
+  **13.6x in the artifact**, vs. the acceptance target of 8 MiB/s wasm (12x)
+  and the 20 MiB/s native stretch.
+- `lib/nmcore/bench_aead.ml` + `test/bench/bench_aead.ml` (+ dune): 9 B, 16 B,
+  1 KiB, 64 KiB, 1 MiB, 8 MiB (extra sizes accepted on the command line);
+  AES-blocks / CTR / GHASH-only / seal / open in MiB/s. Both WASI commands got
+  a `bench` subcommand (`wasmtime -W=all-proposals=y dist/nmcore.wasm bench`),
+  and `Aes_gcm.ctr_xor` / `Aes_gcm.ghash_bytes` are documented measurement
+  helpers so CTR and GHASH are reported separately.
+- `docs/BUDGET.md` — the §19 budget: measured wasm AEAD curve + MKEM.md mKEM
+  (native) + 0.51 ms per 48-byte recipient wrap. Verdict: Paid (30 s default)
+  fits every row up to 25 MiB/N=64 (3.3 s, 4.9 s pessimistic wasm-scaled
+  mKEM); **Free (10 ms) cannot seal anything** — `encap N=1` alone is 16.2 ms.
+  Recommended inbound cap **25 MiB** (5 MiB comfortable), well inside the
+  128 MB memory limit. Before P12 a 25 MiB object needed 36.8 s of AEAD CPU,
+  i.e. it did not fit the 30 s default at all.
+- `docs/SIMD.md` — why the fast path is bitsliced scalar and not `v128`:
+  Workers supports SIMD, but `wasm_of_ocaml 6.5.0` cannot emit `v128`
+  (`wasm-objdump` finds none in the artifact), a hand-written `.wat` runtime
+  file fails `wasm-merge` because its invocation does not pass
+  `--enable-simd` (`scripts/probes/02-simd-link.sh`), and OCaml strings are
+  WasmGC arrays, so a SIMD kernel would need a linear-memory staging bridge.
+  Measured op costs (`scripts/probes/03..06`) are why all wide work is
+  `Int64` (wasm32 `int` is 31-bit). A real v128 path would need a toolchain
+  flag + bridge + hand-written WAT kernel; estimate 2–4x AES, 1.5–2.5x GHASH,
+  clearly labelled as an estimate and not needed by the budget.
+- Probes committed as evidence: `scripts/probes/01-int-widths.sh`,
+  `02-simd-link.sh`, `03-op-costs.sh`, `04-hot-loop-shapes.sh`,
+  `05-int64-layout.sh`, `06-sbox-call-shape.sh`, `07-sbox-bit-order.sh`
+  (checks the 115-gate circuit against the FIPS 197 S-box for all 256 inputs),
+  `08-ghash-table.sh` (mulx4/table/Horner vs the bit-serial reference).
+- `docs/AEAD.md` §§3–6, 8, 10 rewritten: the two AES implementations, the
+  GHASH table decision and its public-index proof, the constant-time/bitslicing
+  section, the new throughput table, and the updated test map (15 cases; all
+  43 valid + >=112 invalid vectors unchanged).
+- Gate: `in-container.sh check` green **twice** (the reused `nerdmail-work`
+  volume and the pristine `nerdmail-work-p12`), `in-container.sh wasi` and
+  `scripts/wasi-smoke.sh` green, the seal-only audit unchanged (`nmcore.wasm`
+  gained no decryption; canaries still absent/present as required), and the
+  wasm `bench` output captured in `docs/BUDGET.md` §2 / `docs/AEAD.md` §6.
+- Deferred: dudect (still), wasm mKEM timing (the budget's pessimistic column
+  is an extrapolation), and the v128 kernel.
 
 ### P11 (NMCA ABI, seal-only WASI artifacts, end-to-end flow)
 - `lib/nmabi/` is a real public library (no longer `allow_empty`):

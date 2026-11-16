@@ -22,13 +22,16 @@
      ciphertext.  Those are structural tamper cases, not published vectors;
      they must all return `Error `Auth` and never plaintext.
 
-   Throughput is measured, printed, and recorded in docs/AEAD.md.  Table-free
-   AES is expected to be slow; the number is reported honestly, not tuned
-   into a range.
+   Throughput is measured, printed, and recorded in docs/AEAD.md.  P12 moved the
+   block path to the bitsliced `Aes_bs` (16 blocks per batch) and keeps the
+   byte-at-a-time `Aes` as the oracle; `test/bench/bench_aead.ml` and the WASI
+   `bench` command own the measured tables, and this case stays as the 1 MiB
+   round-trip + number.
 
    Fixed `Random.State` seeds make every property failure reproducible. *)
 
 module Aes = Nmcore.Aes
+module Aes_bs = Nmcore.Aes_bs
 module Gcm = Nmcore.Aes_gcm
 module Aead = Nmcore.Aead
 module B = Nmcore.Bytes_util
@@ -124,6 +127,92 @@ let aes_roundtrip () =
   Alcotest.(check bool) "short block rejected" true
     (raises_invalid_arg (fun () -> Aes.encrypt_block ~key:(String.make 32 '\000')
                                       (String.make 15 '\000')))
+
+(* ------------------------------------------------------------------ *)
+(* Bitsliced AES-256 (aes_bs.ml)                                       *)
+(* ------------------------------------------------------------------ *)
+
+let aes_bs_transpose8 () =
+  (* bit (byte i) j of x must be bit (byte j) of t8 x, for every bit *)
+  let naive x =
+    let out = ref 0L in
+    for i = 0 to 7 do
+      for j = 0 to 7 do
+        let bit = Int64.logand (Int64.shift_right_logical x ((8 * i) + j)) 1L in
+        out := Int64.logor !out (Int64.shift_left bit ((8 * j) + i))
+      done
+    done;
+    !out
+  in
+  let st = Random.State.make [| 0x8B5 |] in
+  for _ = 1 to 64 do
+    let x =
+      let lo = Int64.of_int (Random.State.int st 0x3FFFFFF) in
+      let hi = Int64.of_int (Random.State.int st 0x3FFFFFF) in
+      Int64.logor (Int64.shift_left hi 31) (Int64.logor lo (Int64.shift_left hi 62))
+    in
+    Alcotest.(check bool) "transpose8 matches the bit-by-bit definition" true
+      (Aes_bs.transpose8 x = naive x);
+    Alcotest.(check bool) "transpose8 is an involution" true
+      (Aes_bs.transpose8 (Aes_bs.transpose8 x) = x)
+  done
+
+let aes_bs_block () =
+  (* the same published anchors as the byte-at-a-time implementation *)
+  let key = of_hex fips197_aes256_key in
+  let pt = of_hex fips197_aes256_pt in
+  let c = Aes_bs.init ~key in
+  check_hex "FIPS 197 C.3 through aes_bs" fips197_aes256_ct
+    (Aes_bs.encrypt_block c pt);
+  check_hex "GCM spec case 13 E(K, Y0) through aes_bs"
+    "530f8afbc74536b9a963b4f1c4cb738b"
+    (Aes_bs.encrypt_block (Aes_bs.init ~key:(String.make 32 '\000'))
+       (of_hex "00000000000000000000000000000001"));
+  Array.iteri
+    (fun i (pt_hex, ct_hex) ->
+      check_hex (Printf.sprintf "SP 800-38A F.1.5 block %d through aes_bs" i) ct_hex
+        (Aes_bs.encrypt_block (Aes_bs.init ~key:(of_hex sp800_38a_aes256_key))
+           (of_hex pt_hex)))
+    sp800_38a_aes256_blocks
+
+let aes_bs_batches () =
+  (* 1..40 blocks, so every tail length and two full batches are covered,
+     against the audited single-block implementation *)
+  let st = Random.State.make [| 0x5B17 |] in
+  for _ = 1 to 8 do
+    let key = rnd_bytes st 32 in
+    let sched = Aes.schedule_of_key key in
+    let c = Aes_bs.init ~key in
+    for blocks = 1 to 40 do
+      let src = rnd_bytes st (blocks * 16) in
+      let got = Bytes.create (blocks * 16) in
+      Aes_bs.encrypt_blocks c ~blocks ~src ~src_off:0 ~dst:got ~dst_off:0;
+      for b = 0 to blocks - 1 do
+        let want =
+          Aes.encrypt_scheduled sched (String.sub src (16 * b) 16)
+        in
+        Alcotest.(check string)
+          (Printf.sprintf "batch block %d/%d" b blocks)
+          want
+          (Bytes.sub_string got (16 * b) 16)
+      done
+    done
+  done;
+  (* length policy *)
+  let c = Aes_bs.init ~key:(String.make 32 '\000') in
+  Alcotest.(check bool) "blocks = 0 rejected" true
+    (raises_invalid_arg (fun () ->
+         Aes_bs.encrypt_blocks c ~blocks:0 ~src:"" ~src_off:0
+           ~dst:(Bytes.create 0) ~dst_off:0));
+  Alcotest.(check bool) "short source rejected" true
+    (raises_invalid_arg (fun () ->
+         Aes_bs.encrypt_blocks c ~blocks:2 ~src:(String.make 16 '\000')
+           ~src_off:0 ~dst:(Bytes.create 32) ~dst_off:0));
+  Alcotest.(check bool) "short key rejected" true
+    (raises_invalid_arg (fun () -> Aes_bs.init ~key:(String.make 31 '\000')));
+  Alcotest.(check bool) "short block rejected" true
+    (raises_invalid_arg (fun () ->
+         Aes_bs.encrypt_block c (String.make 15 '\000')))
 
 (* ------------------------------------------------------------------ *)
 (* AES-256-GCM known answers                                           *)
@@ -435,6 +524,44 @@ let aead_dispatch () =
    | Error `Auth -> Alcotest.fail "deferred suite must not report Auth")
 
 (* ------------------------------------------------------------------ *)
+(* GHASH mode selection: Table and Strict must agree byte for byte     *)
+(* ------------------------------------------------------------------ *)
+
+let gcm_modes () =
+  let st = Random.State.make [| 0xC0FFEE |] in
+  let key = rnd_bytes st 32 and nonce = rnd_bytes st 12 in
+  let sizes = [ 0; 1; 15; 16; 17; 63; 64; 65; 127; 128; 129; 255; 256; 257; 1024 ] in
+  List.iter
+    (fun n ->
+      List.iter
+        (fun naad ->
+          let pt = rnd_bytes st n and aad = rnd_bytes st naad in
+          let table = Gcm.seal ~key ~nonce ~aad pt in
+          let strict = Gcm.seal ~ghash:Gcm.Strict ~key ~nonce ~aad pt in
+          check_hex
+            (Printf.sprintf "n=%d aad=%d Strict == Table" n naad)
+            (hex table) strict;
+          (match Gcm.open_ ~ghash:Gcm.Strict ~key ~nonce ~aad strict with
+           | Ok got -> Alcotest.(check string) "Strict open round trip" pt got
+           | Error `Auth -> Alcotest.failf "n=%d aad=%d Strict open failed" n naad);
+          check_auth (Printf.sprintf "n=%d aad=%d Strict tag flip" n naad)
+            (Gcm.open_ ~ghash:Gcm.Strict ~key ~nonce ~aad (flip strict (n + 3))))
+        [ 0; 1; 17; 100 ])
+    sizes;
+  (* the four published GCM cases through the strict path *)
+  Array.iter
+    (fun (c : gcm_case) ->
+      let sealed =
+        Gcm.seal ~ghash:Gcm.Strict ~key:(of_hex c.key) ~nonce:(of_hex c.iv)
+          ~aad:(of_hex c.aad) (of_hex c.pt)
+      in
+      check_hex (Printf.sprintf "GCM spec case %d Strict ct||tag" c.id)
+        (c.ct ^ c.tag) sealed)
+    gcm_spec_cases;
+  Alcotest.(check bool) "default is the table path" true
+    (Gcm.default_ghash = Gcm.Table)
+
+(* ------------------------------------------------------------------ *)
 (* Throughput (measured, printed, recorded in docs/AEAD.md)            *)
 (* ------------------------------------------------------------------ *)
 
@@ -462,9 +589,11 @@ let throughput () =
   let seal_rate = mib /. (if seal_s <= 0. then 1e-9 else seal_s) in
   let open_rate = mib /. (if open_s <= 0. then 1e-9 else open_s) in
   Printf.printf
-    "\nP6 throughput, table-free AES-256-GCM, 1 MiB:\n\
+    "\nP12 throughput, bitsliced AES-256-GCM, 1 MiB:\n\
     \  seal: %.3f s -> %.3f MiB/s\n\
-    \  open: %.3f s -> %.3f MiB/s\n%!"
+    \  open: %.3f s -> %.3f MiB/s\n\
+    \  (P6 baseline was 1.473 s / 0.68 MiB/s; the measured tables are in\n\
+    \   docs/AEAD.md section 6 and docs/BUDGET.md)\n%!"
     seal_s seal_rate open_s open_rate
 
 (* ------------------------------------------------------------------ *)
@@ -478,6 +607,9 @@ let () =
           Alcotest.test_case "FIPS 197 C.3 AES-256" `Quick aes_fips197;
           Alcotest.test_case "SP 800-38A F.1.5 ECB-AES256" `Quick aes_sp800_38a;
           Alcotest.test_case "32 random block round trips" `Quick aes_roundtrip;
+          Alcotest.test_case "bitsliced transpose8" `Quick aes_bs_transpose8;
+          Alcotest.test_case "bitsliced FIPS/SP 800-38A blocks" `Quick aes_bs_block;
+          Alcotest.test_case "bitsliced batches 1..40 blocks" `Quick aes_bs_batches;
         ] );
       ( "aes-gcm",
         [
@@ -486,6 +618,7 @@ let () =
           Alcotest.test_case "derived tamper matrix" `Quick gcm_tamper;
           Alcotest.test_case "round trips and sizes" `Quick gcm_roundtrip;
           Alcotest.test_case "length policy" `Quick gcm_length_policy;
+          Alcotest.test_case "GHASH Table vs Strict" `Quick gcm_modes;
         ] );
       ("aead", [ Alcotest.test_case "suite dispatcher" `Quick aead_dispatch ]);
       ("bench", [ Alcotest.test_case "throughput" `Slow throughput ]);

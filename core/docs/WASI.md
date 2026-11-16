@@ -76,6 +76,8 @@ export, `argv[0]` is the artifact, and the command is `argv[1]`.
 version            print the ABI info (impl, abi, profile, ops, one per line)
 selftest           fast internal check; "selftest ok", exit 0/1
 kat                deterministic known-answer report
+bench [size...]    AEAD throughput: one line per size, MiB/s (P12; the table in
+                   docs/AEAD.md §6 / docs/BUDGET.md is this command's output)
 invoke <hex>       CBOR request on the command line; CBOR response on stdout
 invoke -           the same, reading the hex from stdin
 ```
@@ -102,11 +104,15 @@ compiled with the same flags and executed under wasmtime:
 | stdin | works: `In_channel.input_all stdin` reads the piped bytes (`fd_read`) |
 | environment | **not inherited by default**; wasmtime only passes `--env`/`-S inherit-env`.  The module imports `environ_get`/`environ_sizes_get` but a plain run sees none.  The command interface therefore uses `argv`, with stdin for large payloads, and never depends on env |
 | stdout/stderr | `print_endline`/`Printf` go through `fd_write`; `exit` through `proc_exit` |
-| clock | `clock_time_get` is not imported by these programs (no wall clock is used) |
+| clock | `clock_time_get` is imported only for the P12 `bench` command (`Sys.time`); the crypto paths never read a clock |
 
 `version` output is stable and is what the smoke test asserts; `kat` sets a
 deterministic entropy source so its report is reproducible; `selftest` uses the
-host entropy source and fixed published vectors.
+host entropy source and fixed published vectors.  `bench` prints the AEAD
+throughput table (`lib/nmcore/bench_aead.ml`); it is the same code path the
+native `test/bench/bench_aead.exe` runs, so the Worker number is measured
+inside the artifact.  With no arguments it uses 9 B / 16 B / 1 KiB / 64 KiB /
+1 MiB / 8 MiB; extra decimal sizes may follow: wasmtime ... bench 10240 102400.
 
 ---
 
@@ -126,10 +132,13 @@ host entropy source and fixed published vectors.
 | `proc_exit` | `exit` |
 | `args_get`, `args_sizes_get` | `Sys.argv` (the command interface) |
 | `environ_get`, `environ_sizes_get` | the runtime's environment path (empty here) |
+| `clock_time_get` | `Sys.time` in the P12 `bench` throughput command (a monotonic clock read; no wall-clock date is used) |
 
-There is no filesystem, socket, clock, or non-WASI import.  The allow-list in
-`check-seal-only.sh` is exactly these nine names; any new import fails the gate
-until it is reviewed and added with a justification.
+There is no filesystem, socket, or non-WASI import.  The allow-list in
+`check-seal-only.sh` is exactly these ten names; any new import fails the gate
+until it is reviewed and added with a justification.  `clock_time_get` was
+added by P12 for `bench` and is not a decryption capability; the canary leg
+below is what proves the seal/full split.
 
 **exports** — exactly `_start` and `memory`, for both artifacts.  There is no
 custom entry point, no name containing `open`, `decap`, `kem_from`, `ed_from`,

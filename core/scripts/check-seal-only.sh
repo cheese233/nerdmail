@@ -43,10 +43,12 @@ CANARIES=(
 #   proc_exit            `exit`
 #   args_get/args_sizes_get     `Sys.argv` (the command interface)
 #   environ_get/environ_sizes_get   environment probing (kept for the runtime)
-# Nothing else is imported: no filesystem, no clock, no sockets.
+#   clock_time_get       Sys.time in the bench throughput command (P12); a
+#                        monotonic clock read, not a decryption capability
+# Nothing else is imported: no filesystem, no sockets.
 ALLOWED_IMPORTS=(
   fd_write fd_read fd_seek random_get proc_exit
-  args_get args_sizes_get environ_get environ_sizes_get
+  args_get args_sizes_get environ_get environ_sizes_get clock_time_get
 )
 
 # The OCaml/WASI command baseline.  The Worker artifact is a command, so the

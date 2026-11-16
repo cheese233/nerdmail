@@ -70,6 +70,15 @@ else
   fail "nmcore invoke sha256(abc): wanted $sha_want, got $sha_got"
 fi
 
+echo "== nmcore.wasm bench (AEAD throughput, P12)"
+bench_out=$(run nmcore.wasm bench 1024)
+if echo "$bench_out" | grep -q '^1024 '; then
+  pass "nmcore bench prints a 1 KiB row"
+else
+  fail "nmcore bench did not print a 1 KiB row"
+fi
+echo "$bench_out" | sed 's/^/  /'
+
 echo "== nmkem.wasm"
 version_out=$(run nmkem.wasm version)
 echo "$version_out" | sed 's/^/  /'

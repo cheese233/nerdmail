@@ -2,7 +2,7 @@
 
 A from-scratch OCaml implementation of the **NerdMail Crypto Core v3** framework
 specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).  All twelve
-phases (P0–P11) are complete; this repository is the deliverable.
+phases (P0–P12) are complete; this repository is the deliverable.
 
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
@@ -33,7 +33,8 @@ docs/                  architecture, spec map, verification, ABI, WASI, ...
 | P4–P6 curves and AEAD | RFC 7748 X25519; RFC 8032 Ed25519 (strict); table-free AES-256-GCM |
 | P7 ML-KEM/mKEM | FIPS 203 ML-KEM-768 + §3.7 mMLKEM768-X25519 |
 | P8–P10 protocol | NMC3, sub-certificates/windows/Merkle/grants, ingest evidence/checkpoints, request auth, signed log, R8 |
-| **P11 ABI + WASI** | `nmabi` (seal/full), `nmcore.wasm`, `nmkem.wasm`, static seal-only audit, wasmtime smoke, Cloudflare shim, end-to-end test, docs |
+| P11 ABI + WASI | `nmabi` (seal/full), `nmcore.wasm`, `nmkem.wasm`, static seal-only audit, wasmtime smoke, Cloudflare shim, end-to-end test, docs |
+| **P12 fast AEAD + budget** | 16-block bitsliced AES-256 (`aes_bs`), public-indexed GHASH tables + table-free `Strict` fallback, `bench` in both artifacts, Workers CPU budget (`docs/BUDGET.md`), SIMD findings (`docs/SIMD.md`) |
 
 The full gate (`in-container.sh check`), the WASI build
 (`in-container.sh wasi`) and the wasmtime smoke (`scripts/wasi-smoke.sh`) are
@@ -45,8 +46,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 166,714 B | `67e462c47459bb5aed789bc2367d6546246ba9efda623d9ecd81dd8fabc9c18e` |
-| `dist/nmkem.wasm` — full-profile client KEM | 180,209 B | `9297ec3d85d9546fcec848205c0472999d0ea17cbf41cb107bda3f9d2f08a920` |
+| `dist/nmcore.wasm` — seal-only Worker command | 183,265 B | `b6027276dd41074115f0f3229224f3c05b3112bda348e8bf1d5cbfcd49c17fab` |
+| `dist/nmkem.wasm` — full-profile client KEM | 196,231 B | `c11e34cc084f3499d47d4ae437bc1228f0a81be95cb5f083daeedeac3801700d` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by
@@ -84,14 +85,17 @@ Individual targets: `sync`, `build`, `test`, `coq`, `wasi`, `shell`.
 - [docs/WASI.md](docs/WASI.md) — wasm_of_ocaml → WASI, imports/exports, canary audit, Workers
 - [docs/NMC3.md](docs/NMC3.md), [docs/CERTS.md](docs/CERTS.md), [docs/INGEST.md](docs/INGEST.md),
   [docs/MKEM.md](docs/MKEM.md), [docs/AEAD.md](docs/AEAD.md), [docs/CURVES.md](docs/CURVES.md)
+- [docs/BUDGET.md](docs/BUDGET.md) — Workers CPU budget and the inbound size cap;
+  [docs/SIMD.md](docs/SIMD.md) — the v128 findings and the bitslicing decision
 - [PLAN.md](PLAN.md) — phase plan and commit protocol;
   [PROGRESS.md](PROGRESS.md) — durable round log and final state
 
 ## Known limitations (honest list)
 
-* **AES-256-GCM throughput is ~0.68 MiB/s** (table-free, bit-serial GHASH; see
-  docs/AEAD.md).  This dominates NMC3 cost and the §19 Workers CPU budget is
-  still open.
+* **AES-256-GCM throughput is 33.7 MiB/s native and 9.2-9.9 MiB/s in
+  `nmcore.wasm`** (was 0.68; see docs/AEAD.md §6).  The §19 Workers CPU
+  budget is closed by docs/BUDGET.md: the Paid tier fits (25 MiB object ~3 s),
+  the Free tier cannot seal anything (mKEM N=1 alone is 16 ms).
 * **ChaCha20-Poly1305 (§3.1 suite 0x0002) is deferred**: registered, fails
   closed, not compiled.  NMC3 rejects it.
 * **Legacy primitives are deferred**: RSA and ECDSA return `ERR_UNSUPPORTED`;
