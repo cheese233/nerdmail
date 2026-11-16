@@ -46,8 +46,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 183,265 B | `b6027276dd41074115f0f3229224f3c05b3112bda348e8bf1d5cbfcd49c17fab` |
-| `dist/nmkem.wasm` — full-profile client KEM | 196,231 B | `c11e34cc084f3499d47d4ae437bc1228f0a81be95cb5f083daeedeac3801700d` |
+| `dist/nmcore.wasm` — seal-only Worker command | 184,290 B | `152f42012d92eb69db5e1256077eefdecb2c00cce14f27017f3bef3aa075664b` |
+| `dist/nmkem.wasm` — full-profile client KEM | 197,255 B | `b69a8b99d76a87564d2ff0a5ecee5d9ba649ab54a2b8b5da1700bd86f587b209` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by

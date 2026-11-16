@@ -52,10 +52,10 @@ All phases P0–P12 are done.  The deliverable is:
 * **Verified core**: Coq proofs + checked-in extraction for time, permissions,
   certificates, Padmé, the NMC3 nonce schedule, mKEM grouping and log
   invariants; `scripts/check-coq.sh` enforces determinism/freshness.
-* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 183,265 B,
-  sha256 `b6027276dd41074115f0f3229224f3c05b3112bda348e8bf1d5cbfcd49c17fab`) and
-  `dist/nmkem.wasm` (full, 196,231 B, sha256
-  `c11e34cc084f3499d47d4ae437bc1228f0a81be95cb5f083daeedeac3801700d`).
+* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 184,290 B,
+  sha256 `152f42012d92eb69db5e1256077eefdecb2c00cce14f27017f3bef3aa075664b`) and
+  `dist/nmkem.wasm` (full, 197,255 B, sha256
+  `b69a8b99d76a87564d2ff0a5ecee5d9ba649ab54a2b8b5da1700bd86f587b209`).
   Imports: the ten `wasi_snapshot_preview1` functions listed in docs/WASI.md §3
   (`clock_time_get` is the P12 `bench` clock).
   Exports: exactly `_start` and `memory`.  `dist/nmcore.exports.sha256` holds the
