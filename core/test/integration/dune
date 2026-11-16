@@ -1,0 +1,6 @@
+; End-to-end acceptance flow (§5.2/§7.1/§8/§9/§16.2) over the public APIs of
+; nmproto, nmcore, nmcbor and nmverified.
+(test
+ (name test_flow)
+ (modules test_flow)
+ (libraries nmproto nmcore nmcbor nmverified))

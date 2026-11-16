@@ -63,6 +63,5 @@
   dune
   nmverified
   nmcore
-  nmproto)
- (allow_empty))
+  nmproto))
 

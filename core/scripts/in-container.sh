@@ -42,8 +42,10 @@ run_coq() {
 }
 
 run_wasi() {
-  if [ -d "$WORK/wasi" ]; then
-    ( cd "$WORK" && dune build @wasi 2>/dev/null || dune build ./wasi/nmcore_worker/nmcore_worker.bc.wasm.js )
+  if [ -f "$WORK/scripts/build-wasi.sh" ]; then
+    bash "$WORK/scripts/build-wasi.sh"
+  elif [ -d "$WORK/wasi" ]; then
+    ( cd "$WORK" && dune build @wasi 2>/dev/null || dune build ./wasi/nmcore_worker/nmcore_worker.bc )
   else
     echo "in-container.sh: no wasi/ directory yet, skipping" >&2
   fi
@@ -81,7 +83,7 @@ case "$cmd" in
         fi
         dune build @all
         dune runtest
-        if [ -x "$WORK/scripts/check-seal-only.sh" ]; then
+        if [ -f "$WORK/scripts/check-seal-only.sh" ]; then
           bash "$WORK/scripts/check-seal-only.sh"
         fi
         ;;

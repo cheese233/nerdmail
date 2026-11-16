@@ -1,0 +1,6 @@
+; nmkem.wasm: the client full-profile KEM module (§3.5).  It contains the
+; decryption entry points and their audit canaries.
+(executable
+ (name nmkem)
+ (modes byte)
+ (libraries nmabi nmwasi_driver nmcore nmcbor))

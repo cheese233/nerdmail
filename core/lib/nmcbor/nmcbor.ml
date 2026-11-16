@@ -19,11 +19,15 @@
    - a decode-side nesting limit (default 16) and input size limit
      (default 16 MiB, configurable).
 
-   Integers are `int`, restricted to |v| < 2^62 on both encode and decode, so
-   one value always fits the 63-bit OCaml integer and the same code runs on
-   wasm32.  Encode raises `Invalid_argument` for a value that cannot be
-   represented canonically (out-of-range integer, invalid UTF-8, duplicate map
-   keys); decode returns a `result`.
+   Integers are `int`: decode accepts exactly the values the platform's `int`
+   can represent (`max_int`, i.e. |v| < 2^62 here and |v| < 2^30 on
+   wasm_of_ocaml's 31-bit wasm32), so a value that decodes on one platform has
+   the same meaning on the other.  On wasm32 a 4- or 8-byte head above
+   `max_int` is `Int_out_of_range`, not a silently wrapped value; the 4-byte
+   head is assembled in Int64 precisely so the 31-bit case cannot overflow.
+   Encode raises `Invalid_argument` for a value that cannot be represented
+   canonically (out-of-range integer, invalid UTF-8, duplicate map keys);
+   decode returns a `result`.
 
    The decoder's error value never carries input bytes: error messages are
    fixed strings, so a malformed object cannot leak plaintext through an
@@ -241,20 +245,34 @@ let decode ?(max_bytes = default_max_bytes) ?(max_depth = default_max_depth)
         let lo = byte () in
         let v = (hi lsl 8) lor lo in
         if v < 0x100 then fail Non_minimal else v
-      else if ai = 26 then
+      else if ai = 26 then begin
         let b0 = byte () in
         let b1 = byte () in
         let b2 = byte () in
         let b3 = byte () in
-        let v = (b0 lsl 24) lor (b1 lsl 16) lor (b2 lsl 8) lor b3 in
-        if v < 0x10000 then fail Non_minimal else v
+        (* Assemble in Int64: on wasm32 an OCaml int is 31-bit, so the
+           intermediate (b0 lsl 24) of a legitimate 4-byte head can overflow.
+           Values outside the platform's int range fail closed. *)
+        let v =
+          Int64.logor
+            (Int64.shift_left (Int64.of_int b0) 24)
+            (Int64.logor
+               (Int64.shift_left (Int64.of_int b1) 16)
+               (Int64.logor
+                  (Int64.shift_left (Int64.of_int b2) 8)
+                  (Int64.of_int b3)))
+        in
+        if Int64.compare v 0x10000L < 0 then fail Non_minimal;
+        if Int64.compare v (Int64.of_int max_int) > 0 then fail Int_out_of_range;
+        Int64.to_int v
+      end
       else if ai = 27 then begin
         let v = ref 0L in
         for _ = 1 to 8 do
           v := Int64.logor (Int64.shift_left !v 8) (Int64.of_int (byte ()))
         done;
         if Int64.compare !v 0L < 0 then fail Int_out_of_range;
-        if Int64.compare !v int_limit >= 0 then fail Int_out_of_range;
+        if Int64.compare !v (Int64.of_int max_int) > 0 then fail Int_out_of_range;
         let v = Int64.to_int !v in
         if v < 0x100000000 then fail Non_minimal else v
       end

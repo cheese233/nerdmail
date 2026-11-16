@@ -1,0 +1,11 @@
+name = "nerdmail-nmcore"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Import dist/nmcore.wasm as a WebAssembly.Module.  scripts/build-wasi.sh
+# copies the artifact to src/nmcore.wasm so this rule (and the bundler) can
+# resolve it inside the project directory.
+[[rules]]
+type = "CompiledWasm"
+globs = ["**/*.wasm"]
+fallthrough = true

@@ -1,0 +1,6 @@
+; nmcore.wasm: the seal-only Worker command (§3.4).  The module graph must not
+; reach Nmabi.Full; the canary audit enforces it on the artifact.
+(executable
+ (name nmcore_worker)
+ (modes byte)
+ (libraries nmabi nmwasi_driver nmcore nmcbor))

@@ -24,6 +24,8 @@ result
 *.bc.js
 *.bc.wasm.js
 *.assets/
+dist/
+wasi/cloudflare/src/nmcore.wasm
 lib/nmverified/Makefile.coq
 lib/nmverified/.extract/
 lib/nmverified/.coqdeps.d

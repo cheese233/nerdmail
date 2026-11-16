@@ -1,0 +1,8 @@
+; NMCA v3 ABI (docs/CRYPTO-CORE.md §3.3/§3.4).
+;
+; The seal/full split is a module-graph property, not a runtime switch:
+; nmcore_worker links Seal only, and Seal never references Full.
+(library
+ (name nmabi)
+ (public_name nmabi)
+ (libraries nmcore nmcbor))

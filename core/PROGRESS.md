@@ -17,12 +17,137 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P8 — NMC3 | done | `nmproto` library: injected `Crypto` interface + `Default` (Nmcore-backed), byte-level Padmé over extracted `NmPad`, `Nmc3` functor with header/recipients/trailer, seal/open, commit/AAD; 21 new tests; frozen self-generated wire vector; `docs/NMC3.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p8`) |
 | P9 — sub-certificates, windows, Merkle, grants | done | `nmproto`: `perm` (§6.1/R6), RFC 6962 `merkle`, `grant` (§13.1), `cert` (§6.1/§6.3/§6.4) and `cert_chain` (§6.2); 36 new tests; `docs/CERTS.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p9`) |
 | P10 — ingest evidence, request auth, log, R8 | done | `nmproto`: `wire`, `evidence` (§9.2), `checkpoint` (§9.3), `request` (§14.2), `log` (§16.2), `lc_fresh` (§2 F(k)/R8); Coq `NmTime` gained the F(k)/R8 arithmetic; 37 new tests; `docs/INGEST.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p10`) |
-| P11 — ABI + WASI | pending | `nmabi`, `nmcore_worker`, seal-only audit, WASI build, wasmtime smoke, Cloudflare shim, docs |
+| P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
+
+## Final state
+
+All phases P0–P11 are done.  The deliverable is:
+
+* **Libraries**: `nmverified`, `nmcbor`, `nmcore`, `nmproto`, `nmabi` (all pure
+  OCaml, no C stubs/FFI, no `Unix` inside the libraries).
+* **Verified core**: Coq proofs + checked-in extraction for time, permissions,
+  certificates, Padmé, the NMC3 nonce schedule, mKEM grouping and log
+  invariants; `scripts/check-coq.sh` enforces determinism/freshness.
+* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 166,714 B,
+  sha256 `67e462c47459bb5aed789bc2367d6546246ba9efda623d9ecd81dd8fabc9c18e`) and
+  `dist/nmkem.wasm` (full, 180,209 B, sha256
+  `9297ec3d85d9546fcec848205c0472999d0ea17cbf41cb107bda3f9d2f08a920`).
+  Imports: the nine `wasi_snapshot_preview1` functions listed in docs/WASI.md §3.
+  Exports: exactly `_start` and `memory`.  `dist/nmcore.exports.sha256` holds the
+  §4 export-table hash.
+* **Gates**: `scripts/in-container.sh check` (Coq + extraction + build + 22
+  alcotest suites / 292 cases + the integration flow + seal-only audit +
+  wasm build), `in-container.sh wasi`, `scripts/check-seal-only.sh`,
+  `scripts/wasi-smoke.sh` (wasmtime + cross-process mKEM + Node Worker-shim).
+  Green twice, including from a pristine `nerdmail-work-p11` volume.
+* **Docs**: README (status/artifacts/gates/limitations), `docs/ABI.md`,
+  `docs/WASI.md`, `docs/SPEC-MAP.md`, `docs/ARCHITECTURE.md`, plus the P3–P10
+  documents.
+
+Known limitations are listed in README and docs/WASI.md / docs/SPEC-MAP.md
+§19–§21: AES-GCM ~0.68 MiB/s, ChaCha deferred, RSA/ECDSA deferred, WASI backend
+prototype (incl. the wasm32 31-bit integer ceiling for ABI-decoded CBOR), no
+standard mKEM vectors, dudect/browser/release-pipeline work not run.
 
 ## Round log
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P11 (NMCA ABI, seal-only WASI artifacts, end-to-end flow)
+- `lib/nmabi/` is a real public library (no longer `allow_empty`):
+  `types.ml` (kinds/usages/§3.3 error taxonomy with stable int/text encodings,
+  `info`), `handles.ml` (monotone never-reused ids, `(kind, usage)` binding,
+  `drop` zeroizes the mutable key copies, exact-usage pin), `runtime.ml`
+  (injectable entropy seam + SHAKE-256 DRBG over the host seed, §3.7.1
+  `rho_id`→RHO table, platform-safe error mapping), `seal.ml` (the twelve §3.4
+  operations only) and `full.ml` (the seal surface plus `aead_open`,
+  `kem_generate`, `kem_from_seed`, `mkem_decap`, `ed_from_seed`, and the
+  legacy RSA/ECDSA shapes returning `ERR_UNSUPPORTED`).  `seal.ml` never
+  references `full.ml`, so the Worker executable's module graph cannot contain
+  the full profile.  The P7 deviation is kept: `mkem_encap/decap` stay exactly
+  §3.3 and resolve RHO from the registry; `kem_from_seed`/`kem_generate` have
+  registry and explicit-`rho` forms.
+- `test_nmabi.ml` (8 alcotest cases): the seal op set is exactly §3.4's twelve
+  and contains no decryption op; full = seal + nine; the error taxonomy
+  round-trips; kind/usage/drop/monotone-id gating; RFC 6234 SHA-256, RFC 4231
+  HMAC, RFC 5869 HKDF, GCM-spec case 14 AEAD and RFC 8032 TEST 1 through the
+  ABI; `seal.mkem_encap` → CBOR header → `full.mkem_decap` gives the same
+  shared secret; entropy-seam errors; legacy deferrals.
+- `wasi/` executables (`nmcore_worker`, `nmkem`) and the shared
+  `wasi/driver/nmwasi_driver.ml` command protocol: `version` (info, one line
+  per item), `selftest` (fixed vectors + an in-process KEM roundtrip in
+  nmkem), `kat` (deterministic report) and `invoke <hex>` (strict CBOR
+  `{op,args:[bstr…]}` → `{ok,out|err}`; `invoke -` reads stdin).  A probe
+  (documented in docs/WASI.md §2) established what the prototype backend
+  actually supports: `argv` and stdin work; wasmtime does not inherit the
+  environment unless asked, so the ABI never depends on env.
+- `scripts/build-wasi.sh`: dune `--profile release` + `wasm_of_ocaml 6.5.0
+  --enable wasi` (retries `--effects=cps`; not needed here); copies
+  `*.assets/code.wasm` to `dist/nmcore.wasm` / `dist/nmkem.wasm` plus the JS
+  wrapper and assets, records the flags, and copies nmcore.wasm next to the
+  Cloudflare shim.  Deterministic and idempotent: two builds gave identical
+  SHA-256.  Sizes: **166,714 B** (seal) and **180,209 B** (full).
+- `scripts/check-seal-only.sh`: builds if needed; asserts the nine-import
+  WASI preview1 allow-list and the exactly-`_start`+`memory` export table for
+  both artifacts; searches the binaries for six `NMSEAL_CANARY_*` literals and
+  requires them absent from nmcore.wasm and present in nmkem.wasm (positive
+  control — the audit fails if its detector misses them); writes
+  `dist/nmcore.wasm.sha256`, `dist/nmcore.exports.txt`, `.sha256` and prints
+  the sizes, SHA-256s and the export-table hash.
+  **Finding:** wasm_of_ocaml stores OCaml strings as WasmGC arrays serialized
+  as `41 (c|0x80) 00` per character, not ASCII, so a plain `grep` cannot
+  detect a canary; the audit was built from a differential compilation and
+  checks four encodings.  **This is why the export table alone cannot prove
+  seal-only** for an OCaml-built module: every OCaml function is internal, so
+  the export table is identical whether or not decryption code was linked.
+- `scripts/wasi-smoke.sh` under `wasmtime -W=all-proposals=y`: nmcore version
+  (seal/12 ops), selftest, and an `invoke` of SHA-256("abc") asserted against
+  the exact response bytes; nmkem version (full/21 ops) and selftest; then a
+  **cross-process** mKEM flow — nmkem derives a key, nmcore.wasm encapsulates
+  to it (the seal-only artifact does the lattice work) and a third nmkem
+  process decapsulates the same 32-byte secret.  The Node check of the
+  Cloudflare shim is included when Node is available.
+- `test/integration/test_flow.ml` (+ dune): the §5.2/§7.1/§8/§9/§16.2 story on
+  the public APIs — RS → IK/ARCH/K_cert, the §2 device example (49 windows,
+  s = 15,608,491), Root→device and device→ingest certificates verified by the
+  extracted rules, an mKEM group over [ARCH, device window], `meta`+`body`
+  NMC3 objects with an mKEM group plus one vault recipient signed by the
+  ingest key, opening as the device (decap → wrap → DEK → commit/digest/sig),
+  the §9.2 evidence record, two §9.3 checkpoints with inclusion proof and
+  signature chain, a three-entry §16.2 log (cert_add/ingest_cp/countersign)
+  with rollback detection, and the ARCH backup path recovering the same DEK.
+  Prints the one-line summary; exits non-zero on any failure.
+- `wasi/cloudflare/`: `wrangler.toml` (module worker with the `CompiledWasm`
+  rule), `src/wasi.js` (WASI preview1 shim: fd_write/fd_read/fd_seek/proc_exit/
+  random_get/args_*/environ_*, `crypto.getRandomValues` entropy, one instance
+  per request, CBOR codec) and `src/index.js` (`POST /invoke`, `GET
+  /version`).  `test-local.mjs` runs the shim under Node 22 against the real
+  artifact and passes.  Wrangler/workerd is not in the dev image, so
+  `wrangler dev/deploy` is documented but not run in CI.
+- **wasm32 bug found and fixed in `nmcbor`:** OCaml `int` is 31-bit under
+  wasm_of_ocaml, and the decoder's 4-byte head assembled `(b0 lsl 24) lor …`
+  in `int`, so legitimate 4-byte integers ≥ 2^30 (e.g. Unix seconds in a CBOR
+  `ctx`) failed or could wrap.  The 4- and 8-byte heads now assemble in
+  `Int64`, reject anything above the platform's `max_int` with
+  `Int_out_of_range`, and the doc comment states the wasm32 ceiling.  Native
+  behaviour is unchanged; the login/object path uses slot-based `ctx`
+  (s ≈ 1.56·10^7), which is in range.  Documented in docs/ABI.md §6 and
+  docs/WASI.md §6.
+- `docs/ABI.md` (surface, profiles, method→module→test table, usage matrix,
+  RHO deviation, zeroization, wasm32 CBOR ceiling), `docs/WASI.md` (build,
+  flags, probe, measured imports/exports, canary rationale and encoding,
+  Workers shim + constraints, ocaml-devcontainer/wslc workflow, limitations,
+  Cloudflare citation), `docs/SPEC-MAP.md` (§0–§20 map with explicit deferrals),
+  `docs/ARCHITECTURE.md` and the README rewrite (status, artifacts, gates,
+  docs index, known limitations).  `PROGRESS.md` records the final state.
+- Gate: `in-container.sh check` green **twice**, exit 0 both times — the reused
+  `nerdmail-work` volume and the pristine `nerdmail-work-p11` volume — with 22
+  alcotest suites / **292** cases, the integration flow, the WASI build and the
+  seal-only audit; `in-container.sh wasi` and `scripts/wasi-smoke.sh` green.
+  Deferred: everything listed in docs/SPEC-MAP.md §19–§21 (ChaCha, RSA/ECDSA,
+  DNSSEC/DKIM, BLS/SSZ LC, Worker email handler, JMAP/REST, dudect, browser
+  differential, release pipeline, Workers CPU budget).
 
 ### P10 (ingest evidence, checkpoint chain, request auth, signed log, R8 arithmetic)
 - `lib/nmverified/theories/NmTime.v` + regenerated `lib/nmverified_ocaml/

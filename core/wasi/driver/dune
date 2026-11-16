@@ -1,0 +1,7 @@
+; Shared WASI command protocol: CBOR request/response, argv/stdin handling and
+; the version/selftest/kat/invoke command loop.  It depends only on nmabi's
+; type module, never on the seal or full profiles, so linking it cannot drag
+; decryption code into the Worker artifact.
+(library
+ (name nmwasi_driver)
+ (libraries nmabi nmcbor nmcore))

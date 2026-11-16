@@ -152,4 +152,11 @@
  (modules test_lc_fresh)
  (libraries alcotest nmproto nmcore nmcbor nmverified))
 
+; §3.3/§3.4 NMCA v3: profile op sets, handle kind/usage gating, error taxonomy,
+; KATs through the ABI and the seal->full mKEM composition.
+(test
+ (name test_nmabi)
+ (modules test_nmabi)
+ (libraries alcotest nmabi nmcore nmcbor))
+
 
