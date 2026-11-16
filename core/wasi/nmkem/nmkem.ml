@@ -316,4 +316,18 @@ let dispatch op args : (string, Types.error) result =
 let () =
   Full.use_host_entropy ();
   exit
-    (Nmwasi_driver.run ~info:(Full.info ()) ~selftest ~kat ~dispatch Sys.argv)
+    (let profile_seal =
+       match
+         Full.aead_import ~suite:1 ~key:(String.make 32 '\000')
+           ~usage:Nmabi.Types.Nmc
+       with
+       | Error _ -> None
+       | Ok handle ->
+           Some
+             (fun ~nonce ~aad pt ->
+               match Full.aead_seal ~handle ~nonce ~aad pt with
+               | Ok ct -> ct
+               | Error _ -> "")
+     in
+     Nmwasi_driver.run ?profile_seal ~info:(Full.info ()) ~selftest ~kat
+       ~dispatch Sys.argv)

@@ -95,7 +95,13 @@ let mkem_out ~header ~grp ~shares =
          (Nmcbor.Text "to", Nmcbor.Array (List.map (fun (kid, ss) -> Nmcbor.Array [ Nmcbor.Bytes kid; Nmcbor.Bytes ss ]) shares));
        ])
 
-let run ~info ~selftest ~kat ~dispatch (argv : string array) : int =
+(* [profile_seal] is an optional measurement of the *profile's* seal entry point
+   -- the path the Worker/client actually calls -- so ench reports the ABI
+   rate next to the library rate.  Seal-only selects the table GHASH and the
+   full profile the constant-time one (see nmabi/seal.ml), so the two artifacts
+   legitimately differ here; keeping the line in the artifact makes the budget
+   claim checkable on the artifact rather than on the library. *)
+let run ?profile_seal ~info ~selftest ~kat ~dispatch (argv : string array) : int =
   let cmd = if Array.length argv >= 2 then argv.(1) else "version" in
   match cmd with
   | "version" ->
@@ -126,6 +132,19 @@ let run ~info ~selftest ~kat ~dispatch (argv : string array) : int =
       in
       let sizes = if sizes = [] then None else Some sizes in
       Nmcore.Bench_aead.run ?sizes ();
+      (match profile_seal with
+      | None -> ()
+      | Some f ->
+          let n = 1 lsl 20 in
+          let pt = String.make n 'A' in
+          let nonce = String.make 12 '\000' in
+          let t0 = Sys.time () in
+          let iters = 3 in
+          for _ = 1 to iters do ignore (f ~nonce ~aad:"" pt) done;
+          let dt = (Sys.time () -. t0) /. float_of_int iters in
+          let mib = float_of_int n /. (1024. *. 1024.) in
+          Printf.printf "profile seal (1 MiB, ABI path) %.2f MiB/s  %.2f ms/call\n%!"
+            (mib /. dt) (dt *. 1000.));
       flush stdout;
       0
   | "invoke" ->

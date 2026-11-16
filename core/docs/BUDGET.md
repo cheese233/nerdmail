@@ -7,10 +7,12 @@ Inputs, and where they come from:
 
 | input | value | source |
 |---|---|---|
-| AEAD seal rate, wasm artifact | 5.8–9.9 MiB/s (see §2 table) | `wasmtime -W=all-proposals=y dist/nmcore.wasm bench …`, this round |
-| AEAD seal rate, native (reference) | 27–35 MiB/s | `dune exec test/bench/bench_aead.exe`, this round |
-| AES-GCM per-call setup (wasm) | ≈ 0.43 ms (9-byte seal) | same table |
-| one recipient DEK wrap (48 B, own key) | ≈ 0.51 ms wasm | 16-byte row of the same table |
+| AEAD seal rate, wasm artifact, default (Strict) | 3.7–4.1 MiB/s (see §2) | `wasmtime -W=all-proposals=y dist/nmcore.wasm bench`, this round |
+| AEAD seal rate, **Worker seal-only profile** (ABI path) | **11.4–11.6 MiB/s** | `bench`'s `profile seal` line, this round |
+| AEAD seal rate, client full profile (Strict) | 5.4 MiB/s | `dist/nmkem.wasm bench`, this round |
+| AEAD seal rate, native (reference, Strict) | 21.1–21.3 MiB/s | `dune exec test/bench/bench_aead.exe`, this round |
+| AES-GCM per-call setup (wasm, Strict) | ≈ 0.43 ms (9-byte seal) | main table of `dist/nmcore.wasm bench` |
+| one recipient DEK wrap (48 B, own key) | ≈ 0.4–0.5 ms wasm | 16-byte row of the same table |
 | `kem_from_seed` | 6.62 ms | [`MKEM.md`](MKEM.md) §8 (native) |
 | mKEM `encap` N = 1 | 16.2 ms | `MKEM.md` §8 (native) |
 | mKEM `encap` each extra recipient | ≈ 9.4 ms | `MKEM.md` §8 (native) |
@@ -23,7 +25,9 @@ The AEAD numbers are the **artifact** rates because that is what Workers runs.
 The mKEM numbers are the **native** numbers recorded in `MKEM.md`; the mKEM is
 the same pure-OCaml code in `nmkem.wasm`/`nmcore.wasm`, so §3 also gives a
 pessimistic column that scales them by the AEAD's measured wasm/native factor
-(≈ 3.7x). A direct wasm mKEM measurement is a follow-up (§6).
+(≈ 3.7x; the AEAD's own wasm/native ratio is 3.1x on the table paths and
+3.9x on the strict ones, so 3.7x sits between them). A direct wasm mKEM
+measurement is a follow-up (§6).
 
 ## 1. Cost model
 
@@ -47,88 +51,94 @@ seal = AEAD_seal(payload + header)          -- this round's measured curve
 
 ## 2. Measured seal curve (wasm, this round)
 
-`wasmtime -W=all-proposals=y dist/nmcore.wasm bench 10240 102400 5242880 26214400`
-(or `dune exec test/bench/bench_aead.exe -- <sizes>` natively):
+Two rates matter, because the two profiles deliberately use different GHASH
+implementations ([`AEAD.md`](AEAD.md) §4.3):
 
-| payload | seal (wasm) | rate | open (wasm) | native seal |
+* **W** = the seal-only Worker profile's own ABI entry point (`Seal.aead_seal`
+  in `nmcore.wasm`, table GHASH): the `profile seal (1 MiB, ABI path)` line of
+  `dist/nmcore.wasm bench` reports **11.4–11.6 MiB/s**, i.e. **87.8 ms per
+  1 MiB** call.
+* **C** = the client full profile (`Full.aead_seal` in `nmkem.wasm`, strict
+  GHASH): the same line in `dist/nmkem.wasm bench` reports **5.4 MiB/s**,
+  **184 ms per 1 MiB** call.
+
+The library default (`Aes_gcm.seal`) is `Strict` and appears in the main table
+of both artifacts at 3.6–4.6 MiB/s; callers reach W/C only through a profile.
+Per-size figures below use W for the Worker and C for a client-side seal.
+
+| payload | W seal | C seal | W seal ms | C seal ms |
 |---|---|---|---|---|
-| 9 B | 0.43 ms | 0.02 MiB/s | 0.43 ms | 0.07 ms |
-| 16 B | 0.51 ms | 0.03 MiB/s | 0.51 ms | 0.07 ms |
-| 1 KiB | 1.24 ms | 0.81 MiB/s | 1.80 ms | 0.10 ms |
-| 10 KiB | 2.1 ms | 4.6 MiB/s | 1.9 ms | 0.37 ms |
-| 64 KiB | 9.5 ms | 6.5 MiB/s | 9.3 ms | 2.1 ms |
-| 100 KiB | 16.6 ms | 5.9 MiB/s | 15.3 ms | 3.2 ms |
-| 1 MiB | 108.5 ms | 9.2 MiB/s | 105.0 ms | 29.7 ms |
-| 5 MiB | 515.5 ms | 9.7 MiB/s | 503.0 ms | 141 ms |
-| 8 MiB | 815 ms | 9.8 MiB/s | 798 ms | 229 ms |
-| 25 MiB | 2 665 ms | 9.4 MiB/s | 2 564 ms | 715 ms |
+| 10 KiB | 11.5 MiB/s | 5.4 MiB/s | 0.8 ms | 1.8 ms |
+| 100 KiB | 11.5 MiB/s | 5.4 MiB/s | 8.5 ms | 18.1 ms |
+| 1 MiB | 11.4–11.6 MiB/s (measured) | 5.43 MiB/s (measured) | 87.0 ms | 185.2 ms |
+| 5 MiB | 11.5 MiB/s | 5.4 MiB/s | 434.8 ms | 925.9 ms |
+| 25 MiB | 11.5 MiB/s (table-path column: 11.4–11.6) | 5.4 MiB/s | 2 173.9 ms | 4 629.6 ms |
 
-(The 1–100 KiB values sit on the 64 KiB byte-table threshold described in
-`AEAD.md` §4: below it the nibble-position tables are used, above it the
-byte-position tables. Both include the ~0.43 ms per-call setup.)
+Rates are flat from 1 MiB upward; the sub-millisecond rows carry a ~0.4 ms
+fixed cost (key schedule + one bitsliced batch + GHASH constant
+precomputation), which is why the small rows are quoted in milliseconds.
 
 ## 3. Budget table
 
-`seal` is from §2; `N=1` / `N=64` add the mKEM and the recipient wraps. The
-last two columns are the pessimistic wasm-scaled mKEM (x3.7).
+`seal` is W (§2); `N=1` / `N=64` add the mKEM encap and the per-recipient DEK
+wraps (48 B each, paid at the ~0.4 ms per-call setup rather than by length).
+The last column is the pessimistic wasm-scaled mKEM (x3.7).
 
-| payload | seal | total N=1 | total N=64 | total N=1 (mKEM x3.7) | total N=64 (mKEM x3.7) |
+| payload | seal (W) | total N=1 | total N=64 | total N=1 (mKEM x3.7) | total N=64 (mKEM x3.7) |
 |---|---|---|---|---|---|
-| 10 KiB | 2.1 ms | **18.8 ms** | 638.8 ms | 62.6 ms | 2 269.6 ms |
-| 100 KiB | 16.6 ms | **33.3 ms** | 653.2 ms | 77.0 ms | 2 284.0 ms |
-| 1 MiB | 108.5 ms | **125.2 ms** | 745.1 ms | 168.9 ms | 2 375.9 ms |
-| 5 MiB | 515.5 ms | **532.2 ms** | 1 152.1 ms | 575.9 ms | 2 782.9 ms |
-| 25 MiB | 2 665.2 ms | **2 682.0 ms** | 3 301.9 ms | 2 725.7 ms | 4 932.7 ms |
+| 10 KiB | 0.8 ms | **17.6 ms** | 637.5 ms | 62.4 ms | 2 356.4 ms |
+| 100 KiB | 8.5 ms | **25.2 ms** | 645.1 ms | 70.0 ms | 2 364.1 ms |
+| 1 MiB | 87.0 ms | **103.7 ms** | 723.6 ms | 148.5 ms | 2 442.5 ms |
+| 5 MiB | 434.8 ms | **451.5 ms** | 1 071.4 ms | 496.3 ms | 2 790.4 ms |
+| 25 MiB | 2 173.9 ms | **2 190.6 ms** | 2 810.6 ms | 2 251.9 ms | 4 529.5 ms |
 
-Arithmetic example, 25 MiB / N=1: `2665.2 ms + 16.2 ms + 0.51 ms = 2681.9 ms`
-(2.68 s, 8.9 % of the 30 s Paid default).
+Arithmetic example, 25 MiB / N=1: `2 173.9 + 16.2 + 0.51 = 2 190.6 ms`
+(2.19 s, **7.3 %** of the 30 s Paid default).
 
 ## 4. Verdict
 
-**Paid tier (30 s default per request), yes:**
+**Paid tier (default 30 s per request), yes:**
 
-* every row above fits, with the worst case (25 MiB, N=64, pessimistic mKEM)
-  at **4.93 s = 16.4 %** of the 30 s default;
-* the same row with the native mKEM numbers is **3.30 s = 11 %**;
-* the seal path is no longer the limiting factor: a single object can be
-  sealed at ~9.5 MiB/s, and a 25 MiB mail costs 2.6 s of CPU, not 2.6 minutes.
+* the worst row (25 MiB, N=64, pessimistic mKEM) is **4.53 s = 15.1 %** of the
+  budget; the same row with native mKEM numbers is **2.81 s = 9.4 %**;
+* the seal is no longer the binding cost: a 25 MiB object is 2.17 s of CPU
+  rather than the 36.8 s it cost before P12, and the mKEM encap is now the
+  largest *fixed* term;
+* a realistic inbound mail (a few hundred KiB, N ≤ 8) lands at 20–120 ms.
 
-**Free tier (10 ms), no:**
+**Free tier (10 ms per invocation), no:**
 
-* the *smallest* possible mail (one recipient, one group) is
-  **16.7 ms + payload**, already 1.7x the entire 10 ms budget before any AES
-  work: `mKEM_encap(N=1) = 16.2 ms` alone exceeds it;
-* a 1 KiB payload is 18.0 ms total, 1.8x over budget; the wasm-scaled mKEM
-  makes it ~62 ms, 6x over;
-* so the Free tier cannot seal **anything** on the §7.1 path. It can only host
-  verification/read paths (Ed25519 verify ~10-20 ms also exceeds 10 ms, so
-  even those are tight) — do not advertise Free-tier sealing.
+* `mKEM_encap(N=1) = 16.2 ms` alone exceeds the whole budget, before any AES
+  work; the smallest possible mail is 17.6 ms, 1.8x over;
+* with the pessimistic mKEM scaling it is ~62 ms, 6x over;
+* so the Free tier cannot seal anything on the §7.1 path. Do not advertise it.
 
 **Recommended inbound size cap: 25 MiB per object.**
 
-* Worst case on Paid: 3.3 s (native mKEM) / 4.9 s (pessimistic), leaving
-  >80 % of the 30 s default for request handling, retries and the rest of the
-  object graph (meta+body+evidence);
-* it stays well inside the 128 MB/isolate memory limit: the seal path holds
-  plaintext + ciphertext + a 256-byte batch scratch + at most 2 x 2 KB of GHASH
-  tables, i.e. roughly 2x the payload;
-* 5 MiB is the "comfortable" default (1.2 s native / 2.8 s pessimistic with
-  N=64) if the
+* worst case on Paid: 2.81 s (native mKEM) / 4.53 s (pessimistic), leaving
+  >85 % of the 30 s default for the other objects of the same mail (meta, ev,
+  idx are small), retries and the rest of the request;
+* memory stays within 128 MB/isolate: plaintext + ciphertext + a 16-block
+  scratch + at most 2 x 2 KB (strict) or 32 KB (table) of GHASH state;
+* 5 MiB is the comfortable default (1.07 s at N=64 pessimistic) if the
   deployment wants a smaller blast radius;
-* a higher cap (the 30 s default would allow ≈280 MiB at N=1) is not
-  recommended: it is bounded by memory and by retry/queue semantics long before
-  it is bounded by CPU.
+* a larger cap is bounded by memory and queue semantics long before CPU.
+
+**Client side (`nmkem.wasm`), for completeness:** C = 5.4 MiB/s means a 25 MiB
+sent-copy or draft re-seal/verify costs 4.6 s on the *client*, which is a
+browser-main-thread concern rather than a Workers one; the same numbers are
+why the client path is not given the table GHASH (§4.3 of AEAD.md).
 
 ## 5. What changed to make this fit
 
-Before P12 the table-free AES-256-GCM measured **0.68 MiB/s** (native); a
-25 MiB mail needed **36.8 s** of CPU, which did not fit the 30 s default even
-with no mKEM. P12 replaced the byte-at-a-time AES with a 16-block bitsliced
-kernel and the bit-serial GHASH with table GHASH (`AEAD.md` §4–§6): the same
-25 MiB object now takes **2.67 s** to seal in the artifact, a **13.8x**
-improvement at the wasm level and **~50x** natively, and the mKEM — not the
-AEAD — is now the largest fixed cost.
-
+Before P12 the table-free AES-256-GCM measured **0.68 MiB/s**; a 25 MiB mail
+needed **36.8 s** of CPU, which did not fit the 30 s default even with no
+mKEM. P12 replaced the byte-at-a-time AES with a 16-block bitsliced kernel and
+the bit-serial GHASH with a table implementation, then (on review) put the
+table GHASH behind the seal-only profile because it leaks the GHASH state
+through its table index. Net effect on the Worker path: 0.68 -> 11.5 MiB/s in
+the artifact (**17x**), 25 MiB in 2.17 s; on the client's constant-time path,
+0.68 -> 5.4 MiB/s (**8x**); natively 0.68 -> 21.3 (strict) / 36.2 (table).
 ## 6. Open follow-ups
 
 1. **Measure the mKEM in the artifact.** `MKEM.md` §8 is native; `nmkem.wasm

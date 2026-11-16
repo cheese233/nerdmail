@@ -151,47 +151,59 @@ four counter bytes are rewritten per batch (the `u32be` counter, with the same
 overflow rule as before: `inc32` raises if a block would reuse
 `0xFFFFFFFF`). A trailing partial batch is computed and truncated.
 
-### 4.2 GHASH: public-indexed tables (the default)
+### 4.2 GHASH: strict, table-free (the default)
 
-`Ghash.Table` multiplies in GF(2^128) with 4-bit tables. The textbook single
-4-bit table needs, after every nibble, a multiply by `x^4` whose reduction
-depends on the four bits that fall off the **accumulator** — that value is
-secret, so a 16-entry reduction table would be a secret-indexed memory access
-even though the main table is indexed by ciphertext nibbles.
+`Ghash.Strict` is bit-serial multiplication in the SP 800-38D §6.3 style: 128
+fixed mask iterations over two 64-bit words (one mask selection, one AND pair,
+one XOR pair and one shift/merge pair per bit), with **four-block
+aggregation**: `H^2..H^4` are precomputed once and a group of four blocks is
+`Z' = (Z^X1)*H^4 ^ X2*H^3 ^ X3*H^2 ^ X4*H`, evaluated as four independent
+bit-serial multiplies in one interleaved 128-step loop, so the serial
+dependency chain is amortised over four blocks. No array is ever indexed by a
+value derived from `H`, so this is the only path that satisfies the
+constant-time discipline end to end — hence the default.
 
-P12 therefore precomputes one table **per nibble position**: for each
-coefficient group `q` (0..31) and each 4-bit value `n`,
+Measured in the artifact: 6.0–6.5 MiB/s of GHASH, i.e. 4.1–4.6 MiB/s for a
+whole GCM seal/open (§6).
+
+### 4.3 GHASH: table (opt-in, **not** constant time)
+
+`Ghash.Table` multiplies in GF(2^128) with 4-bit tables, one **per nibble
+position**: for each coefficient group `q` (0..31) and each 4-bit value `n`,
 `tab[q*16+n] = n * H * x^(4q)`. The per-block work is then a pure XOR
 accumulation of 32 table entries (or 16, with a 256-entry byte-position table
-folded from two nibble positions). Consequences:
+folded from two nibble positions), which removes both the shift and the `x^4`
+reduction from the loop. In the artifact it is ~3x the GHASH rate and ~2x the
+seal rate of `Strict` (§6).
 
-- **every index is a nibble/byte of the ciphertext or AAD** — public by
-  construction (NMC3 chunk bytes and AAD are metadata/plaintext-adjacent,
-  never key material), so there is no secret-derived address;
-- the tables hold only multiples of the secret `H`; the secret is the table
-  *content*, never an index. That is exactly the nettle/OpenSSL/BoringSSL
-  `Htable` trade;
-- setup is 128 constant-time `mulx` steps plus masked XORs: 2 KB of nibble
-  tables, and 32 KB of byte tables for messages of at least 64 KiB (§6
-  measures why that is the threshold);
-- AES itself remains table-free, as §3.4 requires.
+**The positional tables do not make it constant time.** GHASH chains as
+`Y_i = (Y_{i-1} ^ C_i) * H`, so the operand whose nibbles select a table entry
+is `Y_{i-1} ^ C_i`. `C_i` is public, but `Y_{i-1}` is the *secret* GHASH
+state, so a cache observer learns secret-derived nibbles and can attack `H`.
+The positional trick removes only the *second* secret index that the textbook
+form adds (the per-nibble `x^4` reduction); it cannot remove this one, because
+the chaining is exactly what the table makes cheap. Efficient table GHASH in
+the wild (`Htable` in nettle/OpenSSL/BoringSSL) has the same property, which is
+why those libraries gate it on the platform's timing model.
 
-### 4.3 GHASH: strict, table-free (available, not default)
+Consequently `Table` is an **opt-in**, and the decision lives in one place,
+`lib/nmabi/seal.ml`:
 
-`Ghash.Strict` is the table-free fallback: bit-serial multiplication in the
-SP 800-38D §6.3 style, 128 fixed mask iterations over two 64-bit words (one
-mask selection, one AND pair, one XOR pair and one shift/merge pair per bit),
-with **four-block aggregation**: `H^2..H^4` are precomputed once and a group
-of four blocks is `Z' = (Z^X1)*H^4 ^ X2*H^3 ^ X3*H^2 ^ X4*H`, evaluated as
-four independent bit-serial multiplies in one interleaved 128-step loop, so
-the serial dependency chain is amortised over four blocks.
+* the **seal-only Worker profile** (`nmcore.wasm`) uses it: spec §L3 already
+  concedes that the platform can read Worker memory, and the `H` it would leak
+  belongs to a message the platform just received in plaintext. The Worker
+  seal path measures **11.4 MiB/s** in the artifact instead of 5.4;
+* the **full/client profile** (`nmkem.wasm`) never uses it — the same code
+  runs there with keys the platform must not learn;
+* both paths produce byte-identical ciphertexts and tags (the tests check
+  this), so an object sealed on the Worker opens anywhere.
+
+AES itself remains table-free in both profiles, as §3.4 requires.
 
 Both paths are selected per call with `?ghash:[`Table|`Strict]`, produce
 byte-identical output, and are covered by the tests (including all four
-published GCM cases through `Strict`). The default is `Table` because it is
-measurably faster: on a 1 MiB input the table path is ~4x the GHASH rate and
-~1.6x the seal rate of `Strict`, in the artifact and natively (§6, last line
-of the harness output).
+published GCM cases through `Strict`). The default is `Strict`; §4.3 says who
+may ask for `Table` and why.
 
 ### 4.4 Limits
 
@@ -289,48 +301,67 @@ dune exec test/bench/bench_aead.exe        # native, same table
 seal, GCM open — MiB/s. A final line measures both GHASH modes on the same
 1 MiB input (see below).
 
-**Native x86-64** (`nerdmail/core-dev:latest`, OCaml 5.4):
+**Native x86-64** (`nerdmail/core-dev:latest`, OCaml 5.4, default = `Strict`):
 
 | size | AES blocks | CTR | GHASH | seal | open |
 |---|---|---|---|---|---|
-| 9 B | 3.3 | 0.25 | 0.27 | 0.12 | 0.12 |
-| 16 B | 3.1 | 0.44 | 0.48 | 0.21 | 0.21 |
-| 1 KiB | 48.3 | 19.1 | 26.7 | 10.2 | 10.2 |
-| 64 KiB | 47.4 | 42.3 | 94.9 | 29.3 | 29.3 |
-| 1 MiB | 46.9 | 43.6 | 156.5 | **33.7** | **35.2** |
-| 8 MiB | 45.7 | 45.2 | 165.0 | **34.9** | **34.2** |
+| 9 B | 3.1 | 0.25 | 4.5 | 0.21 | 0.21 |
+| 16 B | 3.1 | 0.43 | 8.0 | 0.37 | 0.36 |
+| 1 KiB | 48.3 | 18.9 | 38.0 | 11.8 | 11.6 |
+| 64 KiB | 46.7 | 42.9 | 40.3 | 20.8 | 20.8 |
+| 1 MiB | 46.0 | 44.5 | 40.8 | **21.3** | **21.3** |
+| 8 MiB | 46.2 | 44.6 | 40.7 | **21.1** | **21.0** |
 
-**`dist/nmcore.wasm` under wasmtime** (the Worker artifact):
+**`dist/nmcore.wasm` under wasmtime** (default = `Strict`):
 
 | size | AES blocks | CTR | GHASH | seal | open |
 |---|---|---|---|---|---|
-| 9 B | 0.28 | 0.03 | 0.07 | 0.02 | 0.02 |
-| 16 B | 0.28 | 0.06 | 0.12 | 0.03 | 0.03 |
-| 1 KiB | 4.4 | 2.0 | 1.9 | 0.81 | 0.55 |
-| 64 KiB | 8.9 | 9.2 | 13.4 | 6.5 | 6.7 |
-| 1 MiB | 17.1 | 16.7 | 24.9 | **9.2** | **9.5** |
-| 8 MiB | 17.5 | 17.0 | 27.4 | **9.8** | **10.0** |
+| 9 B | 0.28 | 0.03 | 0.11 | 0.02 | 0.02 |
+| 16 B | 0.28 | 0.06 | 0.19 | 0.04 | 0.03 |
+| 1 KiB | 4.3 | 1.9 | 1.0 | 0.61 | 0.48 |
+| 64 KiB | 9.0 | 9.1 | 3.2 | 1.88 | 2.00 |
+| 1 MiB | 15.1 | 15.9 | 6.0 | **3.67** | **4.11** |
+| 8 MiB | 16.0 | 16.4 | 6.1 | **3.78** | **4.26** |
+| 25 MiB | 16.9 | 16.9 | 6.5 | **4.08** | **4.56** |
 
-Before P12 (native, 1 MiB, `test_aead.ml`'s old `bench/throughput`):
+**The same artifact on the seal-only profile's own entry point**
+(`Seal.aead_seal`, i.e. the path the Worker actually calls, which selects
+`Table`): **11.4–11.6 MiB/s** at 1 MiB, printed as the `profile seal` line of
+`bench`. `nmkem.wasm`'s full profile stays at **5.4 MiB/s** on the same line
+because it must use `Strict`. §4.3 explains the split.
+
+Before P12 (native, 1 MiB, `test_aead.ml`'s old `throughput` case):
 `seal 1.473 s = 0.68 MiB/s`, `open 1.481 s = 0.68 MiB/s`.
 
-So: **0.68 -> 33.7 MiB/s native (49x)** and **0.68 -> 9.2 MiB/s in the wasm
-artifact (13.6x)** for seal, with open at 9.5 MiB/s; at 8 MiB the artifact
-does 9.8/10.0 MiB/s. The acceptance target (>= 8 MiB/s in the artifact, >= 12x
-the 0.68 baseline) is met at 1 MiB and above; the native stretch (20 MiB/s) is
-exceeded by ~1.7x. Small sizes are setup-bound (~0.43 ms per seal in the
-artifact: key schedule + one batch + GHASH tables), which is why the 9 B/16 B
-rows are reported as rates but are not meaningful beyond that per-call cost;
+So, at a fixed 1 MiB input:
+
+| path | before | after | factor |
+|---|---|---|---|
+| native, default (`Strict`) | 0.68 | 21.3 | **31x** |
+| native, `Table` | 0.68 | 36.2 | **53x** |
+| wasm artifact, default (`Strict`) | 0.68 | 3.7–4.1 | **5.4–6x** |
+| wasm artifact, Worker seal profile | 0.68 | 11.4–11.6 | **17x** |
+
+The originally chosen acceptance target (>= 8 MiB/s in the artifact) is met by
+the Worker's seal path (11.4) but **not** by the client's constant-time path
+(4.1), which is a deliberate trade recorded in §4.3 rather than a miss: making
+the client path fast would mean leaking the GHASH state through a table index.
+Small sizes are setup-bound (~0.43 ms per seal in the artifact: key schedule,
+one batch, GHASH constant precomputation), which is why the 9 B/16 B rows are
+reported as rates but are not meaningful beyond that per-call cost;
 [`BUDGET.md`](BUDGET.md) uses the millisecond figures.
 
-Where the artifact time goes at 1 MiB: CTR 16.7 MiB/s, GHASH 24.8 MiB/s, seal
-9.2 MiB/s (`1/9.2 ≈ 1/16.7 + 1/24.8`, plus the single setup batch).
+Where the artifact time goes at 1 MiB on the `Strict` path: CTR 15.9 MiB/s,
+GHASH 6.0 MiB/s, seal 3.67 MiB/s (`1/3.67 ≈ 1/15.9 + 1/6.0`), so GHASH is the
+binding constraint; on the Worker seal path the table GHASH is 30 MiB/s and the
+bitsliced CTR is the binding constraint.
 
 Both GHASH paths are measured on the same 1 MiB input (the harness prints one
-extra line after the table): in `nmcore.wasm`, GHASH **table 29.1 vs strict
-7.6 MiB/s** and seal **table 11.6 vs strict 5.2 MiB/s** (best of 3); natively,
-GHASH **164.7 vs 40.7** and seal **34.6 vs 21.1**. That is the >1.5x margin
-that makes `Table` the default, measured rather than assumed.
+extra line after the table): in `nmcore.wasm`, GHASH **table 30.3 vs strict
+7.8 MiB/s** and seal **table 11.5 vs strict 5.4** (best of 3); natively, GHASH
+**164.6 vs 41.0** and seal **36.2 vs 21.4**. `Table` is therefore ~3x on GHASH
+and ~2x on a whole seal — it is the default *nowhere*, only on the seal-only
+profile (§4.3).
 
 ## 7. Deferred: ChaCha20-Poly1305 (`0x0002`)
 

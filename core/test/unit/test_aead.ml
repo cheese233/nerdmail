@@ -536,10 +536,10 @@ let gcm_modes () =
       List.iter
         (fun naad ->
           let pt = rnd_bytes st n and aad = rnd_bytes st naad in
-          let table = Gcm.seal ~key ~nonce ~aad pt in
+          let table = Gcm.seal ~ghash:Gcm.Table ~key ~nonce ~aad pt in
           let strict = Gcm.seal ~ghash:Gcm.Strict ~key ~nonce ~aad pt in
           check_hex
-            (Printf.sprintf "n=%d aad=%d Strict == Table" n naad)
+            (Printf.sprintf "n=%d aad=%d Table == Strict" n naad)
             (hex table) strict;
           (match Gcm.open_ ~ghash:Gcm.Strict ~key ~nonce ~aad strict with
            | Ok got -> Alcotest.(check string) "Strict open round trip" pt got
@@ -558,8 +558,17 @@ let gcm_modes () =
       check_hex (Printf.sprintf "GCM spec case %d Strict ct||tag" c.id)
         (c.ct ^ c.tag) sealed)
     gcm_spec_cases;
-  Alcotest.(check bool) "default is the table path" true
-    (Gcm.default_ghash = Gcm.Table)
+  (* The default must be the constant-time path: [Table] indexes a table with
+     the secret GHASH state (see aes_gcm.ml's header), so it may only ever be
+     requested explicitly. *)
+  Alcotest.(check bool) "default is the constant-time (strict) path" true
+    (Gcm.default_ghash = Gcm.Strict);
+  (* ...and an explicit [Table] request must still agree with [Strict]. *)
+  let k = String.make 32 '\001' and n = String.make 12 '\002' in
+  let pt = String.init 1000 (fun i -> Char.chr (i land 0xff)) in
+  check_hex "explicit Table == default Strict"
+    (hex (Gcm.seal ~ghash:Gcm.Table ~key:k ~nonce:n ~aad:"a" pt))
+    (Gcm.seal ~key:k ~nonce:n ~aad:"a" pt)
 
 (* ------------------------------------------------------------------ *)
 (* Throughput (measured, printed, recorded in docs/AEAD.md)            *)

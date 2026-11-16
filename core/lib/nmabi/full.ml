@@ -79,7 +79,9 @@ let hmac_bytes = Seal.hmac_bytes
 let hkdf_extract = Seal.hkdf_extract
 let hkdf_expand = Seal.hkdf_expand
 let aead_import = Seal.aead_import
-let aead_seal = Seal.aead_seal
+(* Client profile: the constant-time GHASH, never the table one (§3.6). *)
+let aead_seal ~handle ~nonce ~aad pt =
+  Seal.aead_seal_with ~ghash:Nmcore.Aes_gcm.Strict ~handle ~nonce ~aad pt
 let mkem_encap = Seal.mkem_encap
 let ed_generate = Seal.ed_generate
 let ed_sign = Seal.ed_sign

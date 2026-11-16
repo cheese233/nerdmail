@@ -34,12 +34,14 @@ val tag_size : int
 (** 16 bytes for both registered suites. *)
 
 val seal :
+  ?ghash:Aes_gcm.ghash ->
   suite:suite -> key:string -> nonce:string -> aad:string -> string ->
   (string, [> `Unsupported ]) result
 (** [seal ~suite ~key ~nonce ~aad pt] is [Ok (ct || tag16)].  A suite that is
     not compiled in is `Error `Unsupported`, never an exception. *)
 
 val open_ :
+  ?ghash:Aes_gcm.ghash ->
   suite:suite -> key:string -> nonce:string -> aad:string -> string ->
   (string, [> `Auth | `Unsupported ]) result
 (** Authentication failure is `Error `Auth` (no plaintext); an unavailable

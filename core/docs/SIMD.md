@@ -122,8 +122,9 @@ Keep the bitsliced scalar implementation for P12:
 
 * it needs no toolchain change, no linear-memory bridge and no hand-written
   WAT, so it stays pure OCaml and reviewable;
-* it already puts the wasm seal at **9.2–9.9 MiB/s** (1–8 MiB messages) and
-  native at **34–35 MiB/s**, which fits the Workers Paid budget with margin
+* it already puts the wasm seal at **11.5 MiB/s** on the Worker seal-only path
+  (17x the 0.68 baseline), 5.4 MiB/s on the client's constant-time path, and 21.3
+  MiB/s natively, which fits the Workers Paid budget with margin
   ([`BUDGET.md`](BUDGET.md));
 * the residual benefit (estimated 2–4x) does not change any budget verdict:
   the Free tier already cannot run the mKEM seal path at all, and Paid is

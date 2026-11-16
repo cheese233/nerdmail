@@ -46,8 +46,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 184,290 B | `152f42012d92eb69db5e1256077eefdecb2c00cce14f27017f3bef3aa075664b` |
-| `dist/nmkem.wasm` — full-profile client KEM | 197,255 B | `b69a8b99d76a87564d2ff0a5ecee5d9ba649ab54a2b8b5da1700bd86f587b209` |
+| `dist/nmcore.wasm` — seal-only Worker command | 185,191 B | `795ee0c8405aadcf4d650cd0df4ccf4a11d086350b4b6b1ed793b3c8db0ca4b3` |
+| `dist/nmkem.wasm` — full-profile client KEM | 198,174 B | `c3feed8196751c9857b87d5e1dc78c322366eaa3e128cd6bb7de83b8f07814fa` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by
@@ -92,10 +92,17 @@ Individual targets: `sync`, `build`, `test`, `coq`, `wasi`, `shell`.
 
 ## Known limitations (honest list)
 
-* **AES-256-GCM throughput is 33.7 MiB/s native and 9.2-9.9 MiB/s in
-  `nmcore.wasm`** (was 0.68; see docs/AEAD.md §6).  The §19 Workers CPU
-  budget is closed by docs/BUDGET.md: the Paid tier fits (25 MiB object ~3 s),
-  the Free tier cannot seal anything (mKEM N=1 alone is 16 ms).
+* **AES-256-GCM throughput** (was 0.68 MiB/s): **11.5 MiB/s** on the Worker
+  seal-only path in `nmcore.wasm` (17x), **5.4 MiB/s** on the client
+  full-profile path in `nmkem.wasm` (8x, constant-time GHASH), and 21.3
+  (strict) / 36.2 (table) MiB/s natively.  See docs/AEAD.md §6.  The §19
+  Workers CPU budget is closed by docs/BUDGET.md: the Paid tier fits (25 MiB
+  object = 2.17 s seal, 2.19 s with a one-recipient mKEM), the Free tier cannot
+  seal anything (mKEM N=1 alone is 16 ms).
+* **The two AEAD profiles differ on purpose.**  The strict, table-free GHASH is
+  the default everywhere; only the seal-only Worker profile opts into the fast
+  table GHASH, because that table is indexed with the secret GHASH state and
+  §L3 already concedes Worker memory visibility (docs/AEAD.md §4.3).
 * **ChaCha20-Poly1305 (§3.1 suite 0x0002) is deferred**: registered, fails
   closed, not compiled.  NMC3 rejects it.
 * **Legacy primitives are deferred**: RSA and ECDSA return `ERR_UNSUPPORTED`;

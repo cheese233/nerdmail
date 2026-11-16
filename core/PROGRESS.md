@@ -18,7 +18,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P9 — sub-certificates, windows, Merkle, grants | done | `nmproto`: `perm` (§6.1/R6), RFC 6962 `merkle`, `grant` (§13.1), `cert` (§6.1/§6.3/§6.4) and `cert_chain` (§6.2); 36 new tests; `docs/CERTS.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p9`) |
 | P10 — ingest evidence, request auth, log, R8 | done | `nmproto`: `wire`, `evidence` (§9.2), `checkpoint` (§9.3), `request` (§14.2), `log` (§16.2), `lc_fresh` (§2 F(k)/R8); Coq `NmTime` gained the F(k)/R8 arithmetic; 37 new tests; `docs/INGEST.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p10`) |
 | P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
-| P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it (public-indexed GHASH tables + table-free `Strict` fallback), `bench_aead` + `bench` command in both wasm artifacts, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6; seal 0.68 → 33.7 MiB/s native / 9.2 MiB/s wasm; gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
+| P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it, `bench_aead` + a `bench` command in both wasm artifacts that also reports the profile's own seal path, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6. GHASH: table-free `Strict` is the **default** everywhere (the table variant indexes with the secret GHASH state — corrected in a follow-up commit), and only the seal-only profile opts into the fast table path. Seal 0.68 → 11.5 MiB/s wasm on the Worker path (17x), 5.4 MiB/s on the client's constant-time path (8x), 21.3/36.2 MiB/s native (strict/table). Gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
 
 ## Independent final verification (lead agent, 2026-11-16)
 
@@ -52,10 +52,10 @@ All phases P0–P12 are done.  The deliverable is:
 * **Verified core**: Coq proofs + checked-in extraction for time, permissions,
   certificates, Padmé, the NMC3 nonce schedule, mKEM grouping and log
   invariants; `scripts/check-coq.sh` enforces determinism/freshness.
-* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 184,290 B,
-  sha256 `152f42012d92eb69db5e1256077eefdecb2c00cce14f27017f3bef3aa075664b`) and
-  `dist/nmkem.wasm` (full, 197,255 B, sha256
-  `b69a8b99d76a87564d2ff0a5ecee5d9ba649ab54a2b8b5da1700bd86f587b209`).
+* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 185,191 B,
+  sha256 `795ee0c8405aadcf4d650cd0df4ccf4a11d086350b4b6b1ed793b3c8db0ca4b3`) and
+  `dist/nmkem.wasm` (full, 198,174 B, sha256
+  `c3feed8196751c9857b87d5e1dc78c322366eaa3e128cd6bb7de83b8f07814fa`).
   Imports: the ten `wasi_snapshot_preview1` functions listed in docs/WASI.md §3
   (`clock_time_get` is the P12 `bench` clock).
   Exports: exactly `_start` and `memory`.  `dist/nmcore.exports.sha256` holds the
@@ -156,6 +156,23 @@ deferred to a later phase. Newest first.
   wasm `bench` output captured in `docs/BUDGET.md` §2 / `docs/AEAD.md` §6.
 - Deferred: dudect (still), wasm mKEM timing (the budget's pessimistic column
   is an extrapolation), and the v128 kernel.
+- **Correction after the phase commit (lead review).** The first P12 pass made
+  the table GHASH the *default* and documented "every index is a nibble of the
+  ciphertext/AAD, public by construction". That claim was wrong: GHASH chains as
+  `Y_i = (Y_{i-1} ^ C_i) * H`, so the operand whose nibbles select a table entry
+  is `Y_{i-1} ^ C_i` -- the index is derived from the *secret* GHASH state. The
+  same review found that the `bench` "table vs strict" comparison line was
+  measuring the default twice (it printed 7.5 vs 7.5 for the GHASH pair) and that
+  a new test double-hexed its argument. Fixes: `default_ghash = Strict`; the
+  table path is opt-in and only the seal-only profile asks for it
+  (`lib/nmabi/seal.ml`, `aead_seal_with`), while `Full.aead_seal` is pinned to
+  `Strict`; the bench comparison and main table now measure the intended paths;
+  `Aead.seal/open_` gained `?ghash`; and both WASI artifacts print a
+  `profile seal (1 MiB, ABI path)` line, so the budget number is measured on the
+  artifact path the Worker actually calls. Re-measured at 1 MiB: Worker profile
+  **11.4-11.6 MiB/s**, client full profile 5.4, library default 3.7-4.1, native
+  21.3 (strict) / 36.2 (table). `docs/AEAD.md` §4.2/§4.3, `docs/BUDGET.md`
+  §1-§5, `README.md` and `docs/SIMD.md` §3 were rewritten around these numbers.
 
 ### P11 (NMCA ABI, seal-only WASI artifacts, end-to-end flow)
 - `lib/nmabi/` is a real public library (no longer `allow_empty`):

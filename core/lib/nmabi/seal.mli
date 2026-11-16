@@ -77,6 +77,15 @@ val aead_import :
     but deferred, so [aead_seal] on it is [ERR_UNSUPPORTED]).  [key] must be
     32 bytes. *)
 
+val aead_seal_with :
+  ghash:Nmcore.Aes_gcm.ghash ->
+  handle:Types.handle -> nonce:string -> aad:string -> string ->
+  (string, Types.error) result
+(** [aead_seal_with ~ghash ~handle ~nonce ~aad pt] is the shared seal body with
+    an explicit GHASH choice.  Seal-only callers that own the §L3 trust
+    decision use it directly; the exported [aead_seal] is
+    [aead_seal_with ~ghash:Nmcore.Aes_gcm.Table]. *)
+
 val aead_seal :
   handle:handle ->
   nonce:string ->

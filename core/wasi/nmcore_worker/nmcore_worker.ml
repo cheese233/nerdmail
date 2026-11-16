@@ -177,5 +177,21 @@ let dispatch op args : (string, Types.error) result =
 
 let () =
   Seal.use_host_entropy ();
+  (* The profile's own seal path, which is what the Worker actually calls and
+     which selects the fast table GHASH (see lib/nmabi/seal.ml). *)
+  let profile_seal =
+    match
+      Seal.aead_import ~suite:1 ~key:(String.make 32 '\000')
+        ~usage:Nmabi.Types.Nmc
+    with
+    | Error _ -> None
+    | Ok handle ->
+        Some
+          (fun ~nonce ~aad pt ->
+            match Seal.aead_seal ~handle ~nonce ~aad pt with
+            | Ok ct -> ct
+            | Error _ -> "")
+  in
   exit
-    (Nmwasi_driver.run ~info:(Seal.info ()) ~selftest ~kat ~dispatch Sys.argv)
+    (Nmwasi_driver.run ?profile_seal ~info:(Seal.info ()) ~selftest ~kat
+       ~dispatch Sys.argv)

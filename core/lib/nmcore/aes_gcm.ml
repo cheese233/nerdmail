@@ -30,24 +30,36 @@
    SP 800-38D §6.3 (a 128-bit block is two big-endian `Int64` words, the
    "shift right and reduce with 0xE1<<120" convention).
 
-   (1) [Table] (default) — GHASH with 4-bit tables, one per nibble position,
-       so the per-block loop is 32 XOR accumulations of 128-bit table entries
-       and needs no shift or reduction.  The tables hold multiples of the
-       *secret* hash key H; **the index** used to read them is a 4-bit nibble
-       of the ciphertext or AAD, i.e. of public data.  Nothing secret reaches
-       an array index: the secret is the table *contents*, never a selector.
-       The textbook single-table form needs a per-nibble reduction indexed by
-       the (secret) accumulator; the positional tables are exactly what removes
-       that, and docs/AEAD.md §4 records the decision.  This is the same trade
-       nettle, OpenSSL's `gcm128.c` and BoringSSL make (`Htable`); the AES
-       itself stays table-free, as §3.4 requires, and so does [Strict].
-   (2) [Strict] — table-free bit-serial multiplication, 128 fixed mask
-       iterations per block over two 64-bit words, with four-block aggregation
-       (`Z' = Z*H^4 ^ X1*H^4 ^ X2*H^3 ^ X3*H^2 ^ X4*H`, precomputed
-       H^2..H^4) so the four independent multiplies share one loop body and
-       the serial dependency chain is amortised over four blocks.  This is
-       the path §3.4's table-free rule would demand if the table path were
-       ever withdrawn.
+   (1) [Strict] (default) — table-free bit-serial multiplication, 128 fixed
+       mask iterations per block over two 64-bit words, with four-block
+       aggregation (`Z' = Z*H^4 ^ X1*H^4 ^ X2*H^3 ^ X3*H^2 ^ X4*H`, H^2..H^4
+       precomputed once) so four independent multiplies share one loop body
+       and the serial dependency chain is amortised.  No array is ever indexed
+       by a value that depends on H, so this is the only path that satisfies
+       the constant-time discipline end to end.
+   (2) [Table] (opt-in) — GHASH with 4-bit tables, one per nibble position, so
+       the per-block loop is 32 XOR accumulations of 128-bit table entries with
+       no shift and no reduction.  It is ~4x faster than [Strict].
+
+       **It is not constant time, and the earlier note in this file claiming
+       otherwise was wrong.**  GHASH chains as `Y_i = (Y_{i-1} ^ C_i) * H`, so
+       the operand whose nibbles select a table entry is `Y_{i-1} ^ C_i`;
+       `C_i` is public but `Y_{i-1}` is the *secret* GHASH state.  A cache
+       observer therefore learns secret-derived nibbles and can attack `H`
+       itself.  What the positional tables remove is only the *second* secret
+       index (the textbook form needs a per-nibble x^4 reduction indexed by the
+       accumulator); they do not remove this one.  Efficient table GHASH in
+       the wild (`Htable` in nettle/OpenSSL/BoringSSL) has the same property,
+       which is exactly why those libraries use it only on platforms where the
+       timing model allows it.
+
+       Therefore [Table] is opt-in only: acceptable on the seal-only Worker
+       path, where spec §L3 already concedes that the platform can see Worker
+       memory (and the seal path's H belongs to a message the platform just
+       received in plaintext), and **never** on a client `open_` path, where
+       the same code runs under `nmkem.wasm` with a key the platform must not
+       learn.  docs/AEAD.md §4 and docs/BUDGET.md carry the decision and the
+       measured cost of it.
 
    [Strict] is selected per call with the optional `?ghash` argument; both
    produce byte-identical ciphertexts and tags (the tests check that).
@@ -117,17 +129,14 @@ let mulx (h, l) =
     Why this shape: the textbook 4-bit GHASH table needs, after every nibble,
     a multiply by x^4 whose reduction depends on the four dropped bits of the
     *accumulator* -- that is secret, so the usual 16-entry reduction table
-    would make a secret-derived memory index even though the main table is
-    indexed by public ciphertext nibbles.  Pre-computing one table per nibble
-    position removes both the shift and the reduction from the per-block loop:
-    the per-block work is then pure XOR accumulation of table entries, and
-    **every index is a nibble of the ciphertext/AAD** (public by construction:
-    NMC3 chunk bytes).  The tables hold only multiples of the secret H, which
-    is exactly the nettle/OpenSSL trade -- the secret is the table *content*,
-    never an index.
+    would add a second secret-derived memory index.  Pre-computing one table
+    per nibble position removes the shift and the reduction from the per-block
+    loop: the per-block work is then pure XOR accumulation of table entries.
+    The operand is still `Y_{i-1} ^ C_i`, which is secret-derived, so this path
+    is **not** constant time (see the header warning); [Table] is opt-in only.
 
     Setup is 128 constant-time `mulx` steps plus 512 masked XORs (2 KB of
-    tables), which is why the table path is the default. *)
+    tables), which is why the table path pays off only for larger inputs. *)
 let make_tab_pos (h, l) =
   let thi = Array.make (32 * 16) 0L and tlo = Array.make (32 * 16) 0L in
   (* No refs in this build loop: every value below is an immutable local, so
@@ -166,8 +175,8 @@ let make_tab_pos (h, l) =
   (thi, tlo)
 
 (** Multiply by H with the per-nibble-position tables: 32 XOR accumulations,
-    no shift and no reduction.  Every table index is a nibble of the public
-    input block; the accumulator is never used as an index. *)
+    no shift and no reduction.  The index is a nibble of the operand, and the
+    operand carries the secret GHASH accumulator -- see the header warning. *)
 let gmul_pos (thi, tlo) (xh, xl) =
   let rh = ref 0L and rl = ref 0L in
   for i = 0 to 15 do
@@ -442,7 +451,7 @@ let ghash_strict (h, l) aad ct =
 let ghash_of mode h aad ct =
   match mode with Table -> ghash_table h aad ct | Strict -> ghash_strict h aad ct
 
-let default_ghash = Table
+let default_ghash = Strict
 
 (* ------------------------------------------------------------------ *)
 (* GCTR                                                                *)

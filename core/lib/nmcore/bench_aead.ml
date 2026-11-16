@@ -112,7 +112,7 @@ let run ?(sizes = sizes) () =
   in
   let table_ghash =
     best_time ~target:0.05 ~max_iters:1000 (fun () ->
-        Aes_gcm.ghash_bytes ~h ~aad ~ct ())
+        Aes_gcm.ghash_bytes ~ghash:Aes_gcm.Table ~h ~aad ~ct ())
   in
   let strict_seal =
     best_time ~target:0.05 ~max_iters:1000 (fun () ->
@@ -120,7 +120,7 @@ let run ?(sizes = sizes) () =
   in
   let table_seal =
     best_time ~target:0.05 ~max_iters:1000 (fun () ->
-        Aes_gcm.seal ~key ~nonce ~aad pt)
+        Aes_gcm.seal ~ghash:Aes_gcm.Table ~key ~nonce ~aad pt)
   in
   Printf.printf
     "1 MiB: GHASH table %.2f vs strict %.2f MiB/s | seal table %.2f vs strict %.2f MiB/s\n%!"

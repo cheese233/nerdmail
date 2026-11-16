@@ -18,9 +18,9 @@ Paths are relative to `core/`.
 | 3.1 | Registry: mKEM `0xFF01`, AEAD `0x0001/0x0002/0x0003`, Ed25519, RSA fallback | `lib/nmcore/mkem.ml`, `lib/nmcore/aead.ml`, `lib/nmcore/ed25519.ml` | `test_mkem`, `test_aead`, `test_ed25519` | `0x0001` and mKEM implemented; ChaCha20-Poly1305 (`0x0002`) registered but **deferred**; `0x0003` reserved/rejected; RSA/ECDSA **out of scope** |
 | 3.2 | Notation and domain separation (`KDF`, `SIG`, `H`, labels) | `lib/nmcore/domain.ml` (CBOR info arrays) | `test_domain` | implemented |
 | 3.3 | NMCA v3 primitive ABI | `lib/nmabi/` (`types`, `handles`, `runtime`, `seal`, `full`) | `test_nmabi`, `docs/ABI.md` | implemented (legacy group returns `ERR_UNSUPPORTED`) |
-| 3.4 | Worker `nmcore.wasm`, seal-only | `wasi/nmcore_worker`, `lib/nmabi/seal.ml` | `scripts/check-seal-only.sh`, `scripts/wasi-smoke.sh` | implemented and audited |
+| 3.4 | Worker `nmcore.wasm`, seal-only | `wasi/nmcore_worker`, `lib/nmabi/seal.ml` (which is also where the seal-only profile opts into the fast table GHASH; see `docs/AEAD.md` §4.3) | `scripts/check-seal-only.sh`, `scripts/wasi-smoke.sh` | implemented and audited |
 | 3.5 | Client `nmweb` (WebCrypto) + `nmkem.wasm` | `wasi/nmkem` only | `wasi-smoke` cross-process mKEM | `nmkem.wasm` implemented; the WebCrypto `nmweb` implementation is **out of scope** for this repo |
-| 3.6 | Consistency guarantees: KATs, differential, cross-implementation, static checks, mKEM | KATs in `test/`; static checks in `scripts/`; mKEM tests | `docs/VERIFICATION.md`, `test/vectors/README.md` | KAT + static + mKEM done; **browser differential runs and dudect are not run** |
+| 3.6 | Consistency guarantees: KATs, differential, cross-implementation, static checks, mKEM | KATs in `test/`; static checks in `scripts/`; mKEM tests; constant-time discipline in `docs/AEAD.md` §5 | `docs/VERIFICATION.md`, `test/vectors/README.md` | KAT + static + mKEM done; **browser differential runs and dudect are not run** |
 | 3.7 | mMLKEM768-X25519 | `lib/nmcore/mkem.ml` + `mlkem.ml`, `x25519.ml` | `test_mkem`, `test_mlkem`, `test/vectors/mkem_self_kat.txt`, `docs/MKEM.md` | implemented; no standard vectors exist (self-KAT); documented deviations (explicit RHO, ctx in coins, `grp_id` in wrap) |
 | 4 | Release artifacts (L0): `nmcore.wasm`, `nmkem.wasm`, export-table hash, reproducible Actions, release.json, SW model | `scripts/build-wasi.sh`, `dist/*` hashes | `check-seal-only.sh` prints the wasm and export-table hashes | artifacts + hashes done; **GitHub Actions/Immutable Releases/Sigstore/Service-Worker pipeline out of scope** |
 | 5.1 | Key hierarchy (RS→IK/ARCH/K_cert, vault keys, DKIM, sub-certs) | `lib/nmcore/domain.ml`, `mkem.ml`, `ed25519.ml`; `lib/nmproto/cert_chain.ml` | `test_cert_chain`, integration test steps 1–2 | derivation primitives implemented; vault key epochs, escrow, DKIM custody are **not implemented** |
@@ -78,7 +78,7 @@ Paths are relative to `core/`.
 | DKIM/DMARC test corpus | **out of scope** |
 | Mailbox-state merge semantics | **out of scope** |
 | DNS provider token capability research | **out of scope** |
-| Workers CPU budget measurement | **done**: `docs/BUDGET.md` (measured wasm + native AEAD, MKEM.md mKEM timings, Paid/Free verdict and the 25 MiB cap); building blocks in `docs/AEAD.md` §6 and `docs/MKEM.md` §8 |
+| Workers CPU budget measurement | **done**: `docs/BUDGET.md` (measured wasm + native AEAD, the per-profile seal rates, MKEM.md mKEM timings, Paid/Free verdict and the 25 MiB cap); building blocks in `docs/AEAD.md` §6 and `docs/MKEM.md` §8 |
 | Constant-time testing (dudect, Liftoff/TurboFan) | **not done** |
 | Per-fork gindex table / block-root proof format | **out of scope** |
 | Padmé size mapping / opaque object naming | Padmé frame **done** (`Padme`); listing size mapping out of scope |

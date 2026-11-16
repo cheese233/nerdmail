@@ -36,15 +36,19 @@ let key_size = 32
 let nonce_size = 12
 let tag_size = 16
 
-let seal ~suite ~key ~nonce ~aad pt =
+(* [?ghash] selects the GHASH implementation; it defaults to the module's
+   constant-time one.  Only a caller that owns the trust decision -- the
+   seal-only Worker profile, where spec §L3 already concedes platform
+   visibility of Worker memory -- may ask for [Aes_gcm.Table]. *)
+let seal ?(ghash = Aes_gcm.default_ghash) ~suite ~key ~nonce ~aad pt =
   match suite with
-  | Aes256_gcm -> Ok (Aes_gcm.seal ~key ~nonce ~aad pt)
+  | Aes256_gcm -> Ok (Aes_gcm.seal ~ghash ~key ~nonce ~aad pt)
   | Chacha20_poly1305 -> Error `Unsupported
 
-let open_ ~suite ~key ~nonce ~aad ct =
+let open_ ?(ghash = Aes_gcm.default_ghash) ~suite ~key ~nonce ~aad ct =
   match suite with
   | Aes256_gcm -> (
-      match Aes_gcm.open_ ~key ~nonce ~aad ct with
+      match Aes_gcm.open_ ~ghash ~key ~nonce ~aad ct with
       | Ok pt -> Ok pt
       | Error `Auth -> Error `Auth)
   | Chacha20_poly1305 -> Error `Unsupported

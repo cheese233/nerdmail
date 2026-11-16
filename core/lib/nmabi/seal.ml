@@ -90,7 +90,18 @@ let aead_import ~suite ~key ~usage =
         let key = Bytes.of_string key in
         Ok (Handles.add table ~kind:Types.Aead ~usage (Handles.Aead_key (suite, key)))
 
-let aead_seal ~handle ~nonce ~aad pt =
+(* [aead_seal_with] is the shared body; [aead_seal] is the seal-only profile's
+   entry point and selects the fast table GHASH.  That is the one place where
+   this is allowed: the seal-only profile only ever runs in 
+mcore.wasm,
+   where spec §L3 already concedes that the platform can read Worker memory and
+   where H belongs to a message the platform just received in plaintext.
+   {!Full.aead_seal} overrides it with the constant-time path, because the
+   same code runs client-side under 
+mkem.wasm with keys the platform must
+   not learn.  The two paths produce byte-identical output (tests check it),
+   so an object sealed on the Worker opens anywhere. *)
+let aead_seal_with ~ghash ~handle ~nonce ~aad pt =
   match use_handle ~kind:Types.Aead ~usages:aead_usages handle with
   | Error e -> Error e
   | Ok entry -> (
@@ -102,11 +113,14 @@ let aead_seal ~handle ~nonce ~aad pt =
             | Error `Unsupported -> Error Types.Err_unsupported
             | Ok suite -> (
                 match
-                  Nmcore.Aead.seal ~suite ~key:(Bytes.to_string key) ~nonce ~aad pt
+                  Nmcore.Aead.seal ~ghash ~suite ~key:(Bytes.to_string key) ~nonce
+                    ~aad pt
                 with
                 | Ok ct -> Ok ct
                 | Error `Unsupported -> Error Types.Err_unsupported))
       | _ -> Error Types.Err_internal)
+
+let aead_seal = aead_seal_with ~ghash:Nmcore.Aes_gcm.Table
 
 let mkem_encap ~pks ~ctx ~rho_id =
   match Runtime.rho_of_id rho_id with
