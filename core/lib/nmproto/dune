@@ -6,7 +6,10 @@
 ; `NmPad` rules) and `nmc3` (header/recipients/trailer, seal/open ordering).
 ; P9 adds the unified sub-certificate layer of §6: `perm` (§6.1/R6), `merkle`
 ; (RFC 6962 window tree), `grant` (§13.1), `cert` (§6.1/§6.3/§6.4) and
-; `cert_chain` (§6.2).  P10 adds evidence §9, request auth §14.2 and logs §16.2.
+; `cert_chain` (§6.2).  P10 adds the ingest/transport layer: `wire` (the shared
+; strict-CBOR accessors), `evidence` (§9.2), `checkpoint` (§9.3),
+; `request` (§14.2), `log` (§16.2) and `lc_fresh` (§2 F(k) / §6.3 R8 on the
+; extracted `NmTime`).
 ;
 ; Standard library only: no Unix (the WASI build cannot link it), no Bigarray,
 ; no C stubs.  In-tree dependencies: `nmcbor` for every wire object, `nmcore`
@@ -18,4 +21,5 @@
  (public_name nmproto)
  (libraries nmcbor nmcore nmverified)
 
- (modules crypto padme nmc3 perm merkle grant cert cert_chain))
+ (modules crypto padme nmc3 perm merkle grant cert cert_chain
+          wire evidence checkpoint request log lc_fresh))

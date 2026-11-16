@@ -316,3 +316,149 @@ Proof. vm_compute. reflexivity. Qed.
 
 Example example_device_lifetime_ok : lifetime_ok MAX_DEV 11 7621 7669 = true.
 Proof. vm_compute. reflexivity. Qed.
+
+(** ** Anchor freshness: F(k) and the R8 bound (spec §2, §6.3 R8).
+
+    §2 defines the certificate anchor freshness window
+
+      [F(k) = clamp(2^(k+2), 2^8, 2^15)]
+
+    and §6.3 R8 requires, on the *first* registration of a certificate c at
+    anchor slot h, that
+
+      [first_seen(c) - h <= F(c.k)]   and   [h <= first_seen(c)]
+
+    The second condition is a separate predicate because nat subtraction is
+    truncated: without it [first_seen - h] is 0 for every future anchor h and
+    R8 would accept an anchor the observing client cannot have seen yet.
+
+    This is the arithmetic the OCaml [Lc_fresh] module applies (P10).  The
+    light-client proof that [anchor.root] is the canonical block root at slot h,
+    and the [first_seen(c)] observation itself, are supplied by the caller and
+    are documented as out of scope (§15.2).
+
+    [clamp] is spelled with [Nat.leb] rather than [Nat.min]/[Nat.max] so the
+    three cases stay visible to the proofs and extract as a plain if/then/else. *)
+
+Definition clamp (lo hi x : nat) : nat :=
+  if Nat.leb x lo then lo else if Nat.leb x hi then x else hi.
+
+Definition anchor_fresh_bound (k : nat) : nat :=
+  clamp (pow2 8) (pow2 15) (pow2 (k + 2)).
+
+(* first_seen(c) - h, truncated at 0; the [anchor_fresh_b] conjunction rules
+   out the truncated case. *)
+Definition anchor_delta (first_seen anchor_slot : nat) : nat :=
+  first_seen - anchor_slot.
+
+(* §6.3 R8: fresh anchor and not in the future. *)
+Definition anchor_fresh_b (k first_seen anchor_slot : nat) : bool :=
+  Nat.leb (anchor_delta first_seen anchor_slot) (anchor_fresh_bound k) &&
+  Nat.leb anchor_slot first_seen.
+
+Definition anchor_not_future_b (first_seen anchor_slot : nat) : bool :=
+  Nat.leb anchor_slot first_seen.
+
+(** In the open interval [6, 13] the clamp is inactive, so [F(k) = 2^(k+2)];
+    below and above it the floor / ceiling applies. *)
+
+Lemma clamp_eq_mid : forall lo hi x, lo <= x -> x <= hi -> clamp lo hi x = x.
+Proof.
+  intros lo hi x Hlo Hhi. unfold clamp.
+  destruct (Nat.leb x lo) eqn:E.
+  - apply Nat.leb_le in E. assert (x = lo) by lia. subst x. reflexivity.
+  - destruct (Nat.leb x hi) eqn:E2.
+    + reflexivity.
+    + apply Nat.leb_gt in E2; lia.
+Qed.
+
+Lemma anchor_fresh_bound_open : forall k,
+  6 <= k -> k <= 13 -> anchor_fresh_bound k = pow2 (k + 2).
+Proof.
+  intros k H6 H13. unfold anchor_fresh_bound.
+  apply clamp_eq_mid.
+  - apply pow2_mono. lia.
+  - apply pow2_mono. lia.
+Qed.
+
+Lemma anchor_fresh_b_iff : forall k fs h,
+  anchor_fresh_b k fs h = true <->
+  fs - h <= anchor_fresh_bound k /\ h <= fs.
+Proof.
+  intros k fs h. unfold anchor_fresh_b, anchor_delta.
+  rewrite Bool.andb_true_iff, Nat.leb_le, Nat.leb_le. tauto.
+Qed.
+
+Lemma anchor_not_future_b_iff : forall fs h,
+  anchor_not_future_b fs h = true <-> h <= fs.
+Proof. intros fs h. unfold anchor_not_future_b. apply Nat.leb_le. Qed.
+
+(* A future anchor is never fresh, whatever the bound. *)
+Lemma anchor_fresh_b_future : forall k fs h,
+  fs < h -> anchor_fresh_b k fs h = false.
+Proof.
+  intros k fs h H. destruct (anchor_fresh_b k fs h) eqn:E; [| reflexivity].
+  apply anchor_fresh_b_iff in E. lia.
+Qed.
+
+(* The clamp is monotone in its argument.  This is what makes F monotone in k. *)
+Lemma clamp_mono : forall lo hi x x',
+  lo <= hi -> x <= x' -> clamp lo hi x <= clamp lo hi x'.
+Proof.
+  intros lo hi x x' Hlh Hxx. unfold clamp.
+  destruct (Nat.leb x lo) eqn:E1;
+  destruct (Nat.leb x hi) eqn:E2;
+  destruct (Nat.leb x' lo) eqn:E3;
+  destruct (Nat.leb x' hi) eqn:E4.
+  all: try apply Nat.leb_le in E1; try apply Nat.leb_gt in E1;
+       try apply Nat.leb_le in E2; try apply Nat.leb_gt in E2;
+       try apply Nat.leb_le in E3; try apply Nat.leb_gt in E3;
+       try apply Nat.leb_le in E4; try apply Nat.leb_gt in E4.
+  all: try reflexivity; lia.
+Qed.
+
+(* F is non-decreasing in k, so a narrower certificate window can never buy a
+   longer acceptance horizon than a wider one. *)
+Lemma anchor_fresh_bound_mono : forall k k',
+  k <= k' -> anchor_fresh_bound k <= anchor_fresh_bound k'.
+Proof.
+  intros k k' H. unfold anchor_fresh_bound.
+  apply clamp_mono.
+  - apply pow2_mono. lia.
+  - apply pow2_mono. lia.
+Qed.
+
+(** ** The §2 clamp values and the R8 boundaries.
+
+    k = 6 (agent), k = 11 (device / ingest), k = 16 (vault) and both ends of
+    the clamp: [F(0) = F(6) = 2^8 = 256], [F(13) = 2^15 = 32768],
+    [F(14) = F(16) = 2^15 = 32768]. *)
+
+Example example_F_k0 : anchor_fresh_bound 0 = 256.
+Proof. apply Nat.eqb_eq. vm_compute. reflexivity. Qed.
+
+Example example_F_k6 : anchor_fresh_bound 6 = 256.
+Proof. apply Nat.eqb_eq. vm_compute. reflexivity. Qed.
+
+Example example_F_k11 : anchor_fresh_bound 11 = 8192.
+Proof. apply Nat.eqb_eq. vm_compute. reflexivity. Qed.
+
+Example example_F_k13 : anchor_fresh_bound 13 = 32768.
+Proof. apply Nat.eqb_eq. vm_compute. reflexivity. Qed.
+
+Example example_F_k14 : anchor_fresh_bound 14 = 32768.
+Proof. apply Nat.eqb_eq. vm_compute. reflexivity. Qed.
+
+Example example_F_k16 : anchor_fresh_bound 16 = 32768.
+Proof. apply Nat.eqb_eq. vm_compute. reflexivity. Qed.
+
+(* R8 at k = 6: the boundary 256 slots is fresh, 257 is not. *)
+Example example_R8_k6_fresh : anchor_fresh_b 6 1000 744 = true.
+Proof. vm_compute. reflexivity. Qed.
+
+Example example_R8_k6_stale : anchor_fresh_b 6 1000 743 = false.
+Proof. vm_compute. reflexivity. Qed.
+
+(* R8 rejects an anchor later than the observation. *)
+Example example_R8_future : anchor_fresh_b 6 1000 1001 = false.
+Proof. vm_compute. reflexivity. Qed.

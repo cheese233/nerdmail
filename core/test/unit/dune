@@ -118,4 +118,38 @@
  (modules test_cert_chain)
  (libraries alcotest nmproto nmcore nmcbor nmverified))
 
+; §9.2 ingest evidence: frozen CBOR, the 64 KiB cap, the status enum, the DNS
+; bounds, raw_matches and the §9.3 leaf.
+(test
+ (name test_evidence)
+ (modules test_evidence)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
+; §9.3 checkpoint chain: real Ed25519 signatures, every inclusion position of a
+; 5-leaf interval, tampering and the interval rules.
+(test
+ (name test_checkpoint)
+ (modules test_checkpoint)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
+; §14.2 request authentication: the δ boundaries, replay, the body binding and
+; the signature.
+(test
+ (name test_request)
+ (modules test_request)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
+; §16.2 signed log: the type/signer table, NmLog.wf wiring, append and
+; anti-rollback.
+(test
+ (name test_log)
+ (modules test_log)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
+; §2 F(k) and §6.3 R8 anchor freshness arithmetic.
+(test
+ (name test_lc_fresh)
+ (modules test_lc_fresh)
+ (libraries alcotest nmproto nmcore nmcbor nmverified))
+
 

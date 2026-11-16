@@ -438,3 +438,35 @@ below is in the four new theories.
 | certificate rules (negative) | R1, R2, R3 (delegate 255, ingest parent without `ingest`), R4 (inverted window), R5 (child outlives parent), R6 (over-broad body right), R7 (anchor alignment / ordering), R9 (k = 10/12, over-long lifetime, device under device), R10 (agent under Root, k = 7, span 3, missing grant, past grant deadline, vault right), R11 (k = 6, over-long lifetime, extra rights, non-null `pk_root`), swapped parent/child |
 | inheritance | Root → device → agent: chain links, window containment, validity at `s`, child expiring first, child starting later, expiry boundary, revocation |
 | grant deadline | grant metadata present, `not_after certificate <= grant`, every valid slot is before the grant, no slot after the grant, `check` rejects a deadline before `not_after` |
+
+## 11. P10 additions — `NmTime` anchor freshness (spec §2 `F(k)`, §6.3 R8)
+
+Phase P10 moved the R8 arithmetic into the verified layer, because §2's
+`F(k) = clamp(2^(k+2), 2^8, 2^15)` is exactly the kind of rule the plan requires
+to be Coq-defined and extracted rather than re-implemented in OCaml.
+
+| Statement | Plain meaning | Proof technique |
+|---|---|---|
+| `clamp_eq_mid` | in the interior the clamp is the identity | `Nat.leb_le` / `Nat.leb_gt` + `lia` |
+| `anchor_fresh_bound_open` | `F(k) = 2^(k+2)` for `6 <= k <= 13` (the clamp is inactive) | `clamp_eq_mid` + `pow2_mono` |
+| `anchor_fresh_b_iff` | `anchor_fresh_b k fs h = true ⇔ fs - h <= F(k) ∧ h <= fs` | `Bool.andb_true_iff`, `Nat.leb_le`, `tauto` |
+| `anchor_not_future_b_iff` | `anchor_not_future_b fs h = true ⇔ h <= fs` | `Nat.leb_le` |
+| `anchor_fresh_b_future` | an anchor later than the observation is never fresh | `anchor_fresh_b_iff` + `lia` |
+| `clamp_mono` | the clamp is monotone in its argument | 16-case `Nat.leb` analysis + `lia` |
+| `anchor_fresh_bound_mono` | `F` is non-decreasing in `k` | `clamp_mono` + `pow2_mono` |
+| `example_F_k0/k6/k11/k13/k14/k16` | `F(0) = F(6) = 256`, `F(11) = 8192`, `F(13) = F(14) = F(16) = 32768` (both clamp boundaries) | `vm_compute` on a reflected `Nat.eqb` identity |
+| `example_R8_k6_fresh/stale/future` | R8 at `k = 6`: 256 slots fresh, 257 stale, a future anchor rejected | `vm_compute` |
+
+`Lc_fresh` (`lib/nmproto/lc_fresh.ml`) is the only consumer. It wraps
+`NmTime.anchor_fresh_bound` / `anchor_fresh_b` / `anchor_not_future_b`, and adds
+only what the extracted functions cannot: the `0..32` range guard (the
+extraction maps `nat` to `int` and `pow2` does not terminate on a negative
+argument), the precise errors, and the `Cert.check` adapter that also requires
+the caller's light-client canonicity proof. That premise — "`anchor.root` is the
+canonical block root at `anchor.slot`" — is §15.2 client work and is listed as
+out of scope in docs/INGEST.md §7.
+
+The gate regenerates `lib/nmverified_ocaml/NmTime.{ml,mli}`, which gained
+`clamp`, `anchor_fresh_bound`, `anchor_delta`, `anchor_fresh_b` and
+`anchor_not_future_b`; the extraction determinism and stdlib-only checks cover
+them like every other extracted function.

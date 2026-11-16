@@ -347,9 +347,12 @@ implementation of a modelled predicate in OCaml.
   supplies the same semantics). Coq consumes `sig_ok`.
 - **R8 anchor freshness (ICP/LC).** `anchor_fresh slot root` is the caller's
   light-client predicate: it must prove that `root` is the canonical beacon
-  block root at `slot` and that the first-seen bound `F(k)` holds. Neither the
-  ICP proof nor the first-seen log is in this phase; this is the documented
-  trusted gap (see §6.3 R8 and §15.2).
+  block root at `slot` and that the first-seen bound `F(k)` holds. P10 supplies
+  the *arithmetic* half as `Nmproto.Lc_fresh` — `F(k)`, `anchor_fresh` (stale)
+  and `anchor_not_future` on the extracted `NmTime` functions, plus
+  `Lc_fresh.cert_predicate` which adds the caller's canonicity proof — while the
+  ICP proof and the first-seen observation stay the documented trusted gap
+  (§6.3 R8, §9.3, §15.2; docs/INGEST.md §6/§7).
 - **Grant validity (§13.1).** The grant CBOR/hash/signature format is frozen
   here, but `Cert.check` consumes the *validated* grant object supplied by the
   caller (`Grant.validate` + the R10 identity checks). Revocation is caller
@@ -362,10 +365,12 @@ implementation of a modelled predicate in OCaml.
 - **`read.history` and rates** are material-distribution policy (§13.3),
   enforced by the device, not certificate permissions.
 
-**Deferred.** P10: ingest evidence records §9, request authentication §14.2,
-log entries §16.2 (and the R8 light-client integration that would turn
-`anchor_fresh` into a real proof). P11: the NMCA v3 ABI, `nmcore.wasm` /
-`nmkem.wasm`, the WASI build and the remaining docs.
+**Deferred.** P10 landed the ingest evidence records §9, the checkpoint chain
+§9.3, request authentication §14.2, the signed log §16.2 and the R8 arithmetic
+(`Lc_fresh`); docs/INGEST.md is their layout document. The ICP/BLS light-client
+proof itself, DoH collection and DNSSEC/DKIM verification remain client/Worker
+work (docs/INGEST.md §7). P11: the NMCA v3 ABI, `nmcore.wasm` / `nmkem.wasm`,
+the WASI build and the remaining docs.
 
 ---
 

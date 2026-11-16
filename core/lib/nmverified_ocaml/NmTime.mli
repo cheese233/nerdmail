@@ -40,3 +40,13 @@ val start_of : int -> int -> int
 val not_after_of : int -> int -> int
 
 val lifetime_ok : int -> int -> int -> int -> bool
+
+val clamp : int -> int -> int -> int
+
+val anchor_fresh_bound : int -> int
+
+val anchor_delta : int -> int -> int
+
+val anchor_fresh_b : int -> int -> int -> bool
+
+val anchor_not_future_b : int -> int -> bool

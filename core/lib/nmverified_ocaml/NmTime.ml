@@ -222,3 +222,37 @@ let lifetime_ok max_lifetime k w_first w_last =
   (<=)
     ((fun a b -> if b <= a then a - b else 0) (not_after_of k w_last)
       (start_of k w_first)) max_lifetime
+
+(** val clamp : int -> int -> int -> int **)
+
+let clamp lo hi x =
+  if (<=) x lo then lo else if (<=) x hi then x else hi
+
+(** val anchor_fresh_bound : int -> int **)
+
+let anchor_fresh_bound k =
+  clamp
+    (pow2 (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+      (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+      0)))))))))
+    (pow2 (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+      (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+      (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ
+      (Stdlib.Int.succ (Stdlib.Int.succ (Stdlib.Int.succ 0))))))))))))))))
+    (pow2 (( + ) k (Stdlib.Int.succ (Stdlib.Int.succ 0))))
+
+(** val anchor_delta : int -> int -> int **)
+
+let anchor_delta =
+  (fun a b -> if b <= a then a - b else 0)
+
+(** val anchor_fresh_b : int -> int -> int -> bool **)
+
+let anchor_fresh_b k first_seen anchor_slot =
+  (&&) ((<=) (anchor_delta first_seen anchor_slot) (anchor_fresh_bound k))
+    ((<=) anchor_slot first_seen)
+
+(** val anchor_not_future_b : int -> int -> bool **)
+
+let anchor_not_future_b first_seen anchor_slot =
+  (<=) anchor_slot first_seen
