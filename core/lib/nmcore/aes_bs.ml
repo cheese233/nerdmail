@@ -53,6 +53,16 @@
      `aes.ml`.  The key schedule still uses the computed S-box (it runs 60
      times per key, not per block) and is unchanged.
 
+   Layout choice: this is the same 64-way bit parallelism as the standard
+   Käsper–Schwabe bitslice (one 128-bit slice per state bit, held as two
+   `Int64`, for 8 blocks); only the grouping differs.  Here one 64-bit word is
+   a whole (plane, row) slice — four columns x sixteen blocks — so ShiftRows
+   costs a single 64-bit rotate, MixColumns a handful of XORs on the four row
+   words, and the S-box network still runs on 64 state bits per gate.  Batching
+   16 blocks also halves the number of S-box applications per byte compared
+   with 8 blocks split over two `Int64` (four row applications for 256 bytes
+   instead of eight for 256 bytes).
+
    The load/store transposition is a 16x8 bit transpose per (row, column) —
    two `transpose8` applications (the classic Hacker's Delight 8x8 bit-matrix
    transpose, an involution) plus 16-bit lane assembly.  `transpose8` is

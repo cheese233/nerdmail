@@ -115,6 +115,14 @@ It is the same cipher, evaluated 16 blocks at a time:
   the classic 8x8 `transpose8` (an involution, exposed for the test that
   checks it against a bit-by-bit definition) plus 16-bit lane assembly.
 
+The layout is not the textbook "one 128-bit slice per bit, two `Int64`, eight
+blocks" grouping: it is one 64-bit word per (plane, row) — four columns x
+sixteen blocks — which has the same 64-way parallelism but makes `ShiftRows`
+one rotate, `MixColumns` a few XORs on the four row words, and halves the
+number of S-box applications per byte (four row applications for 256 bytes
+instead of eight). The API (`init`, `encrypt_blocks`, `encrypt_block`) is the
+one the phase plan asked for, and the 115-gate circuit is the published one.
+
 The byte-at-a-time implementation remains for decryption and as the oracle;
 `test_aead.ml` checks every published AES-256 block **through both**.
 
@@ -181,7 +189,9 @@ the serial dependency chain is amortised over four blocks.
 Both paths are selected per call with `?ghash:[`Table|`Strict]`, produce
 byte-identical output, and are covered by the tests (including all four
 published GCM cases through `Strict`). The default is `Table` because it is
-measurably faster — see §6.
+measurably faster: on a 1 MiB input the table path is ~4x the GHASH rate and
+~1.6x the seal rate of `Strict`, in the artifact and natively (§6, last line
+of the harness output).
 
 ### 4.4 Limits
 
@@ -276,7 +286,8 @@ dune exec test/bench/bench_aead.exe        # native, same table
 `Sys.time` (CPU time); one warm-up call; the iteration count is chosen for a
 ~50 ms run; 3 runs, best reported. Sizes 9 B, 16 B, 1 KiB, 64 KiB, 1 MiB,
 8 MiB. Columns: bitsliced AES-256 blocks, raw CTR stream, GHASH only, GCM
-seal, GCM open — MiB/s.
+seal, GCM open — MiB/s. A final line measures both GHASH modes on the same
+1 MiB input (see below).
 
 **Native x86-64** (`nerdmail/core-dev:latest`, OCaml 5.4):
 
@@ -313,9 +324,13 @@ rows are reported as rates but are not meaningful beyond that per-call cost;
 [`BUDGET.md`](BUDGET.md) uses the millisecond figures.
 
 Where the artifact time goes at 1 MiB: CTR 16.7 MiB/s, GHASH 24.8 MiB/s, seal
-9.2 MiB/s (`1/9.2 ≈ 1/16.7 + 1/24.8`, plus the single setup batch). The
-`Strict` GHASH path is not in this table — it is the table-free fallback, not
-the default, and it is not benchmarked here.
+9.2 MiB/s (`1/9.2 ≈ 1/16.7 + 1/24.8`, plus the single setup batch).
+
+Both GHASH paths are measured on the same 1 MiB input (the harness prints one
+extra line after the table): in `nmcore.wasm`, GHASH **table 29.1 vs strict
+7.6 MiB/s** and seal **table 11.6 vs strict 5.2 MiB/s** (best of 3); natively,
+GHASH **164.7 vs 40.7** and seal **34.6 vs 21.1**. That is the >1.5x margin
+that makes `Table` the default, measured rather than assumed.
 
 ## 7. Deferred: ChaCha20-Poly1305 (`0x0002`)
 

@@ -99,7 +99,35 @@ let run ?(sizes = sizes) () =
         (rate ~bytes:n ghash_t)
         (rate ~bytes:n seal_t)
         (rate ~bytes:n open_t))
-    sizes
+    sizes;
+  (* The table-free GHASH path is measured on one 1 MiB input so the default
+     (Table) can be justified from numbers rather than from the algorithm
+     shape: docs/AEAD.md §6. *)
+  let n = 1 lsl 20 in
+  let pt = String.make n 'A' in
+  let ct = Aes_gcm.ctr_xor ~key ~nonce pt in
+  let strict_ghash =
+    best_time ~target:0.05 ~max_iters:1000 (fun () ->
+        Aes_gcm.ghash_bytes ~ghash:Aes_gcm.Strict ~h ~aad ~ct ())
+  in
+  let table_ghash =
+    best_time ~target:0.05 ~max_iters:1000 (fun () ->
+        Aes_gcm.ghash_bytes ~h ~aad ~ct ())
+  in
+  let strict_seal =
+    best_time ~target:0.05 ~max_iters:1000 (fun () ->
+        Aes_gcm.seal ~ghash:Aes_gcm.Strict ~key ~nonce ~aad pt)
+  in
+  let table_seal =
+    best_time ~target:0.05 ~max_iters:1000 (fun () ->
+        Aes_gcm.seal ~key ~nonce ~aad pt)
+  in
+  Printf.printf
+    "1 MiB: GHASH table %.2f vs strict %.2f MiB/s | seal table %.2f vs strict %.2f MiB/s\n%!"
+    (rate ~bytes:n table_ghash)
+    (rate ~bytes:n strict_ghash)
+    (rate ~bytes:n table_seal)
+    (rate ~bytes:n strict_seal)
 
 (** Native entry point used by test/bench/bench_aead.ml. *)
 let main ?sizes () = run ?sizes ()
