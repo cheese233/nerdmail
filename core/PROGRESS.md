@@ -19,6 +19,29 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P10 — ingest evidence, request auth, log, R8 | done | `nmproto`: `wire`, `evidence` (§9.2), `checkpoint` (§9.3), `request` (§14.2), `log` (§16.2), `lc_fresh` (§2 F(k)/R8); Coq `NmTime` gained the F(k)/R8 arithmetic; 37 new tests; `docs/INGEST.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p10`) |
 | P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
 
+## Independent final verification (lead agent, 2026-11-16)
+
+Run by the root agent after P11, on a **cold** volume (`nerdmail-work-final`), from
+the committed tree (`git status` clean at `13f4d24`):
+
+* `in-container.sh check` — exit 0: Coq 8.18 theories + deterministic/fresh
+  extraction + stdlib-only compile, `dune build @all`, all 22 alcotest suites
+  (292 cases), WASI build (`nmcore.wasm` 166,714 B, `nmkem.wasm` 180,209 B) and
+  the seal-only audit PASS (12/12 canary checks, 9 WASI imports, exports
+  `_start`+`memory`, export-table hash `19f61aa6…88c5df0`).
+* `scripts/wasi-smoke.sh` — PASS under `wasmtime -W=all-proposals=y`: version,
+  selftest, SHA-256 invoke, a cross-process mKEM roundtrip
+  (`nmkem generate → nmcore encap → nmkem decap`, shared secret matches), and the
+  Cloudflare shim under Node (seal profile has no `aead_open`; SHA-256(abc) exact).
+* `dune exec test/integration/test_flow.exe` — PASS:
+  `Root/device/ingest certs OK | 49-window chain | mKEM N=2 OK | meta+body
+  sealed/opened | evidence+2 checkpoints+inclusion OK | 3-entry log OK |
+  ARCH backup DEK matches`.
+
+All twelve phase commits were authored by `DeepSeek V4.1 Flash
+<bot+git@c23.me>` with the `Co-Authored-By: cheese233 <cheese-233@outlook.com>`
+trailer, and no commit touched a path outside `core/`.
+
 ## Final state
 
 All phases P0–P11 are done.  The deliverable is:

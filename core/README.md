@@ -1,7 +1,7 @@
 # NerdMail Crypto Core (`core`)
 
 A from-scratch OCaml implementation of the **NerdMail Crypto Core v3** framework
-specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).  All eleven
+specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).  All twelve
 phases (P0–P11) are complete; this repository is the deliverable.
 
 ```
