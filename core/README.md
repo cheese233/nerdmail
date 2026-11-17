@@ -7,6 +7,7 @@ phases (P0–P12) are complete; this repository is the deliverable.
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
 lib/nmverified_ocaml/  extracted OCaml, checked in (generated)
+lib/nmsimd/            128-bit SIMD primitives (OxCaml-shaped: `Int64x2`, `Int32x4`,`n                      `Int8x16`) with a proved scalar backend and a v128 ABI
 lib/nmcore/            primitives: hash, KDF, AES-256-GCM, X25519, Ed25519,
                        ML-KEM-768, mMLKEM768-X25519
 lib/nmcbor/            deterministic CBOR
@@ -35,6 +36,7 @@ docs/                  architecture, spec map, verification, ABI, WASI, ...
 | P8–P10 protocol | NMC3, sub-certificates/windows/Merkle/grants, ingest evidence/checkpoints, request auth, signed log, R8 |
 | P11 ABI + WASI | `nmabi` (seal/full), `nmcore.wasm`, `nmkem.wasm`, static seal-only audit, wasmtime smoke, Cloudflare shim, end-to-end test, docs |
 | **P12 fast AEAD + budget** | 16-block bitsliced AES-256 (`aes_bs`), public-indexed GHASH tables + table-free `Strict` fallback, `bench` in both artifacts, Workers CPU budget (`docs/BUDGET.md`), SIMD findings (`docs/SIMD.md`) |
+| P13 nmsimd | `nmsimd`: OxCaml-shaped 128-bit primitives over the extracted Coq model `NmSimd.v` (R, default) and a `caml_nmsimd_v128_*` backend selected by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` + build/link report; `docs/NMSIMD.md`, `docs/SIMD.md` rewrite |
 
 The full gate (`in-container.sh check`), the WASI build
 (`in-container.sh wasi`) and the wasmtime smoke (`scripts/wasi-smoke.sh`) are
@@ -46,8 +48,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 185,191 B | `795ee0c8405aadcf4d650cd0df4ccf4a11d086350b4b6b1ed793b3c8db0ca4b3` |
-| `dist/nmkem.wasm` — full-profile client KEM | 198,174 B | `c3feed8196751c9857b87d5e1dc78c322366eaa3e128cd6bb7de83b8f07814fa` |
+| `dist/nmcore.wasm` — seal-only Worker command | 185,833 B | `87c90aad91909dc2034b7f15ca060b092c80bd7b33966441dfa6e6e60ef6763d` |
+| `dist/nmkem.wasm` — full-profile client KEM | 198,645 B | `b34271dae53754ffdb83dfd0471b094e3b3bdba8a816f44839b34031e71f3806` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by

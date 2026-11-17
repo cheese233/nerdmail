@@ -22,6 +22,16 @@
   dune))
 
 (package
+ (name nmsimd)
+ (synopsis "128-bit SIMD primitives with a proved scalar backend and a v128 ABI")
+ (description
+  "OxCaml-shaped Simd modules (Int64x2 / Int32x4 / Int8x16) whose default backend\nis the extracted Coq model NmSimd.v, plus the symbol ABI of a hand-written v128\nWebAssembly module that this toolchain cannot link yet (docs/SIMD.md).")
+ (depends
+  (ocaml (>= 5.2))
+  dune
+  nmverified))
+
+(package
  (name nmcore)
  (synopsis "Pure-OCaml cryptographic primitives for NerdMail Crypto Core v3")
  (description

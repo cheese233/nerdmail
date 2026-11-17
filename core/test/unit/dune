@@ -155,6 +155,11 @@
 ; §3.3/§3.4 NMCA v3: profile op sets, handle kind/usage gating, error taxonomy,
 ; KATs through the ABI and the seal->full mKEM composition.
 (test
+ (name test_nmsimd)
+ (modules test_nmsimd)
+ (libraries alcotest nmsimd nmcore nmverified))
+
+(test
  (name test_nmabi)
  (modules test_nmabi)
  (libraries alcotest nmabi nmcore nmcbor))

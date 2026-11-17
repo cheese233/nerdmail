@@ -1,0 +1,167 @@
+(** 128-bit SIMD primitives with a proved scalar backend.
+
+    The API mirrors Jane Street's OxCaml [Simd] modules so that a kernel
+    written against it is the same source in both worlds.  The backends
+    differ (docs/NMSIMD.md §1, §3):
+
+    - {!backend_name} = ["scalar"] (default): every operation is the extracted
+      Coq model [Nmsimd_ref] (lib/nmverified/theories/NmSimd.v).  Proved and
+      portable; an order of magnitude slower than hand-written [Int64] code,
+      which is why the nmcore kernels keep their direct fast path.
+    - {!backend_name} = ["v128"] (build with [NMSIMD_BACKEND=v128]): thin
+      [external] bindings to wasi/nmsimd/nmsimd.wat.  Cannot be linked today
+      (docs/SIMD.md §1.3); see docs/NMSIMD.md §4 for the symbol ABI.
+
+    Every value is 128 bits.  Lane values are:
+    - {!Int8x16}: [char], interpreted as an unsigned byte;
+    - {!Int32x4}: [int32];
+    - {!Int64x2}: [int64].
+    Bytes are little-endian: byte 0 of {!of_bytes} is the least significant
+    byte of lane 0, i.e. the value a [v128.load] would produce. *)
+
+type t
+
+(** Name of the compiled-in backend: ["scalar"] or ["v128"]. *)
+val backend_name : string
+
+(** Whether a backend is compiled in at all (always [true]; it exists so that
+    callers can branch without knowing the build flags). *)
+val available : bool
+
+(** [of_bits l] is the vector whose bit [i] is [l.(i)] (least significant
+    first); [l] must have 128 elements.
+    @raise Invalid_argument if [l] is not 128 bits long. *)
+val of_bits : bool list -> t
+
+(** [to_bits v] is the 128-bit list of [v], least significant first. *)
+val to_bits : t -> bool list
+
+(** [of_bytes s] is the 16-byte little-endian vector [s] (a [v128.load]).
+    @raise Invalid_argument if [s] is not 16 bytes. *)
+val of_bytes : string -> t
+
+(** [to_bytes v] is the 16-byte little-endian encoding of [v] (a [v128.store]). *)
+val to_bytes : t -> string
+
+(** The two 64-bit halves, as [lo, hi] (little-endian halves of the vector). *)
+val of_uint64_pair : int64 -> int64 -> t
+val to_uint64_pair : t -> int64 * int64
+
+(** [Int64x2] — two 64-bit lanes.
+
+    [add], [sub], [shift_left], [shift_right_logical], [cmp_eq],
+    [extract_lane] and [replace_lane] are OCaml [Int64] (the extraction
+    boundary, docs/NMSIMD.md §5); the boolean operations, [bitselect] and the
+    whole-vector [bit_shift_*] are the proved model. *)
+module Int64x2 : sig
+  type nonrec t = t
+
+  val zero : t
+  val one : t
+  val splat : int64 -> t
+
+  val of_bytes : string -> t
+  val to_bytes : t -> string
+  val of_uint64_pair : int64 -> int64 -> t
+  val to_uint64_pair : t -> int64 * int64
+
+  val logand : t -> t -> t
+  val logor : t -> t -> t
+  val logxor : t -> t -> t
+  val xor : t -> t -> t
+  val logandnot : t -> t -> t
+  val lognot : t -> t
+  val bitselect : t -> t -> t -> t
+
+  val add : t -> t -> t
+  val sub : t -> t -> t
+
+  (** per-lane 64-bit shifts ([i64x2.shl] / [i64x2.shr_u]) *)
+  val shift_left : t -> int -> t
+  val shift_right_logical : t -> int -> t
+
+  (** whole-128-bit logical shifts ([NmSimd.v] §5): bit [i] of the result is
+      bit [i +/- k] of the input, zero-filled; this is the shift GHASH uses *)
+  val bit_shift_left : t -> int -> t
+  val bit_shift_right_logical : t -> int -> t
+
+  (** per-lane equality: all-ones in a lane iff the lanes are equal *)
+  val cmp_eq : t -> t -> t
+
+  val extract_lane : t -> int -> int64
+  val replace_lane : t -> int -> int64 -> t
+end
+
+(** [Int32x4] — four 32-bit lanes.  [add], [sub] and [cmp_eq] are the
+    extracted model ([NmSimd.v] §8); the per-lane shifts are OCaml on the
+    word view (no Coq lane lemma yet, docs/NMSIMD.md §5). *)
+module Int32x4 : sig
+  type nonrec t = t
+
+  val zero : t
+  val one : t
+  val splat : int32 -> t
+
+  val of_bytes : string -> t
+  val to_bytes : t -> string
+  val of_words : int list -> t
+  val to_words : t -> int list
+
+  val logand : t -> t -> t
+  val logor : t -> t -> t
+  val logxor : t -> t -> t
+  val xor : t -> t -> t
+  val logandnot : t -> t -> t
+  val lognot : t -> t
+  val bitselect : t -> t -> t -> t
+
+  val add : t -> t -> t
+  val sub : t -> t -> t
+  val cmp_eq : t -> t -> t
+
+  val shift_left : t -> int -> t
+  val shift_right_logical : t -> int -> t
+  val bit_shift_left : t -> int -> t
+  val bit_shift_right_logical : t -> int -> t
+
+  val extract_lane : t -> int -> int32
+  val replace_lane : t -> int -> int32 -> t
+end
+
+(** [Int8x16] — sixteen byte lanes.  [add], [shuffle] and the boolean
+    operations are the extracted model ([NmSimd.v] §9); [sub] and [cmp_eq]
+    are composed from them in OCaml. *)
+module Int8x16 : sig
+  type nonrec t = t
+
+  val zero : t
+  val one : t
+  val splat : char -> t
+
+  val of_bytes : string -> t
+  val to_bytes : t -> string
+
+  val logand : t -> t -> t
+  val logor : t -> t -> t
+  val logxor : t -> t -> t
+  val xor : t -> t -> t
+  val logandnot : t -> t -> t
+  val lognot : t -> t
+  val bitselect : t -> t -> t -> t
+  val bit_shift_left : t -> int -> t
+  val bit_shift_right_logical : t -> int -> t
+
+  val add : t -> t -> t
+  val sub : t -> t -> t
+
+  (** all-ones in a lane iff the lanes are equal *)
+  val cmp_eq : t -> t -> t
+
+  val extract_lane : t -> int -> char
+  val replace_lane : t -> int -> char -> t
+
+  (** [shuffle perm v]: byte [i] of the result is byte [perm.(i)] of [v]
+      ([i8x16.shuffle] with one input vector).
+      @raise Invalid_argument if [perm] is not 16 indices in 0..15. *)
+  val shuffle : int array -> t -> t
+end

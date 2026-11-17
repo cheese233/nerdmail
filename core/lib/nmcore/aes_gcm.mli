@@ -70,3 +70,15 @@ val ghash_bytes :
 (** [ghash_bytes ~h ~aad ~ct ()] is the 16-byte GHASH with hash key [h]
     (16 bytes).  A measurement / cross-check helper; [seal] and [open_] do
     not use this entry point. *)
+(** {!gmul_nmsimd} is the GHASH multiplication expressed over
+    {!Nmsimd.Int64x2} (lane 0 = the low 64 bits, lane 1 = the high 64 bits of
+    the reflected representation).  It produces the same bytes as the internal
+    table-free multiplier and exists so that the lane pair — including the
+    multiply-by-x step, which is the whole-vector logical shift proved in
+    NmSimd.v §5 — is written once in the SIMD API.  It is not used by the
+    default path: the proved scalar backend is a bit list, so this expression
+    is much slower than the direct [Int64] one (docs/NMSIMD.md §6), and the
+    v128 backend that would make it fast cannot be linked yet (docs/SIMD.md
+    §1.3).  It is checked against the direct multiplier by the selftest
+    (test/unit/test_nmsimd.ml). *)
+val gmul_nmsimd : int64 * int64 -> int64 * int64 -> int64 * int64

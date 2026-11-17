@@ -13,8 +13,12 @@
 #      byte-identical;
 #   4. the checked-in extracted OCaml must equal a fresh extraction (a stale
 #      checked-in module fails the gate);
-#   5. the seven extracted modules must compile against the OCaml standard
-#      library alone (compiled with `ocamlc -c` in an otherwise empty directory).
+#   5. the extracted modules must compile against the OCaml standard library
+#      alone (compiled with `ocamlc -c` in an otherwise empty directory).
+#
+# The list below pairs the checked-in OCaml module names with the Coq theory
+# names.  The only rename is NmSimd -> Nmsimd_ref: the theory is NmSimd.v,
+# the public reference module of lib/nmsimd is Nmsimd_ref.
 #
 # Usage: bash scripts/check-coq.sh   (or `wslc ... in-container.sh check`)
 set -euo pipefail
@@ -22,7 +26,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COQDIR="$ROOT/lib/nmverified"
 OUTDIR="$ROOT/lib/nmverified_ocaml"
-MODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog"
+MODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog Nmsimd_ref"
+COQMODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd"
 EXTRACT="$COQDIR/theories/NmExtract.v"
 
 log() { printf 'check-coq: %s\n' "$*"; }
@@ -55,8 +60,18 @@ make -C "$COQDIR" all
 T1="$(mktemp -d)"
 T2="$(mktemp -d)"
 extract_into() {
-  local dir="$1"
+  local dir="$1" i m c
   ( cd "$dir" && coqc -q -Q "$COQDIR/theories" "" "$EXTRACT" )
+  i=1
+  for m in $MODULES; do
+    c="$(echo "$COQMODULES" | cut -d' ' -f"$i")"
+    if [ "$c" != "$m" ]; then
+      mv "$dir/$c.ml" "$dir/$m.ml"
+      mv "$dir/$c.mli" "$dir/$m.mli"
+    fi
+    sed -i '/^open Datatypes$/d' "$dir/$m.ml" "$dir/$m.mli"
+    i=$((i + 1))
+  done
   for m in $MODULES; do
     for ext in ml mli; do
       [ -f "$dir/$m.$ext" ] || die "fresh extraction did not produce $m.$ext"
@@ -78,7 +93,7 @@ for m in $MODULES; do
 done
 log "extraction is deterministic and matches the checked-in OCaml"
 
-# 5. Standard library only: compile the seven modules in a clean directory.
+# 5. Standard library only: compile the modules in a clean directory.
 PKG="$(mktemp -d)"
 for m in $MODULES; do
   cp "$T1/$m.ml" "$T1/$m.mli" "$PKG/"

@@ -50,7 +50,7 @@
 Require Import Extraction.
 Require Import Coq.extraction.ExtrOcamlNatInt.
 Require Import Coq.extraction.ExtrOcamlNativeString.
-Require Import NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog.
+Require Import NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd.
 
 Extract Inlined Constant Nat.add => "( + )".
 Extract Inlined Constant Nat.mul => "( * )".
@@ -72,4 +72,27 @@ Extract Inlined Constant Coq.Lists.List.forallb => "(fun f l -> List.for_all f l
 Extract Inlined Constant Coq.Lists.List.existsb => "(fun f l -> List.exists f l)".
 Extract Inlined Constant Coq.Lists.List.seq => "(fun start len -> List.init len (fun i -> start + i))".
 
-Separate Extraction NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog.
+(** * NmSimd: list helpers and 32-bit arithmetic.
+
+    [NmSimd] is the reference model of lib/nmsimd.  It runs on OCaml lists and
+    on [nat] lanes, so the list functions it uses are mapped to the OCaml
+    standard library here, exactly as the [List] functions of P2 were.  These
+    mappings are part of the trusted extraction base (docs/NMSIMD.md §5):
+    [List.nth_opt]/[List.concat]/[List.init] implement the same functions as
+    Coq's [nth]/[concat]/[repeat]. *)
+
+Extract Inlined Constant Coq.Lists.List.nth =>
+  "(fun n l d -> match List.nth_opt l n with Some x -> x | None -> d)".
+Extract Inlined Constant Coq.Lists.List.concat => "List.concat".
+Extract Inlined Constant Coq.Lists.List.repeat =>
+  "(fun a n -> List.init n (fun _ -> a))".
+Extract Inlined Constant PeanoNat.Nat.eqb => "(=)".
+Extract Inlined Constant Coq.Lists.List.firstn =>
+  "(fun n l -> List.filteri (fun i _ -> i < n) l)".
+Extract Inlined Constant Coq.Lists.List.skipn =>
+  "(fun n l -> let rec go n l = if n <= 0 then l else match l with [] -> [] | _ :: xs -> go (n - 1) xs in go n l)".
+Extract Inlined Constant Coq.Init.Datatypes.andb => "(&&)".
+Extract Inlined Constant Coq.Init.Datatypes.orb => "(||)".
+Extract Inlined Constant Coq.Init.Datatypes.xorb => "(fun a b -> a <> b)".
+
+Separate Extraction NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd.

@@ -36,10 +36,10 @@ Crypto Core v3 framework specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-
    `mkem_decap`, no `kem_generate`, no `ed_from_seed`, no RSA/ECDSA. The export
    table is audited statically with `wasm-objdump`.
 5. **Monorepo.** One dune project with independently versioned libraries:
-   `nmverified` (extracted Coq), `nmcore` (primitives), `nmproto` (wire formats and
-   protocol rules), `nmabi` (the NMCA v3 surface), plus WASI executables and tests.
-6. **Commit per phase.** Each phase in §6 ends with a signed-off, self-contained
-   commit. Never commit red code: `scripts/in-container.sh check` must pass first.
+   `nmverified` (extracted Coq), `nmsimd` (128-bit SIMD primitives: OxCaml-shaped API
+   over a proved scalar backend and a v128 ABI), `nmcore` (primitives), `nmproto` (wire
+   formats and protocol rules), `nmabi` (the NMCA v3 surface), plus WASI executables and
+   tests.
 
 ---
 
@@ -87,6 +87,8 @@ core/
 ├── lib/
 │   ├── nmverified/                Coq model: theories/ + extraction
 │   ├── nmverified_ocaml/          extracted OCaml (generated; checked in)
+ │   ├── nmsimd/                    128-bit SIMD primitives (OxCaml-shaped API, proved
+ │   │                              scalar backend + v128 symbol ABI; docs/NMSIMD.md)
 │   ├── nmcore/                    pure-OCaml primitives (SHA-2/3, HKDF, AES-GCM,
 │   │                              X25519, Ed25519, ML-KEM-768, mKEM)
 │   ├── nmcbor/                    deterministic CBOR (RFC 8949 §4.2.1)
@@ -111,8 +113,8 @@ core/
 └── dune-project
 ```
 
-Package split (dune public libraries): `nmverified`, `nmcbor`, `nmcore`, `nmproto`,
-`nmabi`.
+Package split (dune public libraries): `nmverified`, `nmsimd`, `nmcbor`, `nmcore`,
+`nmproto`, `nmabi`.
 Tests are private libraries/executables. Nothing depends on `Unix` inside the
 libraries; `Unix` is allowed only in test drivers (`test/`) and the dev CLI.
 

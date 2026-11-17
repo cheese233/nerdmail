@@ -265,6 +265,56 @@ let gmul (xh, xl) (yh, yl) =
   done;
   (!zh, !zl)
 
+(** [gmul_nmsimd] is the same multiplication expressed over [Nmsimd.Int64x2],
+    with lane 0 = the low 64 bits and lane 1 = the high 64 bits of the GHASH
+    state.  The reflected multiply-by-x step is a *whole-vector* logical shift
+    by one bit (the operation NmSimd.v §5 proves), which is why the abstraction
+    fits this kernel: the two shift/merge pairs of [gmul] collapse into one
+    [Nmsimd.Int64x2.bit_shift_right_logical] and the reduction mask becomes one
+    [logand]/[logxor] pair.
+
+    The lane swap is a byte shuffle of the same value ([Int8x16.shuffle] with
+    the 8+8 rotation), which is why the reduction mask can be moved into the
+    high lane without any scalar unpacking.
+
+    This function is *not* the default path: with the only backend this
+    toolchain can build being the proved scalar reference (a bit list), it is
+    far slower than the direct [Int64] version (docs/NMSIMD.md §6 measures it).
+    It exists so the GHASH lane pair is expressed in the SIMD API, and the
+    selftest checks it byte for byte against [gmul]; the v128 backend that
+    would make it the fast path cannot be linked yet (docs/SIMD.md §1.3). *)
+let gmul_nmsimd (xh, xl) (yh, yl) =
+  let module N = Nmsimd.Int64x2 in
+  let module I = Nmsimd.Int8x16 in
+  let swap_perm = [| 8; 9; 10; 11; 12; 13; 14; 15; 0; 1; 2; 3; 4; 5; 6; 7 |] in
+  let swap v = I.shuffle swap_perm v in
+  let one_lo = N.of_uint64_pair 1L 0L in
+  let lo_mask = N.of_uint64_pair (-1L) 0L in
+  (* [cmp_eq] is per lane, so a probe lives in lane 0 and lane 1 would compare
+     0 with 0 and always match: mask the result down to lane 0 first. *)
+  let lane0_eq x y = N.logand (N.cmp_eq x y) lo_mask in
+  let rmask = N.of_uint64_pair 0L r_hi in
+  let xv = N.of_uint64_pair xl xh in
+  (* [bitmask j] is all-ones in both lanes iff bit [j] (of the 128-bit vector,
+     j < 128) is set: the probe lands in lane 0, then the byte shuffle copies it
+     into lane 1. *)
+  let bitmask j =
+    let c = lane0_eq (N.logand (N.bit_shift_right_logical xv j) one_lo) one_lo in
+    N.logor c (swap c)
+  in
+  let z = ref N.zero and v = ref (N.of_uint64_pair yl yh) in
+  for k = 0 to 127 do
+    (* the multiplier's bits, most significant first: xh bit 63 down to 0, then
+       xl bit 63 down to 0, i.e. bit (127 - k) of the 128-bit vector *)
+    let m = bitmask (127 - k) in
+    z := N.logxor !z (N.logand !v m);
+    (* v := v * x: one whole-vector logical shift right, plus the folded bit *)
+    let c = lane0_eq (N.logand !v one_lo) one_lo in
+    let odd = N.logor c (swap c) in
+    v := N.logxor (N.bit_shift_right_logical !v 1) (N.logand odd rmask)
+  done;
+  let lo, hi = N.to_uint64_pair !z in
+  (hi, lo)
 (** Four independent bit-serial multiplies in one 128-bit loop: the four
     accumulators and four V chains are interleaved, so the loop body exposes
     four independent dependency chains instead of one.  This is the
