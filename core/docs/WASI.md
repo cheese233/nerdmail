@@ -55,7 +55,7 @@ byte-identical wasm (verified in P11 and on the final gate: same SHA-256 for
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` | 208,654 B (~204 KiB) | `9f3a394625d4a2d35f1e6ee5d11f7f13308444fb899b08d6ca69f7baa888cf99` |
+| `dist/nmcore.wasm` | 208,657 B (~204 KiB) | `6aefb19e12800ffd2b7d8ca4c2b5dfa70d1c01241ff2164df0a96dea3e1b8374` |
 | `dist/nmkem.wasm` | 221,663 B (~217 KiB) | `1b0f680e200331b41a1fd6f14dfc64173bb29c97fb3a6e5c1985be902629ec43` |
 
 Two consecutive builds give both values again (the P14 gate builds twice and
@@ -154,7 +154,7 @@ custom entry point, no name containing `open`, `decap`, `kem_from`, `ed_from`,
 `dist/nmcore.exports.txt` and its SHA-256 is printed and stored.  P11 measured
 `19f61aa6939c204a24e29923ac2f11742c5a471ee5f18db12d307436e88c5df0`; P14's gate
 re-measures it at `f45b99b9a960179f5fb0a93c6a68b75ab585fe043ca66cabd36d2aee3b778754`
-(same table, new line joins: the artifact is 208,654 B, so the hash covers a
+(same table, new line joins: the artifact is 208,657 B, so the hash covers a
 larger module).
 
 ### 3.1 The `nmsimd` v128 runtime module (P14)
@@ -184,8 +184,8 @@ the SIMD opcodes must be non-zero (P13's artifacts had 0, P14's have 860), and
 `scripts/wasi-smoke.sh` additionally checks that the two GHASH paths produce the
 same GCM bytes and that CTR/GHASH stay above a throughput floor.
 
-**Measured artifact (P14)**: `nmcore.wasm` **208,654 B**, SHA-256
-`9f3a394625d4a2d35f1e6ee5d11f7f13308444fb899b08d6ca69f7baa888cf99`;
+**Measured artifact (P14)**: `nmcore.wasm` **208,657 B**, SHA-256
+`6aefb19e12800ffd2b7d8ca4c2b5dfa70d1c01241ff2164df0a96dea3e1b8374`;
 `nmkem.wasm` **221,663 B**, SHA-256
 `1b0f680e200331b41a1fd6f14dfc64173bb29c97fb3a6e5c1985be902629ec43`. Two
 consecutive builds give both values again.

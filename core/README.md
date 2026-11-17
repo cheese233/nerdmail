@@ -49,8 +49,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 185,899 B | `aa4a663a450bbe72df3ce41bbbdc3774b98ba0e13fa810aea36d4a998dcb5de3` |
-| `dist/nmkem.wasm` — full-profile client KEM | 198,756 B | `8218410418ed898becbaee4271764c66bb1ca4ae133f5390247d6f974d0b0855` |
+| `dist/nmcore.wasm` — seal-only Worker command | 208,657 B | `6aefb19e12800ffd2b7d8ca4c2b5dfa70d1c01241ff2164df0a96dea3e1b8374` |
+| `dist/nmkem.wasm` — full-profile client KEM | 221,663 B | `1b0f680e200331b41a1fd6f14dfc64173bb29c97fb3a6e5c1985be902629ec43` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by
@@ -96,25 +96,21 @@ Individual targets: `sync`, `build`, `test`, `coq`, `wasi`, `shell`.
 ## Known limitations (honest list)
 
 * **AES-256-GCM throughput** (was 0.68 MiB/s): P14 puts real WebAssembly SIMD
-  in both artifacts.  In `nmcore.wasm` at 1 MiB: CTR **70.6**, strict GHASH
-  **32.9**, `seal` **22.0**, `open` **21.7** MiB/s (P13: 10.8 / 3.1 / 1.6 /
-  2.1).  The Worker's own `profile seal` entry point moves 6.78 -> 12.78 MiB/s
-  (**1.89x**): it still selects the opt-in table GHASH, which caps it and is
-  now *slower* than the strict v128 kernel — moving it is the one-line
-  follow-up recorded in docs/BUDGET.md §6.  Natively nothing moved
-  (44 / 45 / 39 / 20 / 20 MiB/s).  See docs/AEAD.md §6.4 and
-  docs/NMSIMD.md §6.  The §19 Workers CPU budget is closed by docs/BUDGET.md:
-  the Paid tier fits (25 MiB object = 1.92 s seal, 1.94 s with a
-  one-recipient mKEM), the Free tier cannot seal anything (mKEM N=1 alone is
-  16 ms).
-* **The two AEAD profiles differ on purpose.**  The strict, table-free GHASH is
-  the default everywhere; only the seal-only Worker profile opts into the table
-  GHASH, because that table is indexed with the secret GHASH state and §L3
-  already concedes Worker memory visibility (docs/AEAD.md §4.3).  Since P14 the
-  strict v128 GHASH is the *faster* one in the artifact (32.9 vs 25.9 MiB/s),
-  so the opt-in no longer buys speed; removing it would make the Worker both
-  faster and table-free, and it is left for a round allowed to change that
-  policy.
+  in both artifacts — bitsliced AES-256 in CTR mode and the table-free GHASH,
+  reading and writing the OCaml byte buffer in place (no staging copy).  In
+  `nmcore.wasm` at 1 MiB: CTR **70.6**, strict GHASH **32.9**, `seal` **22.0**,
+  `open` **21.7** MiB/s; the Worker's own ABI entry point (`profile seal`) is
+  **21.9** MiB/s and the client's is **21.6–22.1** (P13: 6.8 and 5.4).  That is
+  **32x** the P12 baseline on the shipped Worker path.  Natively nothing moved
+  (44 / 45 / 39 / 20 / 20 MiB/s).  See docs/AEAD.md §6.4, docs/NMSIMD.md §6.
+  The §19 Workers CPU budget is closed by docs/BUDGET.md: the Paid tier fits
+  (25 MiB object = 1.14 s seal, 1.15 s with a one-recipient mKEM), the Free
+  tier cannot seal anything (mKEM N=1 alone is 16 ms).
+* **No shipped path uses a table-indexed GHASH.**  The strict, table-free GHASH
+  is the only one any profile selects, and since P14 it is also the *faster*
+  one in the artifact (32–33 vs 13–17 MiB/s), so no security/performance
+  trade-off is being made anywhere: the GHASH table survives only as an
+  explicit `~ghash:Table` opt-in that nothing in this tree passes.
 * **ChaCha20-Poly1305 (§3.1 suite 0x0002) is deferred**: registered, fails
   closed, not compiled.  NMC3 rejects it.
 * **Legacy primitives are deferred**: RSA and ECDSA return `ERR_UNSUPPORTED`;

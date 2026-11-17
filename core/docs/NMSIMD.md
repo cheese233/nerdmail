@@ -322,7 +322,7 @@ the hot path: it puts the whole loop inside the wasm module (§4.4).
 **The measured image-level numbers.** The artifacts are built with
 `NMSIMD_BACKEND=v128`; the same-host A/B is the P13 artifact
 (`185,899 B`, `aa4a663a...`) against the P14 artifact
-(`208,654 B`, `9f3a3946...`) on 1 MiB of input, `bench` inside the artifact:
+(`208,657 B`, `6aefb19e...`) on 1 MiB of input, `bench` inside the artifact:
 
 | measurement | P13 | P14 | factor |
 |---|---|---|---|
@@ -354,7 +354,7 @@ runs the whole selftest on the v128 backend; `scripts/wasi-smoke.sh` asserts tha
 both artifacts carry SIMD code, that `nmcore`'s table-GHASH seal and `nmkem`'s
 strict-GHASH seal produce the same GCM bytes, and that the artifact CTR/GHASH
 stay above a floor. Building twice gives identical SHA-256 values
-(`9f3a3946...` / `1b0f680e...`).
+(`6aefb19e...` / `1b0f680e...`).
 
 ## 7. What made the v128 backend real, and what is left
 
@@ -371,10 +371,19 @@ non-problem:
 
 Left over, in order of value:
 
-* **The Worker `profile seal` ceiling.** `lib/nmabi/seal.ml`'s `aead_seal`
-  selects `Table` for the seal-only profile, a decision from P12 when the table
-  path was the fast one. That is no longer true: the v128 strict GHASH now
-  measures **32.7–33.3 MiB/s** against the table's **15.9–18.4**, and the two
+* ~~**The Worker `profile seal` ceiling.**~~ **Done (P14 follow-up):**
+  `lib/nmabi/seal.ml` now seals with `Strict`, so the Worker runs the same
+  constant-time v128 GHASH as every other profile. Measured effect: `profile
+  seal` 13.6 → **21.9 MiB/s** at 1 MiB, and the shipped tree no longer selects
+  the table GHASH anywhere (`docs/AEAD.md` §4.3).
+* **GHASH aggregation in wasm.** The wasm GHASH is one multiply chain; the
+  OCaml strict path aggregates four blocks. A 4-chain v128 version is the
+  obvious next step on a column that is already 32 MiB/s (the seal is bound by
+  it: CTR is 70).
+* **AES-MMO / multi-block AES** would remove the remaining 10 MiB/s AES column
+  gap; it is a separate design (not needed for the current budget).
+* **dudect** on the wasm build (spec §3.6): the v128 kernels are branch-free and
+  table-free, but unmeasured.
   produce identical bytes. Switching that one selector would take the Worker
   from ~13–14 to `1/(1/71 + 1/32.8) = 22.4` MiB/s and remove the last
   secret-indexed table from the shipped Worker (the P12 criterion). It is a one

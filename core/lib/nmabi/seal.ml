@@ -90,17 +90,16 @@ let aead_import ~suite ~key ~usage =
         let key = Bytes.of_string key in
         Ok (Handles.add table ~kind:Types.Aead ~usage (Handles.Aead_key (suite, key)))
 
-(* [aead_seal_with] is the shared body; [aead_seal] is the seal-only profile's
-   entry point and selects the fast table GHASH.  That is the one place where
-   this is allowed: the seal-only profile only ever runs in 
-mcore.wasm,
-   where spec §L3 already concedes that the platform can read Worker memory and
-   where H belongs to a message the platform just received in plaintext.
-   {!Full.aead_seal} overrides it with the constant-time path, because the
-   same code runs client-side under 
-mkem.wasm with keys the platform must
-   not learn.  The two paths produce byte-identical output (tests check it),
-   so an object sealed on the Worker opens anywhere. *)
+(* [aead_seal_with] is the shared seal body; [aead_seal] is the seal-only
+   profile's entry point.  Since P14 it selects the **constant-time** GHASH,
+   like every other profile: the v128 strict GHASH in `nmcore.wasm` is 32-33
+   MiB/s, faster than the table variant's 13-17 MiB/s, so there is no longer any
+   performance reason to keep a table indexed by the secret GHASH state on the
+   Worker either (docs/AEAD.md §4.3, docs/NMSIMD.md §7).  The `~ghash` argument
+   stays on the shared body so a caller can still opt into `Table` for a
+   measurement, but nothing in this tree does, and `Full.aead_seal` pins
+   `Strict` explicitly.  Both paths produce byte-identical output (the tests
+   check it), so an object sealed on the Worker opens anywhere. *)
 let aead_seal_with ~ghash ~handle ~nonce ~aad pt =
   match use_handle ~kind:Types.Aead ~usages:aead_usages handle with
   | Error e -> Error e
@@ -120,7 +119,7 @@ let aead_seal_with ~ghash ~handle ~nonce ~aad pt =
                 | Error `Unsupported -> Error Types.Err_unsupported))
       | _ -> Error Types.Err_internal)
 
-let aead_seal = aead_seal_with ~ghash:Nmcore.Aes_gcm.Table
+let aead_seal = aead_seal_with ~ghash:Nmcore.Aes_gcm.Strict
 
 let mkem_encap ~pks ~ctx ~rho_id =
   match Runtime.rho_of_id rho_id with

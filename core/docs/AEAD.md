@@ -166,39 +166,31 @@ constant-time discipline end to end — hence the default.
 Measured in the artifact: 6.0–6.5 MiB/s of GHASH, i.e. 4.1–4.6 MiB/s for a
 whole GCM seal/open (§6).
 
-### 4.3 GHASH: table (opt-in, **not** constant time)
+### 4.3 GHASH: table (opt-in reference, **not** constant time, slower)
 
 `Ghash.Table` multiplies in GF(2^128) with 4-bit tables, one **per nibble
 position**: for each coefficient group `q` (0..31) and each 4-bit value `n`,
 `tab[q*16+n] = n * H * x^(4q)`. The per-block work is then a pure XOR
 accumulation of 32 table entries (or 16, with a 256-entry byte-position table
-folded from two nibble positions), which removes both the shift and the `x^4`
-reduction from the loop. In the artifact it is ~3x the GHASH rate and ~2x the
-seal rate of `Strict` (§6).
+folded from two nibble positions).
 
-**The positional tables do not make it constant time.** GHASH chains as
+**It is neither constant time nor, since P14, faster.** GHASH chains as
 `Y_i = (Y_{i-1} ^ C_i) * H`, so the operand whose nibbles select a table entry
-is `Y_{i-1} ^ C_i`. `C_i` is public, but `Y_{i-1}` is the *secret* GHASH
-state, so a cache observer learns secret-derived nibbles and can attack `H`.
-The positional trick removes only the *second* secret index that the textbook
-form adds (the per-nibble `x^4` reduction); it cannot remove this one, because
-the chaining is exactly what the table makes cheap. Efficient table GHASH in
-the wild (`Htable` in nettle/OpenSSL/BoringSSL) has the same property, which is
-why those libraries gate it on the platform's timing model.
+is `Y_{i-1} ^ C_i`; `C_i` is public but `Y_{i-1}` is the *secret* GHASH state,
+so a cache observer can learn secret-derived nibbles and attack `H`. The
+positional trick removes only the second secret index that the textbook form
+adds (the per-nibble `x^4` reduction). And the v128 `Strict` kernel now beats
+it outright in the artifact: at 1 MiB the table path measures 13.4–17.0 MiB/s
+of GHASH and 13.9–20.1 of seal, against 32–33 and 22.0–22.4 for `Strict`.
 
-Consequently `Table` is an **opt-in**, and the decision lives in one place,
-`lib/nmabi/seal.ml`:
+Consequently **no profile selects it**: `lib/nmabi/seal.ml` seals with
+`Strict`, exactly like `Full.aead_seal`. `Table` remains in the library only as
+an explicit `?ghash:Table` opt-in for measurement and as the subject of the
+equivalence tests (both paths produce byte-identical ciphertexts and tags, so
+an object sealed either way opens anywhere). Removing it from the tree would
+delete a fixture the tests use, not a shipped feature.
 
-* the **seal-only Worker profile** (`nmcore.wasm`) uses it: spec §L3 already
-  concedes that the platform can read Worker memory, and the `H` it would leak
-  belongs to a message the platform just received in plaintext. The Worker
-  seal path measures **11.4 MiB/s** in the artifact instead of 5.4;
-* the **full/client profile** (`nmkem.wasm`) never uses it — the same code
-  runs there with keys the platform must not learn;
-* both paths produce byte-identical ciphertexts and tags (the tests check
-  this), so an object sealed on the Worker opens anywhere.
-
-AES itself remains table-free in both profiles, as §3.4 requires.
+AES itself is table-free in every profile, as §3.4 requires.
 
 Both paths are selected per call with `?ghash:[`Table|`Strict]`, produce
 byte-identical output, and are covered by the tests (including all four
@@ -401,8 +393,8 @@ profile (§4.3).
 The tables above are the P12/P13 host and toolchain. P14 rebuilt both artifacts
 with `NMSIMD_BACKEND=v128` (the module linked, [`NMSIMD.md`](NMSIMD.md) §4) and
 re-measured on one host, with the P13 artifact (`185,899 B`, `aa4a663a…`) kept
-for a same-host A/B. `bench` inside `dist/nmcore.wasm` (208,654 B,
-`9f3a3946…`), 1 MiB and full-size rows:
+for a same-host A/B. `bench` inside `dist/nmcore.wasm` (208,657 B,
+`6aefb19e…`), 1 MiB and full-size rows:
 
 | size | AES blocks | CTR | GHASH | seal | open |
 |---|---|---|---|---|---|
