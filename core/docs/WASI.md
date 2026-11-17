@@ -31,10 +31,13 @@ scripts/wasi-smoke.sh            # wasmtime behaviour + cross-process mKEM
 ```
 
 `build-wasi.sh` runs `dune build --profile release` for the two bytecode
-executables, then `wasm_of_ocaml --enable wasi <exe>.bc -o <stem>.js`.  The
-compiler writes `<stem>.js` plus `<stem>.assets/code.wasm`; the script copies
-the latter to `dist/nmcore.wasm` / `dist/nmkem.wasm`, keeps the JS wrapper and
-its assets directory next to it, and records the flags in `dist/BUILD-INFO.txt`.
+executables with `NMSIMD_BACKEND=v128`, then
+`wasm_of_ocaml --enable wasi wasi/nmsimd/nmsimd.wat <exe>.bc -o <stem>.js` (the
+v128 module is a `RUNTIME_FILE`; see §3.1).  The compiler writes `<stem>.js`
+plus `<stem>.assets/code.wasm`; the script copies the latter to
+`dist/nmcore.wasm` / `dist/nmkem.wasm`, keeps the JS wrapper and its assets
+directory next to it, and records the flags and the backend in
+`dist/BUILD-INFO.txt`.
 
 **Flag choice.** wasm_of_ocaml has no `--profile` flag: the "release profile"
 in the brief maps to dune's `--profile release`, which is what controls the
@@ -48,12 +51,16 @@ fallback was not exercised; `dist/*.flags` records the actual choice.
 byte-identical wasm (verified in P11 and on the final gate: same SHA-256 for
 `nmcore.wasm` and `nmkem.wasm`).  The script is idempotent.
 
-**Measured artifacts** (2026-11-16, this machine):
+**Measured artifacts** (P14, this machine):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` | 166,714 B (~163 KiB) | `67e462c47459bb5aed789bc2367d6546246ba9efda623d9ecd81dd8fabc9c18e` |
-| `dist/nmkem.wasm` | 180,209 B (~176 KiB) | `9297ec3d85d9546fcec848205c0472999d0ea17cbf41cb107bda3f9d2f08a920` |
+| `dist/nmcore.wasm` | 208,654 B (~204 KiB) | `9f3a394625d4a2d35f1e6ee5d11f7f13308444fb899b08d6ca69f7baa888cf99` |
+| `dist/nmkem.wasm` | 221,663 B (~217 KiB) | `1b0f680e200331b41a1fd6f14dfc64173bb29c97fb3a6e5c1985be902629ec43` |
+
+Two consecutive builds give both values again (the P14 gate builds twice and
+compares). The growth over P13 (185,899 / 198,756 B) is the linked `nmsimd`
+module and the `v128` code the AEAD path now calls.
 
 The exact values are written to `dist/nmcore.wasm.sha256`,
 `dist/nmkem.wasm.sha256`, `dist/nmcore.exports.txt` and
@@ -121,7 +128,8 @@ inside the artifact.  With no arguments it uses 9 B / 16 B / 1 KiB / 64 KiB /
 `wasm-objdump -x` on both artifacts (the audit re-measures this on every run):
 
 **imports** — identical for `nmcore.wasm` and `nmkem.wasm`, and all in
-`wasi_snapshot_preview1`:
+`wasi_snapshot_preview1` (P14 adds **no** import: the SIMD module imports only
+`env` conversions that the runtime already provides, see §3.1):
 
 | import | why it is needed |
 |---|---|
@@ -144,8 +152,43 @@ below is what proves the seal/full split.
 custom entry point, no name containing `open`, `decap`, `kem_from`, `ed_from`,
 `rsa`, `ecdsa` or `full`.  The normalized export section is written to
 `dist/nmcore.exports.txt` and its SHA-256 is printed and stored.  P11 measured
-`19f61aa6939c204a24e29923ac2f11742c5a471ee5f18db12d307436e88c5df0`; the final
-gate re-measures it.
+`19f61aa6939c204a24e29923ac2f11742c5a471ee5f18db12d307436e88c5df0`; P14's gate
+re-measures it at `f45b99b9a960179f5fb0a93c6a68b75ab585fe043ca66cabd36d2aee3b778754`
+(same table, new line joins: the artifact is 208,654 B, so the hash covers a
+larger module).
+
+### 3.1 The `nmsimd` v128 runtime module (P14)
+
+`scripts/build-wasi.sh` builds the OCaml side with `NMSIMD_BACKEND=v128` and
+passes `wasi/nmsimd/nmsimd.wat` to `wasm_of_ocaml` as a **runtime file**, so its
+exports become internal functions of the artifact (they are not exported from
+it: the table above is unchanged).  Three things are needed for that merge:
+
+1. **The wrappers.** `wasm_of_ocaml` does not pass `--enable-simd` to the
+   binaryen tools, so the script puts `wasm-merge`/`wasm-opt`/`wasm-as` wrappers
+   that append it on `PATH` for that one invocation. Without them binaryen
+   reports `unrecognized instruction` ([`SIMD.md`](SIMD.md) §1.3).
+2. **`(ref eq)` exports.** Every export in the module is typed
+   `(param (ref eq)) (result (ref eq))`; that is the documented
+   wasm_of_ocaml primitive ABI, and raw `i32`/`i64` exports are what failed to
+   link before P14 ([`NMSIMD.md`](NMSIMD.md) §4.1).
+3. **No new memory, no new WASI import.** The module reads and writes OCaml
+   `string`/`bytes` in place (they are `(array (mut i8))` in the WasmGC heap)
+   and declares no linear memory, so the artifact keeps its single `memory`
+   export. Its only imports are the runtime's own `env` conversions
+   (`Int32_val`, `Int64_val`, `caml_copy_int32`, `caml_copy_int64`), which the
+   wasm_of_ocaml runtime already provides.
+
+The build asserts the result on every run: `wasm-dis dist/*.wasm | grep -c` of
+the SIMD opcodes must be non-zero (P13's artifacts had 0, P14's have 860), and
+`scripts/wasi-smoke.sh` additionally checks that the two GHASH paths produce the
+same GCM bytes and that CTR/GHASH stay above a throughput floor.
+
+**Measured artifact (P14)**: `nmcore.wasm` **208,654 B**, SHA-256
+`9f3a394625d4a2d35f1e6ee5d11f7f13308444fb899b08d6ca69f7baa888cf99`;
+`nmkem.wasm` **221,663 B**, SHA-256
+`1b0f680e200331b41a1fd6f14dfc64173bb29c97fb3a6e5c1985be902629ec43`. Two
+consecutive builds give both values again.
 
 ---
 
@@ -234,10 +277,19 @@ but not executed in CI.
 
 What is **not** available on Workers: no filesystem, no persistent instances,
 no environment-based configuration (the request carries RHO/seeds explicitly),
-and a per-request cold-start/instantiation cost plus the table-free AES-GCM
-cost of ~0.7 MiB/s measured in [AEAD.md](AEAD.md).  Our module is ~163 KiB, far
-below the multi-megabyte class of module discussed in Cloudflare's
-announcement; the §19 Worker CPU budget is still an open item.
+and a per-request cold-start/instantiation cost plus the AES-GCM cost (P14:
+22 MiB/s on the constant-time path, 13–18 on the seal-only one;
+[AEAD.md](AEAD.md) §6).  Our module is ~204 KiB, far below the multi-megabyte
+class of module discussed in Cloudflare's announcement; the §19 Worker CPU
+budget is still an open item.
+
+**WebAssembly SIMD on Workers (P14).** Workers supports the `simd128` proposal,
+and since P14 the artifact actually carries `v128` code: the `nmsimd` runtime
+module is merged in and the AEAD hot path calls its bulk exports (§3.1). The
+`wasi/cloudflare/test-local.mjs` check runs the same artifact under Node 22 and
+passes with it; `workerd` is not in the dev image, so the Workers-specific
+engine is still not exercised in CI, and that remains the one environmental
+risk for the SIMD path (V8 in Workers supports SIMD; the shim is unchanged).
 
 Background: Cloudflare, *Announcing WASI on Workers*,
 <https://blog.cloudflare.com/announcing-wasi-on-workers/> — the WASI preview1
@@ -255,9 +307,12 @@ implements.
   so CBOR integers in ABI-decoded values must be `< 2^30`; §7.1's slot-based
   mKEM `ctx` fits, Unix-second values in `ctx` do not (ABI.md §6).  NMC3
   headers with `s_created` are native-side and unaffected.
-* No `simd128` flag is used: the wasm_of_ocaml WASI output is scalar.  The
-  specification's "enable simd128" is therefore not claimed for this artifact;
-  the table-free AES-GCM does not vectorize anyway.
+* No `simd128` flag is used: the wasm_of_ocaml WASI output is scalar.  This was
+  true through P13; **P14 changed it** — the artifact is built with
+  `NMSIMD_BACKEND=v128` and the `nmsimd` runtime module is merged in (§3.1).
+  wasmtime and Node both accept it; `workerd` is not exercised here, so the
+  Workers engine remains a documented, supported-but-unverified target for the
+  SIMD instructions.
 * One instance per request is deliberate (§3.4), but it means the mKEM matrix
   expansion and handle setup are per-request costs; the §3.7.4 amortisation
   applies only within a request.

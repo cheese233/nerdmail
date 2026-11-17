@@ -1541,3 +1541,162 @@ Qed.
     [v_shr 1] is exactly the reflected GHASH "multiply by x" step (shift the
     128-bit value right one bit), so the zero-fill and composition lemmas are
     the ones the [Strict] GHASH path relies on. *)
+(** ** 13. The 8x8 bit-matrix transpose, and the CTR counter rule.
+
+    These are the two structural facts the P14 [v128] kernels assume that §10
+    does not already cover.
+
+    - [v_transpose8] is the 8 x 8 bit-matrix transpose that [Aes_bs.transpose8]
+      (and the same three-mask butterfly in wasi/nmsimd/nmsimd.wat) computes:
+      the 64 bits of a word whose bytes are rows are read back as 8 rows of 8
+      bits and written out as 8 columns.  The identity the unpacker uses is
+      [v_transpose8_byte_bit]: bit [8i+j] of the transposed word is bit [8j+i]
+      of the input, and [v_transpose8_invol] says the map is its own inverse,
+      which is what makes "16 bytes -> 4 rows x 8 planes -> 16 bytes" safe.
+      §10's [bs_pack_unpack]/[bs_unpack_pack] are the 16-block version of the
+      same packing.
+
+      What is *not* proved here is the equality of the three-mask SWAR
+      sequence with this permutation: that is a 64-bit word-level identity
+      whose proof is a 2^64-case simulation, and the trusted base is already
+      the [nat -> int] extraction.  docs/NMSIMD.md §5 records that boundary;
+      the artifact checks the sequence against all 256 S-box values and the
+      SP 800-38A CTR vector (scripts/build-nmsimd-wat.sh,
+      scripts/check-nmsimd-v128.sh).
+
+    - [inc32] is the GCM counter increment the CTR kernel assumes: the low 32
+      bits count up, [ctr_max] = 0xffffffff is rejected rather than wrapping
+      (SP 800-38D §8.3), so a schedule of at most [ctr_max] blocks never
+      revisits a counter. *)
+
+Definition Vec64 := list bool.
+
+Definition tp8 (p : nat) : nat := 8 * (p mod 8) + p / 8.
+
+Definition v_transpose8 (v : Vec64) : Vec64 :=
+  map (fun k => nth (tp8 k) v false) (seq 0 64).
+
+Lemma mod8_add_mul : forall a i, i < 8 -> (i + 8 * a) mod 8 = i.
+Proof.
+  intros a i Hi. rewrite (Nat.mul_comm 8 a). rewrite Nat.Div0.mod_add.
+  apply Nat.mod_small. exact Hi.
+Qed.
+
+Lemma div8_add_mul : forall a i, i < 8 -> (i + 8 * a) / 8 = a.
+Proof.
+  intros a i Hi. rewrite (Nat.mul_comm 8 a). rewrite Nat.div_add by lia.
+  rewrite Nat.div_small by lia. lia.
+Qed.
+
+Lemma div8_bound : forall p, p < 64 -> p / 8 < 8.
+Proof. intros p Hp. apply Nat.Div0.div_lt_upper_bound; lia. Qed.
+
+Lemma mod8_bound : forall p, p mod 8 < 8.
+Proof. intros p. apply Nat.mod_upper_bound; lia. Qed.
+
+Lemma tp8_mod : forall p, p < 64 -> tp8 p mod 8 = p / 8.
+Proof.
+  intros p Hp. unfold tp8.
+  rewrite (Nat.add_comm (8 * (p mod 8)) (p / 8)).
+  apply mod8_add_mul. apply div8_bound; exact Hp.
+Qed.
+
+Lemma tp8_div : forall p, p < 64 -> tp8 p / 8 = p mod 8.
+Proof.
+  intros p Hp. unfold tp8.
+  rewrite (Nat.add_comm (8 * (p mod 8)) (p / 8)).
+  apply div8_add_mul. apply div8_bound; exact Hp.
+Qed.
+
+Lemma tp8_lt : forall p, p < 64 -> tp8 p < 64.
+Proof.
+  intros p Hp.
+  rewrite (Nat.div_mod_eq (tp8 p) 8) at 1.
+  rewrite tp8_mod by exact Hp. rewrite tp8_div by exact Hp.
+  pose proof (div8_bound p Hp). pose proof (mod8_bound p). lia.
+Qed.
+
+Lemma tp8_invol : forall p, p < 64 -> tp8 (tp8 p) = p.
+Proof.
+  intros p Hp.
+  rewrite (Nat.div_mod_eq p 8) at 2.
+  unfold tp8 at 1.
+  rewrite tp8_mod by exact Hp. rewrite tp8_div by exact Hp.
+  rewrite (Nat.add_comm (8 * (p / 8)) (p mod 8)).
+  reflexivity.
+Qed.
+
+Lemma v_transpose8_length : forall v, length (v_transpose8 v) = 64.
+Proof.
+  intros v. unfold v_transpose8. rewrite map_length, seq_length. reflexivity.
+Qed.
+
+Lemma v_transpose8_nth : forall v k, k < 64 ->
+  nth k (v_transpose8 v) false = nth (tp8 k) v false.
+Proof.
+  intros v k Hk. unfold v_transpose8.
+  rewrite nth_map_lt with (d := 0) (e := false)
+    by (rewrite seq_length; exact Hk).
+  rewrite nth_seq by exact Hk.
+  reflexivity.
+Qed.
+
+Lemma v_transpose8_invol : forall v, length v = 64 ->
+  v_transpose8 (v_transpose8 v) = v.
+Proof.
+  intros v Hv.
+  apply nth_ext with (d := false).
+  - rewrite v_transpose8_length, Hv. reflexivity.
+  - intros n Hn.
+    pose proof (v_transpose8_length (v_transpose8 v)) as Hlen.
+    rewrite v_transpose8_nth by lia.
+    rewrite v_transpose8_nth by (apply tp8_lt; lia).
+    rewrite tp8_invol by lia.
+    reflexivity.
+Qed.
+
+Lemma v_transpose8_byte_bit : forall v i j, length v = 64 -> i < 8 -> j < 8 ->
+  nth (8 * i + j) (v_transpose8 v) false = nth (8 * j + i) v false.
+Proof.
+  intros v i j Hv Hi Hj.
+  rewrite v_transpose8_nth by lia.
+  f_equal.
+  unfold tp8.
+  rewrite (Nat.add_comm (8 * i) j).
+  rewrite mod8_add_mul by lia.
+  rewrite div8_add_mul by lia.
+  reflexivity.
+Qed.
+
+(* ---- the CTR counter: the low 32 bits, wrapping, and the 0xffffffff rule ---- *)
+
+Definition ctr_max : nat := pow2 32 - 1.
+
+Definition inc32 (c : nat) : option nat :=
+  if Nat.eqb c ctr_max then None else Some (c + 1).
+
+Lemma inc32_succ : forall c, c < ctr_max -> inc32 c = Some (c + 1).
+Proof.
+  intros c Hc. unfold inc32.
+  destruct (Nat.eqb c ctr_max) eqn:H.
+  - apply Nat.eqb_eq in H. lia.
+  - reflexivity.
+Qed.
+
+Lemma inc32_reject : inc32 ctr_max = None.
+Proof.
+  unfold inc32. rewrite Nat.eqb_refl. reflexivity.
+Qed.
+
+Lemma ctr_schedule_below : forall first n k, first + n <= ctr_max -> k <= n ->
+  first + k <= ctr_max.
+Proof. intros. lia. Qed.
+
+Lemma ctr_schedule_succ : forall first n k, first + n <= ctr_max -> k < n ->
+  inc32 (first + k) = Some (first + (k + 1)).
+Proof.
+  intros first n k Hn Hk.
+  rewrite Nat.add_assoc.
+  apply inc32_succ.
+  pose proof (ctr_schedule_below first n (k + 1)). lia.
+Qed.

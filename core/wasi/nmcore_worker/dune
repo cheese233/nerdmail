@@ -3,4 +3,5 @@
 (executable
  (name nmcore_worker)
  (modes byte)
+ (flags (:standard -no-check-prims))
  (libraries nmabi nmwasi_driver nmcore nmcbor))

@@ -16,6 +16,17 @@ type t = Nmsimd_ref.coq_Vec128
 
 let name = "scalar"
 
+(* The bulk entry points belong to the wasm v128 backend (the shipped
+   artifacts); this backend is the proved reference, so it only ever reports
+   them unavailable and the AEAD path keeps its direct code. *)
+let bulk_available = false
+
+let ctr_xor ~key:_ ~nonce:_ ~src:_ ~dst:_ ~first:_ ~nblocks:_ =
+  invalid_arg "Nmsimd.ctr_xor: the v128 backend is not compiled in"
+
+let ghash ~h:_ ~aad:_ ~ct:_ ~out:_ =
+  invalid_arg "Nmsimd.ghash: the v128 backend is not compiled in"
+
 let of_bits (l : bool list) : t =
   if List.length l <> Nmsimd_ref.n128 then
     invalid_arg "Nmsimd.Scalar.of_bits: 128 bits expected";
@@ -86,3 +97,24 @@ let to_u64_pair (v : t) : int64 * int64 =
   let bits = to_bits v in
   ( int64_of_bits (List.filteri (fun i _ -> i < 64) bits),
     int64_of_bits (List.filteri (fun i _ -> i >= 64) bits) )
+
+(* --- 32-bit lane hooks (docs/NMSIMD.md §3) ------------------------------- *)
+let extract32_i32 (v : t) (i : int) : int32 =
+  let n = Nmsimd_ref.v_extract_i32 i v in
+  Int32.of_int (if n >= 1 lsl 31 then n - (1 lsl 32) else n)
+
+let shl32 (v : t) (k : int) : t =
+  of_words (List.map (fun w -> (w * (1 lsl k)) land 0xFFFF_FFFF) (to_words v))
+
+let shr32 (v : t) (k : int) : t = of_words (List.map (fun w -> w lsr k) (to_words v))
+
+(* 32-bit splat that stays in Int64: the proved [v_splat32] takes a nat lane,
+   which [Int64] holds without the 31-bit-int hole of a wasm build. *)
+let splat32_i32 (x : int32) : t =
+  let w = Int64.to_int (Int64.logand (Int64.of_int32 x) 0xFFFF_FFFFL) in
+  Nmsimd_ref.v_splat32 w
+
+(* 32-bit lane write, through the extracted reference. *)
+let replace32_i32 (v : t) (i : int) (x : int32) : t =
+  Nmsimd_ref.v_replace_i32 i
+    (Int64.to_int (Int64.logand (Int64.of_int32 x) 0xFFFF_FFFFL)) v

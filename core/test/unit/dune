@@ -159,9 +159,44 @@
  (modules test_nmsimd)
  (libraries alcotest nmsimd nmcore nmverified))
 
+; The same selftest source, byte-for-byte, linked for the wasm v128 backend:
+; scripts/check-nmsimd-v128.sh links this bytecode program against
+; wasi/nmsimd/nmsimd.wat and runs it under wasmtime, so the twelve operation
+; groups are compared to Nmsimd_ref on the SIMD backend too.  (A separate
+; bytecode-only stanza is needed because -no-check-prims is a bytecode flag and
+; the externals of the v128 backend exist only in the wasm artifact.)
+(rule
+ (targets nmsimd_selftest_v128.ml)
+ (deps test_nmsimd.ml)
+ (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (action (copy test_nmsimd.ml %{targets})))
+
+(executable
+ (name nmsimd_selftest_v128)
+ (modes byte)
+ (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (flags (:standard -no-check-prims))
+ (modules nmsimd_selftest_v128)
+ (libraries alcotest nmsimd nmcore nmverified))
+
 (test
  (name test_nmabi)
  (modules test_nmabi)
  (libraries alcotest nmabi nmcore nmcbor))
+
+
+
+; The v128 kernel harness: a byte-only program with no alcotest, linked against
+; wasi/nmsimd/nmsimd.wat and run under wasmtime by
+; scripts/check-nmsimd-v128.sh.  It pins the S-box sweep, the SP 800-38A
+; CTR-AES256 vector, the GCM-spec seal vector, the bulk CTR against the direct
+; bitslice and the bulk GHASH against the independent table path.
+(executable
+ (name test_nmsimd_v128)
+ (modes byte)
+ (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (flags (:standard -no-check-prims))
+ (modules test_nmsimd_v128)
+ (libraries nmsimd nmcore))
 
 

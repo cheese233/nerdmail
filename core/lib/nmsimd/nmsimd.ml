@@ -35,6 +35,13 @@ let backend_name = B.name
 
 let available = true
 
+(* The bulk entry points are implemented by the backend: the wasm v128 backend
+   carries the real ones, scalar/fast report [false] and never get called
+   (aes_gcm branches on [bulk_available]). *)
+let bulk_available = B.bulk_available
+let ctr_xor = B.ctr_xor
+let ghash = B.ghash
+
 let of_bits = B.of_bits
 
 let to_bits = B.to_bits
@@ -75,9 +82,6 @@ let to_uint64_pair = B.to_u64_pair
 let unsigned_of_int32 (x : int32) : int =
   let n = Int32.to_int x in
   if n < 0 then n + (1 lsl 32) else n
-
-let int32_of_unsigned (n : int) : int32 =
-  Int32.of_int (if n >= 1 lsl 31 then n - (1 lsl 32) else n)
 
 
 module Int64x2 = struct
@@ -150,7 +154,7 @@ module Int32x4 = struct
   let of_words = B.of_words
   let to_words = B.to_words
 
-  let splat (x : int32) : t = B.splat32 (unsigned_of_int32 x)
+  let splat (x : int32) : t = B.splat32_i32 x
 
   let logand = B.logand
   let logor = B.logor
@@ -164,15 +168,13 @@ module Int32x4 = struct
   let sub = B.sub32
   let cmp_eq = B.cmpeq32
 
-  let map_words (f : int -> int) (v : t) : t = B.of_words (List.map f (B.to_words v))
-
   let shift_left (v : t) (k : int) : t =
     if k < 0 || k > 31 then invalid_arg "Nmsimd.Int32x4.shift_left";
-    map_words (fun w -> (w * (1 lsl k)) land 0xFFFF_FFFF) v
+    B.shl32 v k
 
   let shift_right_logical (v : t) (k : int) : t =
     if k < 0 || k > 31 then invalid_arg "Nmsimd.Int32x4.shift_right_logical";
-    map_words (fun w -> w lsr k) v
+    B.shr32 v k
 
   (* the whole-128-bit shifts, as in Int64x2 *)
   let bit_shift_left = B.shl
@@ -180,11 +182,11 @@ module Int32x4 = struct
 
   let extract_lane (v : t) (i : int) : int32 =
     if i < 0 || i > 3 then invalid_arg "Nmsimd.Int32x4.extract_lane";
-    int32_of_unsigned (B.extract32 v i)
+    B.extract32_i32 v i
 
   let replace_lane (v : t) (i : int) (x : int32) : t =
     if i < 0 || i > 3 then invalid_arg "Nmsimd.Int32x4.replace_lane";
-    B.replace32 v i (unsigned_of_int32 x)
+    B.replace32_i32 v i x
 end
 
 module Int8x16 = struct

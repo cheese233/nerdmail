@@ -27,6 +27,16 @@ type t = { lo : int64; hi : int64 }
 
 let name = "fast"
 
+(* The bulk entry points belong to the wasm v128 backend (the shipped
+   artifacts); a native build has no v128 to run them on. *)
+let bulk_available = false
+
+let ctr_xor ~key:_ ~nonce:_ ~src:_ ~dst:_ ~first:_ ~nblocks:_ =
+  invalid_arg "Nmsimd.ctr_xor: the v128 backend is not compiled in"
+
+let ghash ~h:_ ~aad:_ ~ct:_ ~out:_ =
+  invalid_arg "Nmsimd.ghash: the v128 backend is not compiled in"
+
 (* --- bit-level operations (O(1)) --- *)
 let logand a b = { lo = Int64.logand a.lo b.lo; hi = Int64.logand a.hi b.hi }
 let logor a b = { lo = Int64.logor a.lo b.lo; hi = Int64.logor a.hi b.hi }
@@ -204,3 +214,24 @@ let of_words (ws : int list) : t =
 
 let to_words (v : t) : int list =
   [ extract32 v 0; extract32 v 1; extract32 v 2; extract32 v 3 ]
+
+(* --- 32-bit lane hooks (docs/NMSIMD.md §3) -------------------------------
+   [extract32_i32] and the per-lane shifts stay in Int32: on a wasm_of_ocaml
+   build an OCaml [int] is a 31-bit i31, so a 32-bit lane cannot round trip
+   through [extract32]/[of_words].  Natively this is the same code as before. *)
+let extract32_i32 (v : t) (i : int) : int32 = Int32.of_int (extract32 v i)
+
+let shl32 (v : t) (k : int) : t =
+  of_words (List.map (fun w -> (w * (1 lsl k)) land 0xFFFF_FFFF) (to_words v))
+
+let shr32 (v : t) (k : int) : t = of_words (List.map (fun w -> w lsr k) (to_words v))
+(* 32-bit splat that stays in Int32/Int64: [1 lsl 32] is 1 on a 31-bit int, so
+   the old unsigned-int path cannot produce the lane on a wasm build. *)
+let splat32_i32 (x : int32) : t =
+  let w = Int64.logand (Int64.of_int32 x) 0xFFFF_FFFFL in
+  let v = Int64.logor w (Int64.shift_left w 32) in
+  { lo = v; hi = v }
+
+(* 32-bit lane write, kept in Int64 and never through [1 lsl 32]. *)
+let replace32_i32 (v : t) (i : int) (x : int32) : t =
+  replace32 v i (Int64.to_int (Int64.logand (Int64.of_int32 x) 0xFFFF_FFFFL))

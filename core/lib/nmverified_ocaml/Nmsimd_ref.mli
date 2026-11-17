@@ -80,3 +80,13 @@ val v_shuffle8 : int list -> coq_Vec128 -> coq_Vec128
 val bs_word : (int -> int -> int) -> int -> int -> int -> bool
 
 val bs_byte : (int -> int -> int -> bool) -> int -> int -> int
+
+type coq_Vec64 = bool list
+
+val tp8 : int -> int
+
+val v_transpose8 : coq_Vec64 -> coq_Vec64
+
+val ctr_max : int
+
+val inc32 : int -> int option

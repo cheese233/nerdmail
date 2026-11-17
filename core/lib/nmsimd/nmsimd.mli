@@ -13,9 +13,12 @@
       speed.  Not the proved backend, but byte-checked against [Nmsimd_ref]
       and the direct implementation by test/unit/test_nmsimd.ml; docs/NMSIMD.md
       §6 measures its cost.
-    - {!backend_name} = ["v128"] (build with [NMSIMD_BACKEND=v128]): thin
-      [external] bindings to wasi/nmsimd/nmsimd.wat.  Cannot be linked today
-      (docs/SIMD.md §1.3); see docs/NMSIMD.md §4 for the symbol ABI.
+    - {!backend_name} = ["v128"] (build with [NMSIMD_BACKEND=v128]): the real
+      SIMD backend.  The fine-grained operations are one hardware instruction
+      each in wasi/nmsimd/nmsimd.wat, and the two bulk entry points below run
+      the whole AES-CTR and GHASH loops inside that module; the shipped
+      artifacts (scripts/build-wasi.sh) use this backend.  See
+      docs/NMSIMD.md §4 for the `(ref eq)` ABI.
 
     Every value is 128 bits.  Lane values are:
     - {!Int8x16}: [char], interpreted as an unsigned byte;
@@ -33,6 +36,46 @@ val backend_name : string
 (** Whether a backend is compiled in at all (always [true]; it exists so that
     callers can branch without knowing the build flags). *)
 val available : bool
+
+(** {2 Bulk entry points}
+
+    The fine-grained API below is one call (well, two, one per 64-bit half) per
+    operation, which is fine for expressing a kernel and useless for running
+    one.  These two entry points are the ones the shipped AEAD hot path uses:
+    each takes whole [string]/[bytes] buffers, which the wasm module reads and
+    writes in place, and does the whole loop inside wasm.
+
+    They exist only when the wasm v128 backend is compiled in (the shipped
+    artifacts).  {!bulk_available} is the runtime probe: it is [false] for the
+    [scalar] and [fast] backends, and callers must fall back to their direct
+    code in that case.  Both raise [Invalid_argument] for an impossible
+    length. *)
+
+val bulk_available : bool
+
+val ctr_xor :
+  key:string ->
+  nonce:string ->
+  src:string ->
+  dst:bytes ->
+  first:int32 ->
+  nblocks:int ->
+  int32
+(** [ctr_xor ~key ~nonce ~src ~dst ~first ~nblocks] XORs the AES-256-CTR
+    keystream for blocks [first .. first + nblocks - 1] (12-byte nonce,
+    32-byte key, 16-byte blocks) into [dst] at offset 0, taking the plaintext
+    from [src].  [src] and [dst] may be the same buffer.  Returns the next
+    counter value ([first + nblocks], wrapping at 2^32).  The module computes
+    the AES-256 key schedule itself, so a chunked caller amortises it exactly
+    as the direct code amortises [Aes_bs.ctx]. *)
+
+val ghash : h:string -> aad:string -> ct:string -> out:bytes -> unit
+(** [ghash ~h ~aad ~ct ~out] writes the 16-byte GHASH of
+    [aad || pad || ct || pad || len(aad)*8 || len(ct)*8] with hash key [h]
+    (16 bytes byteswapped big-endian) into [out].  This is the *strict*
+    (table-free) multiplication only: the opt-in [Table] path stays on the
+    direct OCaml code so that this module never indexes memory with a
+    secret-derived value (docs/AEAD.md §4.3). *)
 
 (** [of_bits l] is the vector whose bit [i] is [l.(i)] (least significant
     first); [l] must have 128 elements.
@@ -98,9 +141,15 @@ module Int64x2 : sig
   val replace_lane : t -> int -> int64 -> t
 end
 
-(** [Int32x4] — four 32-bit lanes.  [add], [sub], [cmp_eq] and the lane
-    round trips are the extracted model ([NmSimd.v] §8/§10); the per-lane
-    shifts are OCaml on the word view. *)
+(** [Int32x4] — four 32-bit lanes.  [add], [sub], [cmp_eq], the per-lane shifts
+    and the lane round trips are the backend's ([i32x4.*] on the v128 backend,
+    the extracted model on the scalar one).
+
+    [of_words]/[to_words] carry lane values in OCaml [int]s.  That is lossless
+    natively, but wasm_of_ocaml maps [int] to a 31-bit i31, so under the v128
+    backend a lane value of 2^30 or more does not survive the conversion; the
+    entry points that must stay exact use [int32] ([splat], [extract_lane],
+    [replace_lane]).  No shipped kernel calls [of_words]/[to_words]. *)
 module Int32x4 : sig
   type nonrec t = t
 

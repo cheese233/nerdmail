@@ -26,6 +26,8 @@ if [ ! -f "$DIST/nmcore.wasm" ] || [ ! -f "$DIST/nmkem.wasm" ]; then
 fi
 
 FAILURES=0
+TMPD="$(mktemp -d)"
+trap 'rm -rf "$TMPD"' EXIT
 pass() { echo "PASS: $*"; }
 fail() {
   echo "FAIL: $*" >&2
@@ -58,6 +60,59 @@ if [ "$(run nmcore.wasm selftest)" = "selftest ok" ]; then
   pass "nmcore selftest"
 else
   fail "nmcore selftest did not print 'selftest ok'"
+fi
+
+# ---- P14: the v128 runtime module is in the artifact, and both GHASH paths
+# ---- of the shipped AEAD produce the same GCM bytes through it ----
+echo "== nmsimd v128 backend (P14)"
+GCM_AX="cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
+if command -v wasm-dis >/dev/null 2>&1; then
+  for art in nmcore nmkem; do
+    if wasm-dis "$DIST/$art.wasm" -o "$TMPD/$art.dis" 2>/dev/null; then
+      n=$(grep -oE 'i8x16\.[a-z_]+|i64x2\.[a-z_]+|i32x4\.[a-z_]+|v128\.[a-z]+' \
+        "$TMPD/$art.dis" | wc -l)
+      if [ "$n" -gt 0 ]; then
+        pass "$art.wasm carries nmsimd v128 code ($n SIMD instructions)"
+      else
+        fail "$art.wasm has no SIMD instruction"
+      fi
+    else
+      echo "SKIP: wasm-dis could not read $art.wasm"
+    fi
+  done
+else
+  echo "SKIP: wasm-dis not available"
+fi
+# nmcore's seal profile selects the (table) GHASH and nmkem's full profile the
+# strict one; the bulk v128 CTR is behind both.  Same bytes => the two GHASH
+# paths agree inside the artifact, which is the P12 property preserved.
+ax_seal=$(run nmcore.wasm kat | awk '$1 == "aead-gcm-14" { print $2 }')
+ax_full=$(run nmkem.wasm kat | awk '$1 == "aead-ct" { print $2 }')
+if [ "$ax_seal" = "$GCM_AX" ]; then
+  pass "nmcore aead-gcm-14 (bulk CTR + table GHASH) = $GCM_AX"
+else
+  fail "nmcore aead-gcm-14: wanted $GCM_AX, got '$ax_seal'"
+fi
+if [ "$ax_full" = "$GCM_AX" ]; then
+  pass "nmkem aead-ct (bulk CTR + strict v128 GHASH) = $GCM_AX"
+else
+  fail "nmkem aead-ct: wanted $GCM_AX, got '$ax_full'"
+fi
+# Throughput floor: the P14 artifact measures CTR ~69 and strict GHASH ~32
+# MiB/s on the dev host; these floors only catch the module silently dropping
+# off the hot path (the P13 artifact was 10.8 / 3.1).
+bench_line=$(run nmcore.wasm bench 1048576 | awk '$1 == "1048576"')
+b_ctr=$(echo "$bench_line" | awk '{ print $3 }')
+b_ghash=$(echo "$bench_line" | awk '{ print $4 }')
+if awk -v x="${b_ctr:-0}" 'BEGIN { exit !(x + 0 >= 20) }'; then
+  pass "artifact CTR >= 20 MiB/s ($b_ctr)"
+else
+  fail "artifact CTR below the v128 floor (got '$b_ctr')"
+fi
+if awk -v x="${b_ghash:-0}" 'BEGIN { exit !(x + 0 >= 8) }'; then
+  pass "artifact GHASH >= 8 MiB/s ($b_ghash)"
+else
+  fail "artifact GHASH below the v128 floor (got '$b_ghash')"
 fi
 
 # {"op": "sha256", "args": ["abc"]} -> {"ok": true, "out": sha256(abc)}

@@ -2,7 +2,7 @@
 
 A from-scratch OCaml implementation of the **NerdMail Crypto Core v3** framework
 specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).  All fourteen
-phases (P0–P13) are complete; this repository is the deliverable.
+phases (P0–P14) are complete; this repository is the deliverable.
 
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
@@ -37,6 +37,7 @@ docs/                  architecture, spec map, verification, ABI, WASI, ...
 | P11 ABI + WASI | `nmabi` (seal/full), `nmcore.wasm`, `nmkem.wasm`, static seal-only audit, wasmtime smoke, Cloudflare shim, end-to-end test, docs |
 | **P12 fast AEAD + budget** | 16-block bitsliced AES-256 (`aes_bs`), public-indexed GHASH tables + table-free `Strict` fallback, `bench` in both artifacts, Workers CPU budget (`docs/BUDGET.md`), SIMD findings (`docs/SIMD.md`) |
 | P13 nmsimd | `nmsimd`: OxCaml-shaped 128-bit primitives over the extracted Coq model `NmSimd.v` (proved, default), a native-word `fast` backend (`NMSIMD_BACKEND=fast`, byte-checked against the model), and a `caml_nmsimd_v128_*` backend selected by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` + build/link report; the AES batch, the GHASH lane pair and both GHASH table shapes are also expressed over the API (byte-identical, measured 5–150x so the shipped paths stay direct); `docs/NMSIMD.md`, `docs/SIMD.md` rewrite |
+| **P14 v128 in the artifact** | the (ref eq) export typing (the actual P13 blocker), wasi/nmsimd/nmsimd.wat regenerated from the OCaml gate list with AES-256 key schedule + 16-block bitsliced AES + strict GHASH + caml_nmsimd_ctr_xor/caml_nmsimd_ghash bulk entries in v128, strings read in place (no linear memory, no staging copy); both artifacts built with NMSIMD_BACKEND=v128 and Aes_gcm dispatching on Nmsimd.bulk_available; link+run smoke (uild-nmsimd-wat.sh), v128 selftest (check-nmsimd-v128.sh); measured 1 MiB P13->P14: CTR 10.8->**70.6**, strict GHASH 3.1->**32.9**, seal 1.6->**22.0**, open 2.1->**21.7** MiB/s; NmSimd.v §13; docs/NMSIMD.md/SIMD.md/AEAD.md/BUDGET.md/WASI.md |
 
 The full gate (`in-container.sh check`), the WASI build
 (`in-container.sh wasi`) and the wasmtime smoke (`scripts/wasi-smoke.sh`) are
@@ -94,17 +95,26 @@ Individual targets: `sync`, `build`, `test`, `coq`, `wasi`, `shell`.
 
 ## Known limitations (honest list)
 
-* **AES-256-GCM throughput** (was 0.68 MiB/s): **11.5 MiB/s** on the Worker
-  seal-only path in `nmcore.wasm` (17x), **5.4 MiB/s** on the client
-  full-profile path in `nmkem.wasm` (8x, constant-time GHASH), and 21.3
-  (strict) / 36.2 (table) MiB/s natively.  See docs/AEAD.md §6.  The §19
-  Workers CPU budget is closed by docs/BUDGET.md: the Paid tier fits (25 MiB
-  object = 2.17 s seal, 2.19 s with a one-recipient mKEM), the Free tier cannot
-  seal anything (mKEM N=1 alone is 16 ms).
+* **AES-256-GCM throughput** (was 0.68 MiB/s): P14 puts real WebAssembly SIMD
+  in both artifacts.  In `nmcore.wasm` at 1 MiB: CTR **70.6**, strict GHASH
+  **32.9**, `seal` **22.0**, `open` **21.7** MiB/s (P13: 10.8 / 3.1 / 1.6 /
+  2.1).  The Worker's own `profile seal` entry point moves 6.78 -> 12.78 MiB/s
+  (**1.89x**): it still selects the opt-in table GHASH, which caps it and is
+  now *slower* than the strict v128 kernel — moving it is the one-line
+  follow-up recorded in docs/BUDGET.md §6.  Natively nothing moved
+  (44 / 45 / 39 / 20 / 20 MiB/s).  See docs/AEAD.md §6.4 and
+  docs/NMSIMD.md §6.  The §19 Workers CPU budget is closed by docs/BUDGET.md:
+  the Paid tier fits (25 MiB object = 1.92 s seal, 1.94 s with a
+  one-recipient mKEM), the Free tier cannot seal anything (mKEM N=1 alone is
+  16 ms).
 * **The two AEAD profiles differ on purpose.**  The strict, table-free GHASH is
-  the default everywhere; only the seal-only Worker profile opts into the fast
-  table GHASH, because that table is indexed with the secret GHASH state and
-  §L3 already concedes Worker memory visibility (docs/AEAD.md §4.3).
+  the default everywhere; only the seal-only Worker profile opts into the table
+  GHASH, because that table is indexed with the secret GHASH state and §L3
+  already concedes Worker memory visibility (docs/AEAD.md §4.3).  Since P14 the
+  strict v128 GHASH is the *faster* one in the artifact (32.9 vs 25.9 MiB/s),
+  so the opt-in no longer buys speed; removing it would make the Worker both
+  faster and table-free, and it is left for a round allowed to change that
+  policy.
 * **ChaCha20-Poly1305 (§3.1 suite 0x0002) is deferred**: registered, fails
   closed, not compiled.  NMC3 rejects it.
 * **Legacy primitives are deferred**: RSA and ECDSA return `ERR_UNSUPPORTED`;

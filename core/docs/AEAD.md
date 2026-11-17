@@ -277,11 +277,44 @@ implementations.
   the Worker and `nmkem.wasm`; that is still not run. The argument above is
   structural. OCaml and the wasm JIT are free to turn masks into branches, and
   the wasm32 `i64` sequences are up to the engine.
-- **No `v128`.** The kernel is 64-way, not 128-way (`SIMD.md`).
+- **No `v128` in the OCaml kernels.** The direct OCaml kernel is 64-way, not
+  128-way; the 128-way code runs in the linked wasm module (§5.4).
 - **Allocation pattern.** Per-call allocations are data-independent in count
   but not audited; the wasm GC's timing is not.
-- **`Strict` path closure.** `ghash_strict` uses a small flush closure; it is
-  not the default path and its timing is not part of the measured table.
+- **`Strict` path closure.** The OCaml `ghash_strict` uses a small flush
+  closure; it is the fallback now, not the shipped path (§5.4).
+
+### 5.4 P14: the shipped path is the v128 module
+
+P14 fixed the one thing P12/P13 could not: the wasm runtime module now links
+(`(ref eq)` export typing, [`SIMD.md`](SIMD.md) §1.3). The two hot loops moved
+into it:
+
+* **CTR**: `Aes_gcm.gctr` calls `Nmsimd.ctr_xor` when `Nmsimd.bulk_available`,
+  one call per message. The bitsliced 16-block AES, the counter schedule and the
+  byte packing all run inside wasm, on `v128` registers.
+* **GHASH**: `Aes_gcm.ghash_strict` calls `Nmsimd.ghash`, the **strict,
+  table-free** multiply (128 fixed iterations, `i64x2.splat` masks). The
+  `Table` GHASH is untouched and stays on the direct OCaml code, so the opt-in
+  path does not gain a table in wasm either.
+
+The choice is made once per call from `Nmsimd.bulk_available`, which is `true`
+only in the artifacts (`scripts/build-wasi.sh` builds with
+`NMSIMD_BACKEND=v128`); a native build keeps the direct kernels and its numbers
+are unchanged. The two paths are byte-identical and both are exercised: the
+native test suite runs the direct code (FIPS 197, SP 800-38A, the GCM-spec
+vectors 13–16, the Wycheproof AES-256 subset, the tamper matrix, NMC3), and the
+artifacts run the bulk code in their `selftest`/`kat`
+(`scripts/wasi-smoke.sh` asserts `nmcore`'s table-GHASH `aead-gcm-14` and
+`nmkem`'s strict-GHASH `aead-ct` are the same 32-byte value).
+
+Constant time does not regress: the wasm module has no array indexed by a
+secret (the S-box is the same boolean circuit, the counter lanes are built with
+`i8x16.bitmask`, the GHASH reduction is `-(bit)` masks), its control flow is
+fixed by the message length alone, and the `Table` path it never uses remains
+opt-in. What *does* change is that the Worker's seal-only profile now runs its
+CTR in SIMD while still selecting the table GHASH — which is why the Worker
+rate is capped at the table's ~18 MiB/s (§6.4, and the P13 note below).
 
 ## 6. Measured throughput
 
@@ -362,6 +395,45 @@ extra line after the table): in `nmcore.wasm`, GHASH **table 30.3 vs strict
 **164.6 vs 41.0** and seal **36.2 vs 21.4**. `Table` is therefore ~3x on GHASH
 and ~2x on a whole seal — it is the default *nowhere*, only on the seal-only
 profile (§4.3).
+
+### 6.4 P14: the v128 artifact, same host, before/after
+
+The tables above are the P12/P13 host and toolchain. P14 rebuilt both artifacts
+with `NMSIMD_BACKEND=v128` (the module linked, [`NMSIMD.md`](NMSIMD.md) §4) and
+re-measured on one host, with the P13 artifact (`185,899 B`, `aa4a663a…`) kept
+for a same-host A/B. `bench` inside `dist/nmcore.wasm` (208,654 B,
+`9f3a3946…`), 1 MiB and full-size rows:
+
+| size | AES blocks | CTR | GHASH | seal | open |
+|---|---|---|---|---|---|
+| 9 B | 0.26 | 0.04 | 1.61 | 0.03 | 0.03 |
+| 16 B | 0.26 | 0.08 | 2.89 | 0.05 | 0.05 |
+| 1 KiB | 4.12 | 4.64 | 26.9 | 3.01 | 2.98 |
+| 64 KiB | 8.65 | 61.6 | 32.6 | 20.3 | 20.5 |
+| 1 MiB | 11.2 | **70.6** | **32.9** | **22.0** | **21.7** |
+| 8 MiB | 12.7 | **70.2** | **32.7** | **22.2** | **21.9** |
+
+and the two-mode line: GHASH **table 26.0 vs strict 33.0**, seal **table 18.8 vs
+strict 22.3**. Natively nothing moved (the scalar backend is unchanged): 1 MiB
+AES 44.3 / CTR 44.8 / GHASH 39.4 / seal 20.3 / open 19.9.
+
+Same-host A/B of the `profile seal (1 MiB, ABI path)` line, ten interleaved
+pairs: P13 median **6.79**, P14 median **12.98**; across three interleaved
+series (16 pairs, the last on the final artifact) the medians are 6.78 -> 12.78
+→ **1.89x** (range 1.86–1.91x). Single P14 runs range 9.6–18.3 MiB/s with
+host load, so the median of an interleaved series is the number to quote. The
+constant-time `seal`/`open` columns are ~9–13x the P13 values (1.5–1.7 →
+21.9–22.5).
+
+Why the Worker profile lands at 1.9x and not 2x: that path is `aead_seal` with
+the **table** GHASH (§4.3), which P14 does not touch, so
+`seal = 1/(1/CTR + 1/GHASH_table)` is bounded by 18–26 MiB/s. With the v128
+strict GHASH the same formula gives `1/(1/70.6 + 1/32.9) = 22.4`, which is what
+the `strict` columns show. Moving the seal-only profile from `Table` to
+`Strict` would take the Worker to ~22 MiB/s *and* remove the last
+secret-indexed table from the Worker; it is one line in `lib/nmabi/seal.ml` and
+is deliberately left for a round that is allowed to change that policy
+([`BUDGET.md`](BUDGET.md) §4, [`NMSIMD.md`](NMSIMD.md) §7).
 
 ## 7. Deferred: ChaCha20-Poly1305 (`0x0002`)
 

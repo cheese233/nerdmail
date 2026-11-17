@@ -3,4 +3,5 @@
 (executable
  (name nmkem)
  (modes byte)
+ (flags (:standard -no-check-prims))
  (libraries nmabi nmwasi_driver nmcore nmcbor))

@@ -599,8 +599,18 @@ let ghash_table (h, l) aad ct =
   let rh, rl = mul tab (logxor !zh la, logxor !zl lc) in
   (rh, rl)
 
-(** Table-free GHASH, four-block aggregated. *)
+(** Table-free GHASH, four-block aggregated.  When the wasm v128 backend is
+    compiled in this is one call into wasi/nmsimd/nmsimd.wat, whose whole-vector
+    bit-serial multiply is the same 128 fixed mask iterations; otherwise the
+    direct OCaml code below runs.  Both are byte-identical (selftest). *)
 let ghash_strict (h, l) aad ct =
+  if Nmsimd.bulk_available then begin
+    let out = Bytes.create 16 in
+    Nmsimd.ghash ~h:(Bytes_util.u64_be h ^ Bytes_util.u64_be l) ~aad ~ct ~out;
+    let s = Bytes.unsafe_to_string out in
+    (Bytes_util.u64_be_at s 0, Bytes_util.u64_be_at s 8)
+  end
+  else begin
   let h2 = gmul (h, l) (h, l) in
   let h3 = gmul h2 (h, l) in
   let h4 = gmul h3 (h, l) in
@@ -652,6 +662,7 @@ let ghash_strict (h, l) aad ct =
   let lc = Int64.mul (Int64.of_int (String.length ct)) 8L in
   let rh, rl = gmul (logxor !zh la, logxor !zl lc) (h, l) in
   (rh, rl)
+  end
 
 (** GHASH according to the selected mode. *)
 let ghash_of mode h aad ct =
@@ -680,51 +691,85 @@ let inc32 (v : int32) =
 
 (** GCTR over [data] starting at counter 2: the payload keystream.
     The 12-byte nonce prefix is written once into all 16 counter slots and
-    only the four counter bytes are rewritten per batch (constant work). *)
-let gctr (c : Aes_bs.ctx) nonce data =
+    only the four counter bytes are rewritten per batch (constant work).
+
+    When the wasm v128 backend is compiled in ([Nmsimd.bulk_available]) the
+    whole stream is one call into wasi/nmsimd/nmsimd.wat, which keeps the
+    counter blocks in registers, runs the 16-block bitsliced AES there and
+    reads/writes the [string]/[bytes] buffer in place.  Otherwise this is the
+    direct OCaml bitslice below — the two produce byte-identical output and
+    both are exercised by the selftest (docs/NMSIMD.md §7). *)
+let gctr ~(key : string) (c : Aes_bs.ctx) nonce data =
   let n = String.length data in
-  let out = Bytes.create n in
-  let pad = Bytes.make (16 * Aes_bs.blocks_per_batch) '\000' in
-  let batch = Aes_bs.blocks_per_batch in
-  for b = 0 to batch - 1 do
-    Bytes.blit_string nonce 0 pad (16 * b) 12
-  done;
-  let scratch = Bytes.create (16 * batch) in
-  let ctr = ref 1l in
-  let i = ref 0 in
-  while !i < n do
-    for b = 0 to batch - 1 do
-      ctr := inc32 !ctr;
-      Bytes.set_int32_be pad ((16 * b) + 12) !ctr
-    done;
-    let remain = n - !i in
-    let full = remain >= 16 * batch in
-    if full then begin
-      Aes_bs.encrypt_blocks c ~blocks:batch
-        ~src:(Bytes.unsafe_to_string pad) ~src_off:0 ~dst:out ~dst_off:!i;
-      for k = 0 to (16 * batch) - 1 do
-        let p = !i + k in
-        Bytes.unsafe_set out p
-          (Char.unsafe_chr
-             (Char.code (Bytes.unsafe_get out p)
-             lxor Char.code (String.unsafe_get data p)))
-      done;
-      i := !i + (16 * batch)
-    end
-    else begin
-      Aes_bs.encrypt_blocks c ~blocks:batch
-        ~src:(Bytes.unsafe_to_string pad) ~src_off:0 ~dst:scratch ~dst_off:0;
-      for k = 0 to remain - 1 do
-        let p = !i + k in
+  if n = 0 then ""
+  else if Nmsimd.bulk_available then begin
+    let out = Bytes.create n in
+    let full = n / 16 in
+    let rem = n - (full * 16) in
+    let next = ref 2l in
+    if full > 0 then
+      next :=
+        Nmsimd.ctr_xor ~key ~nonce ~src:data ~dst:out ~first:2l ~nblocks:full;
+    if rem > 0 then begin
+      (* one more counter block, masked down to the tail length *)
+      let tail = Bytes.create 16 in
+      ignore
+        (Nmsimd.ctr_xor ~key ~nonce ~src:(String.make 16 '\000') ~dst:tail
+           ~first:!next ~nblocks:1);
+      for k = 0 to rem - 1 do
+        let p = (full * 16) + k in
         Bytes.unsafe_set out p
           (Char.unsafe_chr
              (Char.code (String.unsafe_get data p)
-             lxor Char.code (Bytes.unsafe_get scratch k)))
+             lxor Char.code (Bytes.unsafe_get tail k)))
+      done
+    end;
+    Bytes.unsafe_to_string out
+  end
+  else begin
+    let out = Bytes.create n in
+    let pad = Bytes.make (16 * Aes_bs.blocks_per_batch) '\000' in
+    let batch = Aes_bs.blocks_per_batch in
+    for b = 0 to batch - 1 do
+      Bytes.blit_string nonce 0 pad (16 * b) 12
+    done;
+    let scratch = Bytes.create (16 * batch) in
+    let ctr = ref 1l in
+    let i = ref 0 in
+    while !i < n do
+      for b = 0 to batch - 1 do
+        ctr := inc32 !ctr;
+        Bytes.set_int32_be pad ((16 * b) + 12) !ctr
       done;
-      i := n
-    end
-  done;
-  Bytes.unsafe_to_string out
+      let remain = n - !i in
+      let full = remain >= 16 * batch in
+      if full then begin
+        Aes_bs.encrypt_blocks c ~blocks:batch
+          ~src:(Bytes.unsafe_to_string pad) ~src_off:0 ~dst:out ~dst_off:!i;
+        for k = 0 to (16 * batch) - 1 do
+          let p = !i + k in
+          Bytes.unsafe_set out p
+            (Char.unsafe_chr
+               (Char.code (Bytes.unsafe_get out p)
+               lxor Char.code (String.unsafe_get data p)))
+        done;
+        i := !i + (16 * batch)
+      end
+      else begin
+        Aes_bs.encrypt_blocks c ~blocks:batch
+          ~src:(Bytes.unsafe_to_string pad) ~src_off:0 ~dst:scratch ~dst_off:0;
+        for k = 0 to remain - 1 do
+          let p = !i + k in
+          Bytes.unsafe_set out p
+            (Char.unsafe_chr
+               (Char.code (String.unsafe_get data p)
+               lxor Char.code (Bytes.unsafe_get scratch k)))
+        done;
+        i := n
+      end
+    done;
+    Bytes.unsafe_to_string out
+  end
 
 (* ------------------------------------------------------------------ *)
 (* Measurement / cross-check helpers                                   *)
@@ -737,7 +782,7 @@ let ctr_xor ~key ~nonce data =
   check_key key;
   check_nonce nonce;
   check_len (String.length data);
-  gctr (Aes_bs.init ~key) nonce data
+  gctr ~key (Aes_bs.init ~key) nonce data
 
 (** GHASH over `aad || pad || ct || pad || lengths` with an explicit 16-byte
     hash key [h].  Exposed for the benchmark and for cross-checking the two
@@ -781,7 +826,7 @@ let seal ?(ghash = default_ghash) ~key ~nonce ~aad pt =
   let pout_s = Bytes.unsafe_to_string pout in
   let h = (Bytes_util.u64_be_at pout_s 0, Bytes_util.u64_be_at pout_s 8) in
   let j0_mask = String.sub pout_s 16 16 in
-  let ct = gctr c nonce pt in
+  let ct = gctr ~key c nonce pt in
   let tag = xor_bytes j0_mask (pack (ghash_of ghash h aad ct)) in
   ct ^ tag
 
@@ -809,6 +854,6 @@ let open_ ?(ghash = default_ghash) ~key ~nonce ~aad ct =
     let expect =
       xor_bytes j0_mask (pack (ghash_of ghash h aad body))
     in
-    if Bytes_util.equal_ct expect tag then Ok (gctr c nonce body)
+    if Bytes_util.equal_ct expect tag then Ok (gctr ~key c nonce body)
     else Error `Auth
   end

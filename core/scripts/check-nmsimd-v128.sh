@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Rebuild lib/nmsimd and nmcore with the wasm v128 backend, link the selftests
+# against wasi/nmsimd/nmsimd.wat and run them under wasmtime — the P14 gate for
+# the SIMD backend itself.
+#
+#   * the shared selftest (test/unit/test_nmsimd.ml) runs its twelve operation
+#     groups on the v128 backend, where every operation is one hardware
+#     instruction in the linked module, and compares each result byte-for-byte
+#     against Nmsimd_ref *and* the independent direct implementation, exactly
+#     as it does for scalar/fast;
+#   * test/unit/test_nmsimd_v128.ml adds what the shared suite cannot reach:
+#     the AES S-box sweep through the int32 ABI, the SP 800-38A CTR-AES256
+#     vector, the GCM-spec seal vector, the bulk CTR against the direct OCaml
+#     bitslice, and the bulk strict GHASH against the table implementation;
+#   * with CHECK_NMSIMD_DETERMINISM=1 it also builds the two artifacts twice
+#     and asserts byte-identical SHA-256 values.
+#
+# Why not alcotest's runner: it creates its log directory with
+# Unix.mkdir/Unix.symlink, which WASI preview1 does not provide.  The test
+# functions are driven directly in that build (see run_plain in
+# test/unit/test_nmsimd.ml), so the comparisons are the same.
+#
+# Usage: bash scripts/check-nmsimd-v128.sh
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+if command -v opam >/dev/null 2>&1; then
+  eval "$(opam env --switch=ocaml --set-switch 2>/dev/null)" || true
+fi
+export DUNE_CACHE_ROOT="${DUNE_CACHE_ROOT:-$ROOT/.dune-cache}"
+export NMSIMD_BACKEND=v128
+
+for t in dune wasm_of_ocaml wasm-merge wasm-opt wasm-as wasm-dis wasmtime; do
+  command -v "$t" >/dev/null || { echo "check-nmsimd-v128: missing $t" >&2; exit 1; }
+done
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+mkdir -p "$WORK/bin"
+for t in wasm-merge wasm-opt wasm-as; do
+  real="$(command -v "$t")"
+  printf '#!/bin/bash\nexec %s --enable-simd "$@"\n' "$real" >"$WORK/bin/$t"
+  chmod +x "$WORK/bin/$t"
+done
+
+echo "check-nmsimd-v128: assembling wasi/nmsimd/nmsimd.wat"
+bash scripts/build-nmsimd-wat.sh >/dev/null
+
+echo "check-nmsimd-v128: building the v128 selftests"
+dune build test/unit/nmsimd_selftest_v128.bc test/unit/test_nmsimd_v128.bc
+
+run_via_wasm() {
+  local prog="$1" want="$2"
+  PATH="$WORK/bin:$PATH" wasm_of_ocaml --enable wasi \
+    wasi/nmsimd/nmsimd.wat wasi/nmsimd/alcotest_stub.wat \
+    "_build/default/test/unit/$prog.bc" -o "$WORK/$prog.js" \
+    2>"$WORK/$prog.link.log"
+  local out
+  out=$(wasmtime -W=all-proposals=y "$WORK/$prog.assets/code.wasm" 2>&1) || true
+  printf '%s\n' "$out" | tail -8
+  if ! printf '%s\n' "$out" | grep -qx "$want"; then
+    echo "check-nmsimd-v128: FAIL: $prog did not print '$want'" >&2
+    exit 1
+  fi
+  echo "check-nmsimd-v128: $prog OK ($want)"
+}
+
+echo "check-nmsimd-v128: running the shared 13-group selftest under wasmtime"
+run_via_wasm nmsimd_selftest_v128 SELFTEST-OK
+
+echo "check-nmsimd-v128: running the v128 kernel harness under wasmtime"
+run_via_wasm test_nmsimd_v128 P14-CHECK-OK
+
+if [ "${CHECK_NMSIMD_DETERMINISM:-0}" = "1" ]; then
+  echo "check-nmsimd-v128: building the artifacts twice"
+  bash scripts/build-wasi.sh >/dev/null
+  a=$(sha256sum dist/nmcore.wasm dist/nmkem.wasm | cut -d' ' -f1)
+  bash scripts/build-wasi.sh >/dev/null
+  b=$(sha256sum dist/nmcore.wasm dist/nmkem.wasm | cut -d' ' -f1)
+  if [ "$a" != "$b" ]; then
+    echo "check-nmsimd-v128: FAIL: artifacts are not deterministic" >&2
+    printf 'first:\n%s\nsecond:\n%s\n' "$a" "$b" >&2
+    exit 1
+  fi
+  echo "$a" | sed 's/^/  sha256 /'
+  echo "check-nmsimd-v128: artifacts are deterministic"
+fi
+
+echo "check-nmsimd-v128: OK (backend = v128, SIMD linked and exercised)"

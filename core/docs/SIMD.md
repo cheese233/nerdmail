@@ -37,74 +37,90 @@ Every operation in `dist/nmcore.wasm` — including everything in
 bitslicing approach: 64-way bit parallelism inside an `Int64` is available to
 the compiler; 128-way `v128` parallelism is not.
 
-### 1.3 A hand-written `v128` module cannot be linked in — and why, exactly
+### 1.3 How a hand-written `v128` module actually links: the `(ref eq)` ABI
 
 `wasm_of_ocaml … [RUNTIME_FILE] prog.bc -o prog.js` accepts JavaScript and
-**WebAssembly** files as runtime files: the `.wat`/`.wasm` argument is copied
-through and merged as the module `env` with `wasm-merge`. Two independent
-blockers were established, each with a script in `scripts/probes/`:
+**WebAssembly** files as runtime files: the `.wat`/`.wasm` argument is merged
+into the artifact as module `env`. The P13 rounds concluded from six failed
+variants that the merge rejects user modules; **that conclusion was wrong**,
+and P14 corrects it here.
 
-**(a) The merge refuses SIMD unless the flag is forced.** `wasm_of_ocaml`'s
-`binaryen.ml` passes `--enable-gc --enable-multivalue --enable-tail-call
---enable-memory64 …` to `wasm-merge`, but not `--enable-simd`. A `.wat`
-containing `i32x4.add` fails with `unrecognized instruction`
-(`scripts/probes/02-simd-link.sh`, `scripts/probes/09-v128-link-and-bigarray.sh`).
-A wrapper `wasm-merge --enable-simd "$@"` on `PATH` gets past this — and then
-hits (b).
+The documented contract is
+<https://ocsigen.org/js_of_ocaml/latest/js_of_ocaml/wasm_runtime.html>:
 
-**(b) With SIMD enabled, the merge fails on the GC heap type of *any* imported
-function.** Reproduced for six link variants in `scripts/probes/10-v128-link-
-variants.sh` and `scripts/probes/11-v128-link-wasm-file.sh`:
+> Define a primitive by exporting a Wasm function with parameters and return
+> value of type `(ref eq)`.
 
-| variant | module | result |
-|---|---|---|
-| 1 | one-line `(func (export "caml_v1") (result i32) (i32.const 42))` | `Type mismatch when importing function caml_v1 from module env: type (ref (exact $func.0)) is not a subtype of (ref $func.0)` |
-| 2 | explicit `(type $t …)` + i32 params | same failure |
-| 3 | i32 params, `v128` body (`i32x4.add`) | same failure |
-| 4 | v128 body over `libc` linear memory | same failure |
-| 5 | pre-assembled `.wasm` with explicit types | same failure |
-| 6 | `.wasm` importing `libc` memory (the shape `blake2.wat` uses) | same failure |
+So a user runtime module must export, for every primitive,
 
-So the blocker is **not** SIMD: a non-SIMD export fails identically. The merge
-step generates an *exact* GC heap type (`(ref (exact $func.0))`) for the `env`
-import while the artifact expects a non-exact reference. That is a bug in the
-third-party toolchain; per the provenance rule this project does not vendor or
-patch it (and P13's time box on further linking experiments is closed).
-
-**(c) A JS `//Provides:` host cannot execute SIMD for us.** The remaining
-route one might imagine — a JavaScript runtime file with an `//Provides:`
-declaration implementing the primitives — cannot work either:
-
-* a JS host cannot read or write our `v128` values: the OCaml side holds 128
-  bits inside its own WasmGC heap, and JS can only see what crosses the JS/wasm
-  boundary as numbers;
-* even for a kernel taking linear-memory pointers, the JS would have to
-  implement the SIMD operation byte by byte in JavaScript (no `v128` there),
-  which is slower than the scalar OCaml it would replace;
-* on Workers the data lives in the GC heap anyway, so there would be nothing
-  for a pointer-based kernel to point at (see (e)).
-
-**(d) `enum`/`Bigarray` staging is a second, independent blocker.** A merged
-kernel still could not reach the operands: `wasm_of_ocaml` represents OCaml
-`string`/`Bytes` as **WasmGC arrays**, not as bytes in linear memory — the
-runtime's `bigarray.wat` uses `array.new $i8_array` and contains no memory
-operations (`scripts/probes/09`, part b). Any `v128` kernel working on linear
-memory would need an explicit staging copy per batch (GC array → linear memory
-→ kernel → back), which is one extra pass over every byte in both directions.
-
-**(e) Reproduce all of it:**
-
-```sh
-bash scripts/probes/09-v128-link-and-bigarray.sh   # wrappers + Bigarray layout
-bash scripts/probes/10-v128-link-variants.sh       # the six variants
-bash scripts/probes/11-v128-link-wasm-file.sh      # .wat vs pre-assembled .wasm
-bash scripts/build-nmsimd-wat.sh                   # our real module: assembles, cannot link
+```wat
+(func (export "caml_foo") (param $x (ref eq)) (param $y (ref eq)) (result (ref eq)) ...)
 ```
 
-`scripts/build-nmsimd-wat.sh` prints the blocker for the actual library
-module (`wasi/nmsimd/nmsimd.wat`, 30 exports):
-`Type mismatch when importing function caml_nmsimd_v128_logxor_lo … type (ref
-(exact $func.0)) is not a subtype of (ref $func.0)`.
+Our module exported raw `i32`/`i64` parameters and results. The merge then
+computed the exact heap type of *our* export (`(ref (exact $func.N))`) for the
+generated `env` import, which does not match the non-exact function reference
+the artifact calls through — hence
+
+```
+Type mismatch when importing function caml_v1 from module env:
+type (ref (exact $func.0)) is not a subtype of (ref $func.0)
+```
+
+for every variant, SIMD or not. That message is the toolchain reporting *our*
+signature, not an upstream bug. With `(ref eq)` throughout the module links and
+runs: `scripts/probes/12-refeq-abi.sh` links a four-primitive module and prints
+`ident 7 = 7`. (Probe 12's own `i31` add then crashed at runtime — it returned
+a boxed Int32 where OCaml expects an i31 immediate. That was a bug in the
+throwaway probe; the working shapes are the five exports
+`scripts/build-nmsimd-wat.sh` asserts.)
+
+The other two facts from P13 still hold, and this is how they are handled:
+
+**(a) The SIMD flag still has to be forced.** `wasm_of_ocaml`'s `binaryen.ml`
+passes `--enable-gc --enable-multivalue --enable-tail-call --enable-memory64 …`
+to `wasm-merge`, but not `--enable-simd`, so a `.wat` with `i32x4.add` fails
+with `unrecognized instruction`. `scripts/build-wasi.sh` puts
+`wasm-merge`/`wasm-opt`/`wasm-as` wrappers on `PATH` that append
+`--enable-simd` for that one invocation; with them the merge succeeds. The
+`--enable-simd` flag is thus still needed, but it is a build detail, not a
+blocker. `scripts/build-nmsimd-wat.sh` runs the same wrapper pattern.
+
+**(b) There is no staging bridge, and none is needed.** OCaml `string` and
+`Bytes.t` are `(array (mut i8))` in the WasmGC heap, and the module reads and
+writes them **in place**:
+
+```wat
+(type $bytes (array (mut i8)))
+(array.get_u $bytes arr i)                  ;; read a byte, no copy
+(array.set $bytes arr i (i32.const 0x2a))   ;; write a byte, no copy
+```
+
+A `v128` is rebuilt from 16 `array.get_u`s (and written back with 16
+`array.set`s) once per 16-byte block, which is ~1–2 % of a full AES batch. The
+module declares **no linear memory**, so the merged artifact keeps the single
+memory the Worker build requires. P13's "GC array → linear memory → kernel →
+back" bridge is not part of this design.
+
+**(c) A JS `//Provides:` host is still not a route.** JavaScript cannot see our
+`v128` values at all, and a byte-by-byte JS SIMD emulation would lose to the
+scalar OCaml it replaced.
+
+**(d) Data representation across the boundary.** The module converts, in both
+directions: OCaml `int`/`char`/`bool` are `(ref i31)` (`i31.get_s` /
+`ref.i31`); `int32`/`int64` are boxed structs (`Int32_val`, `Int64_val` /
+`caml_copy_int32`, `caml_copy_int64`); `string`/`bytes` are the `$bytes` array
+above. Two consequences are documented in [`NMSIMD.md`](NMSIMD.md) §4: a
+32-bit lane cannot round trip through an OCaml `int` (it is 31 bits under
+wasm_of_ocaml), so the `Int32x4` entry points that must stay exact use `int32`.
+
+**(e) Reproduce it:**
+
+```sh
+bash scripts/probes/12-refeq-abi.sh     # (ref eq) links; prints ident 7 = 7
+bash scripts/build-nmsimd-wat.sh        # our module: assembles, links, runs 5 ABI shapes
+bash scripts/check-nmsimd-v128.sh       # the shared selftest + the kernel harness, under wasmtime
+```
 
 ### 1.4 `Int64` costs the same as `int`, and `int` is 31 bits under wasm32
 
@@ -125,68 +141,77 @@ GHASH tables uses `Int64`. The same probe is why the hot loops keep their
 values in local `let`/`ref`s (0.8 ns/op) instead of `Int64` arrays (5.8 ns/op)
 and why byte-at-a-time loops are the expensive primitive (7.9 ns/op).
 
-## 2. What a real `v128` path would take
+## 2. What the real `v128` path took, and what it delivered
 
-1. **Upstream fix for the `env` heap type.** Either the merge script must
-   generate a non-exact function reference, or the artifact must be built with
-   `--enable-reference-types` in a way that matches it. Until that is fixed,
-   no user runtime module — SIMD or not — can be linked (fact 1.3b). A patched
-   toolchain would have to be authorized explicitly; this project does not
-   vendor it.
-2. **Only then the SIMD flag.** A `wasm-merge`/`wasm-opt` wrapper that appends
-   `--enable-simd` (fact 1.3a), as `scripts/build-nmsimd-wat.sh` does for its
-   link attempt.
-3. **A staging bridge.** `string`/`Bytes.t` are WasmGC arrays, so a kernel
-   needs an explicit copy into a linear-memory scratch (and back), per batch.
-   The bridge decides the batch size (256 B per 16-block batch) and adds one
-   extra pass over every byte (fact 1.3d).
-4. **A hand-written kernel.** `wasi/nmsimd/nmsimd.wat` is that kernel's ABI
-   surface today (30 exports, `caml_nmsimd_v128_*`, v128 instructions inside;
-   [`NMSIMD.md`](NMSIMD.md) §4). For AES-256 the natural shape is the same
-   bitsliced layout as `aes_bs.ml` — SubBytes as v128 boolean gates, ShiftRows
-   as byte shuffles, MixColumns as XOR/shift networks. For GHASH there is no
-   carry-less multiply in WebAssembly SIMD; the options are the 4-bit table
-   method in v128 lanes (no gather, so the lookups stay scalar) or a bit-serial
-   128-bit shift (which is exactly what `NmSimd.v` §5 proves, and what
-   `Aes_gcm.gmul_nmsimd` expresses).
-5. **Expected gain (estimate, not measured).** A `v128` kernel executes 128
-   bit-planes of state per instruction instead of 64 and removes the per-`Int64`
-   boxing overhead that dominates the wasm profile: an estimated 2–4x on AES and
-   1.5–2.5x on the GHASH multiply, i.e. an estimated seal rate of 20–35 MiB/s
-   in the artifact, less 10–20 % for the staging bridge. This paragraph is an
-   estimate; no v128 code ships.
+The P13 list of prerequisites was almost right, but item 1 was a
+misdiagnosis and item 3 does not exist:
 
-## 3. The P13 answer
+1. **The `(ref eq)` export typing** (§1.3). This was the whole blocker: no
+   upstream fix was needed, and none was made — the module was rewritten to the
+   documented signature. 35 exports now, all `(ref eq)`-typed.
+2. **The SIMD flag.** `wasm-merge`/`wasm-opt`/`wasm-as` wrappers appending
+   `--enable-simd`, put on `PATH` for the `wasm_of_ocaml` invocation in
+   `scripts/build-wasi.sh` (§1.3a).
+3. **No staging bridge.** The operands are read and written in place as
+   `(array (mut i8))` (§1.3b). The artifact keeps a single memory.
+4. **The kernels.** `wasi/nmsimd/nmsimd.wat`, generated by
+   `wasi/nmsimd/gen_nmsimd.py` from the same Boyar-Peralta gate list the OCaml
+   bitslice uses (`lib/nmcore/aes_bs.ml`), with 16-block bitsliced AES-256
+   (`v(i) = {w(i), w(8+i)}`, SubBytes on two rows at a time, ShiftRows as
+   `i8x16.shuffle`, MixColumns as the bit-plane `xtime` network), a table-free
+   GHASH whose multiply is 128 fixed iterations with `i64x2.splat` masks, the
+   AES-256 key schedule in wasm, and two **bulk** entry points so a whole chunk
+   is one call (`caml_nmsimd_ctr_xor`, `caml_nmsimd_ghash`). It is linked into
+   both artifacts; the lib tests are byte-identical to the direct kernels.
+5. **Measured, not estimated.** `nmcore.wasm`, 1 MiB, same host, before/after
+   (`bench` inside the artifact):
 
-Instead of waiting for the toolchain, P13 ships the *operations* as a library
-with the v128 module written and assembler-checked:
+| operation | P13 artifact | P14 artifact | factor |
+|---|---|---|---|
+| AES-blocks (direct OCaml path, unchanged) | 8.6–9.0 MiB/s | 8.7–11.6 | — |
+| CTR | 10.4–10.8 | **69–71** | ~6.5x |
+| GHASH (strict, the only client path) | 3.0–3.5 | **32.1–33.2** | ~10x |
+| `seal` (strict) | 1.5–1.7 | **21.9–22.5** | ~13x |
+| `open` | 2.0–2.2 | **22.0–22.1** | ~10x |
+| GHASH (table, opt-in) | 13.1–14.6 | 15.9–18.4 | unchanged code |
+
+The AES batch path is the only column that does not move: it is the direct
+OCaml bitslice, which the round leaves alone (see [`NMSIMD.md`](NMSIMD.md) §6).
+The estimate in P13 was "2–4x on AES, 1.5–2.5x on GHASH"; the measured GHASH
+gain is ~10x, because the whole loop leaves the boxed-`Int64` world for
+registers.
+
+## 3. The P13 answer, updated by P14
+
+P13 shipped the *operations* as a library with the v128 module written and
+assembler-checked; P14 made that module link, run and ship:
 
 * `lib/nmsimd` gives the OxCaml-shaped API with three backends: the extracted
-  Coq reference (`NmSimd.v` → `Nmsimd_ref`, the default and the proof), a
-  pure-OCaml native-word backend (`NMSIMD_BACKEND=fast`, byte-checked against
-  the model) and the `v128` bindings (`NMSIMD_BACKEND=v128`), so kernels can be
-  written once against `Nmsimd` and become fast the day the module links;
+  Coq reference (`NmSimd.v` → `Nmsimd_ref`, the default for native builds and
+  the proof), a pure-OCaml native-word backend (`NMSIMD_BACKEND=fast`,
+  byte-checked against the model) and the `v128` backend
+  (`NMSIMD_BACKEND=v128`), which is what `scripts/build-wasi.sh` builds for both
+  artifacts;
 * the reference backend is *proved*, not merely tested: the boolean laws, the
   whole-vector shift laws and zero-fill, the bit/lane round trips, the full
-  lane-level equations (replace/extract, splat, wrapping `add32`/`sub32`,
-  `cmp_eq32`, shuffle composition) and the AES bitslice packing bijection are
-  all in `NmSimd.v` ([`NMSIMD.md`](NMSIMD.md) §5) — no deferred statement;
-* the kernels are written once against the API: `Aes_gcm.gmul_nmsimd` is the
-  GHASH lane pair and `Aes_bs.encrypt_batch_simd` / `encrypt_blocks_simd` is
-  the whole 16-block AES batch (SubBytes once per row pair, ShiftRows as
-  `Int8x16.shuffle`, MixColumns with a lane-swap shuffle). Both are tested
-  byte-for-byte against the direct kernels (`test_nmsimd` groups `ghash` and
-  `aes`);
-* the cost of using them today is measured, not guessed, and printed by the
-  benchmark (native, `bench_aead`): with the proved backend one GHASH multiply
-  through `Nmsimd.Int64x2` costs ~23–27 ms against ~1.6 µs for the direct block
-  and a 256-byte AES batch ~68–78 ms against ~6 µs; the native `fast` backend
-  cuts that to ~0.17–0.24 ms / ~0.4–0.8 ms (~65–150x vs direct,
-  [`NMSIMD.md`](NMSIMD.md) §6). Still far over the 10 % budget, so the shipped
-  AES/GHASH kernels keep their direct `Int64` fast path and the abstraction is
-  used where it is exact and tested rather than hot.
+  lane-level equations and the AES bitslice packing bijection are all in
+  `NmSimd.v` ([`NMSIMD.md`](NMSIMD.md) §5). P14 adds the 8x8 transpose identity
+  the unpacker uses and the CTR counter rule (§13 of the theory), with no
+  deferred statement;
+* the kernels are written once against the API and now also in the artifact:
+  `Aes_gcm.ctr_xor`/`seal`/`open_` call `Nmsimd.ctr_xor` and `Nmsimd.ghash`
+  when `Nmsimd.bulk_available`, and fall back to the direct OCaml paths for
+  native builds and for a future non-SIMD target. Both paths are exercised by
+  the vectors: the native test suite runs the direct one, the artifact selftest
+  and `scripts/wasi-smoke.sh` run the bulk one
+  (`nmcore` `kat` → `aead-gcm-14`, `nmkem` `kat` → `aead-ct`, same bytes);
+* the abstraction cost is still measured and printed by `bench_aead`: with the
+  proved backend one GHASH multiply through `Nmsimd.Int64x2` costs ~23–27 ms
+  against ~1.6 µs for the direct block, the native `fast` backend ~0.17–0.24 ms
+  (~65–150x, [`NMSIMD.md`](NMSIMD.md) §6). That is why the *fine-grained* API
+  is not the hot path even on v128 — the bulk entry points are.
 
-The bitsliced scalar implementation therefore remains the P12/P13 shipping
-path: **11.5 MiB/s** on the Worker seal-only path, 5.4 MiB/s on the client's
-constant-time path, 21.3 MiB/s natively — the numbers in
-[`BUDGET.md`](BUDGET.md).
+The shipped seal path is therefore no longer the bitsliced scalar one: the
+Worker's `profile seal` is **~14 MiB/s** and the client constant-time path
+**~22 MiB/s** on this host, with NMSIMD_BACKEND=v128 in both artifacts; the
+native build is unchanged at ~20 MiB/s ([`BUDGET.md`](BUDGET.md) §2/§4).
