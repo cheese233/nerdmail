@@ -161,6 +161,21 @@ let run ?(sizes = sizes) ?(nmsimd = false) () =
     best_time ~target:0.05 ~max_iters:200 (fun () ->
         ignore (Aes_gcm.gmul_nmsimd hpair xpair))
   in
+  (* The 128-bit-entry Table path against the direct tables on one 240-byte
+     message (15 payload blocks + the length block).  The table build is part
+     of every call, so this is what a per-message [Table] GHASH pays. *)
+  let tab_msg = String.make 240 'D' in
+  let direct_tab =
+    best_time ~target:0.05 ~max_iters:200 (fun () ->
+        ignore
+          (Aes_gcm.ghash_bytes ~ghash:Aes_gcm.Table ~h ~aad:"" ~ct:tab_msg ()))
+  in
+  let time_tab byte_tables =
+    best_time ~target:0.05 ~max_iters:10 (fun () ->
+        ignore
+          (Aes_gcm.ghash_table_simd ~h ~aad:"" ~ct:tab_msg ~byte_tables))
+  in
+  let simd_tab = time_tab false and simd_tab_bytes = time_tab true in
   let us t = t *. 1e6 in
   let mibs bytes t = mib_of_bytes bytes /. t in
   Printf.printf
@@ -170,7 +185,12 @@ let run ?(sizes = sizes) ?(nmsimd = false) () =
     (us simd_batch) (mibs 256 simd_batch)
     (simd_batch /. direct_batch)
     (us direct_ghash) (us simd_gmul)
-    (simd_gmul /. direct_ghash)
+    (simd_gmul /. direct_ghash);
+  Printf.printf
+    "240 B GHASH table: direct %.1f us vs nmsimd %.0f us (%.0fx, nibble tables) / \
+     %.0f us (%.0fx, byte tables)\n%!"
+    (us direct_tab) (us simd_tab) (simd_tab /. direct_tab) (us simd_tab_bytes)
+    (simd_tab_bytes /. direct_tab)
   end
 
 (** Native entry point used by test/bench/bench_aead.ml. *)

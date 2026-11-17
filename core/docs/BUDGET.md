@@ -140,14 +140,18 @@ through its table index. Net effect on the Worker path: 0.68 -> 11.5 MiB/s in
 the artifact (**17x**), 25 MiB in 2.17 s; on the client's constant-time path,
 0.68 -> 5.4 MiB/s (**8x**); natively 0.68 -> 21.3 (strict) / 36.2 (table).
 P13 added the `nmsimd` library ([NMSIMD.md](NMSIMD.md)) and expressed the AES
-batch and the GHASH multiply over its API.  That expression is **not** on the
-shipped path: even with the new native `Nmsimd.Fast` backend, one 256-byte AES
-batch costs 0.4–0.8 ms (~0.3–0.65 MiB/s) versus ~6 us (~40 MiB/s) for the direct kernel, and one GHASH multiply
-0.17–0.24 ms versus ~1.6 us (~65–150x across runs); the proved scalar backend is far slower
-again (~68–78 ms / ~23–27 ms, ~12 000–15 000x).  All four numbers are printed by
-`bench_aead` (and by the WASI `bench` command) so the abstraction cost is
-tracked by the harness rather than by a note; see NMSIMD.md §6.  The shipped
-seal curve above is unchanged.
+batch, the GHASH multiply and both GHASH table shapes over its API.  That
+expression is **not** on the shipped path: even with the new native
+`Nmsimd.Fast` backend, one 256-byte AES batch costs 0.4–0.8 ms (~0.3–0.65
+MiB/s) versus ~6 us (~40 MiB/s) for the direct kernel, one GHASH multiply
+0.17–0.24 ms versus ~1.6 us (~65–150x across runs), and a 240-byte `Table`
+GHASH (table build included) 175 us (nibble) / 403 us (byte) versus 38.3 us
+direct (5x / 11x); the proved scalar backend is far slower again (~68–78 ms /
+~23–27 ms / 24.9 ms and 64.3 ms, ~12 000–15 000x for the kernels).  All of these
+numbers are printed by `bench_aead` (and by the WASI `bench` command) so the
+abstraction cost is tracked by the harness rather than by a note; see NMSIMD.md
+§6.  The shipped seal curve above is unchanged (a same-host A/B of the round-3
+and round-4 artifacts measures `profile seal` medians within ~1 %).
 ## 6. Open follow-ups
 
 1. **Measure the mKEM in the artifact.** `MKEM.md` §8 is native; `nmkem.wasm

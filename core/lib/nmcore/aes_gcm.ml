@@ -229,6 +229,131 @@ let gmul_bytes (thi, tlo) (xh, xl) =
     rl := logxor !rl tlo.(o)
   done;
   (!rh, !rl)
+
+(** The [Table] path with every 128-bit entry carried as one
+    {!Nmsimd.Int64x2} value instead of an [(hi, lo)] [int64] pair.
+
+    The direct table code above repeats itself once per 64-bit word, in the two
+    places the SIMD shape removes:
+
+    - the mask-select build ([make_tab_pos]): four [Int64.logand] pairs and
+      three [Int64.logxor] pairs per entry, because the four [p_j] words and
+      the four masks are stored as separate halves.  Here each [p_j] is one
+      vector, each mask is [N.splat] of the same word (so it selects both
+      lanes at once), and an entry is four [logand]s and three [logxor]s.
+    - the accumulation ([gmul_pos], [gmul_bytes]): one [logxor] pair per
+      lookup, i.e. two [Int64.logxor]s; here one [N.logxor].
+
+    The multiply-by-x chain that builds the tables is the same whole-vector
+    [bit_shift_right_logical] as [gmul_nmsimd] (NmSimd.v §5), with the
+    reduction polynomial folded into the high lane by an [Int8x16.shuffle] of
+    the lane-0 probe -- no scalar unpacking.
+
+    This is a reference expression, not a shipped path: the only backends this
+    toolchain can build are the proved scalar model (a bit list) and the native
+    [Fast] pair, and both pay more for one immutable vector per operation than
+    the direct path pays for its extra [logxor] (docs/NMSIMD.md §6 measures
+    it).  The selftest checks it byte for byte against the direct table path,
+    for both the nibble and the byte tables. *)
+module Table_simd = struct
+  module N = Nmsimd.Int64x2
+  module I = Nmsimd.Int8x16
+
+  let swap_perm = [| 8; 9; 10; 11; 12; 13; 14; 15; 0; 1; 2; 3; 4; 5; 6; 7 |]
+  let swap v = I.shuffle swap_perm v
+  let one_lo = N.of_uint64_pair 1L 0L
+  let lo_mask = N.of_uint64_pair (-1L) 0L
+  let rmask = N.of_uint64_pair 0L r_hi
+
+  (* lane 0 only: [cmp_eq] is per lane, so mask the lane-1 verdict away *)
+  let lane0_eq x y = N.logand (N.cmp_eq x y) lo_mask
+
+  (** one reflected multiply by x, whole-vector: shift right one bit, fold the
+      dropped bit into the high lane *)
+  let mulx_v v =
+    let c = lane0_eq (N.logand v one_lo) one_lo in
+    let odd = N.logor c (swap c) in
+    N.logxor (N.bit_shift_right_logical v 1) (N.logand odd rmask)
+
+  let mask_of_bit b = N.splat (Int64.neg (Int64.of_int b))
+
+  (** nibble-position tables: [tab.(q*16 + m)] is the 128-bit value
+      [m * H * x^(4q)] (lane 0 = the low word, lane 1 = the high word) *)
+  let make_tab_pos (h, l) =
+    let tab = Array.make (32 * 16) N.zero in
+    let rec build q (cur : N.t) =
+      if q < 32 then begin
+        let p0 = cur in
+        let p1 = mulx_v p0 in
+        let p2 = mulx_v p1 in
+        let p3 = mulx_v p2 in
+        for m = 0 to 15 do
+          let m0 = mask_of_bit (m land 1) in
+          let m1 = mask_of_bit ((m lsr 1) land 1) in
+          let m2 = mask_of_bit ((m lsr 2) land 1) in
+          let m3 = mask_of_bit (m lsr 3) in
+          tab.((q * 16) + m) <-
+            N.logxor (N.logand p0 m3)
+              (N.logxor (N.logand p1 m2)
+                 (N.logxor (N.logand p2 m1) (N.logand p3 m0)))
+        done;
+        build (q + 1) (mulx_v p3)
+      end
+    in
+    build 0 (N.of_uint64_pair l h);
+    tab
+
+  (** byte-position tables, folded from two adjacent nibble positions *)
+  let make_tab_bytes (h, l) =
+    let pos = make_tab_pos (h, l) in
+    let tab = Array.make (16 * 256) N.zero in
+    for j = 0 to 15 do
+      let q_lo = if j < 8 then 31 - (2 * j) else 15 - (2 * (j - 8)) in
+      let q_hi = if j < 8 then 30 - (2 * j) else 14 - (2 * (j - 8)) in
+      for b = 0 to 255 do
+        tab.((j * 256) + b) <-
+          N.logxor pos.((q_lo * 16) + (b land 15)) pos.((q_hi * 16) + (b lsr 4))
+      done
+    done;
+    tab
+
+  (** [gmul_pos] with vector entries: the same 32 lookups and nibble index
+      arithmetic, but one [N.logxor] instead of a [logxor] pair per lookup *)
+  let mul_pos tab (xh, xl) =
+    let r = ref N.zero in
+    for i = 0 to 15 do
+      let n =
+        Int64.to_int (Int64.logand (Int64.shift_right_logical xl (4 * i)) 0xFL)
+      in
+      r := N.logxor !r tab.(((31 - i) * 16) + n)
+    done;
+    for i = 0 to 15 do
+      let n =
+        Int64.to_int (Int64.logand (Int64.shift_right_logical xh (4 * i)) 0xFL)
+      in
+      r := N.logxor !r tab.(((15 - i) * 16) + n)
+    done;
+    let lo, hi = N.to_uint64_pair !r in
+    (hi, lo)
+
+  (** [gmul_bytes] with vector entries: 16 lookups, one [N.logxor] each *)
+  let mul_bytes tab (xh, xl) =
+    let r = ref N.zero in
+    for i = 0 to 7 do
+      let b =
+        Int64.to_int (Int64.logand (Int64.shift_right_logical xl (8 * i)) 0xFFL)
+      in
+      r := N.logxor !r tab.((i * 256) + b)
+    done;
+    for i = 0 to 7 do
+      let b =
+        Int64.to_int (Int64.logand (Int64.shift_right_logical xh (8 * i)) 0xFFL)
+      in
+      r := N.logxor !r tab.(((8 + i) * 256) + b)
+    done;
+    let lo, hi = N.to_uint64_pair !r in
+    (hi, lo)
+end
 (* ------------------------------------------------------------------ *)(* GHASH: strict, table-free path                                      *)
 (* ------------------------------------------------------------------ *)
 
@@ -411,6 +536,37 @@ let load_block s n off =
 (* GHASH                                                               *)
 (* ------------------------------------------------------------------ *)
 
+(** The whole [Table] GHASH with the 128-bit entries carried as
+    {!Table_simd} vectors: [ghash_table]'s block schedule and index arithmetic,
+    one vector XOR per lookup instead of an [Int64] XOR pair. *)
+let ghash_table_simd_pair ~byte_tab (h, l) aad ct =
+  let na = String.length aad and nc = String.length ct in
+  let tab =
+    if byte_tab then Table_simd.make_tab_bytes (h, l)
+    else Table_simd.make_tab_pos (h, l)
+  in
+  let mul =
+    if byte_tab then Table_simd.mul_bytes tab else Table_simd.mul_pos tab
+  in
+  let zh = ref 0L and zl = ref 0L in
+  let na_blocks = (na + 15) / 16 in
+  for k = 0 to na_blocks - 1 do
+    let bh, bl = load_block aad na (k * 16) in
+    let rh, rl = mul (logxor !zh bh, logxor !zl bl) in
+    zh := rh;
+    zl := rl
+  done;
+  let nc_blocks = (nc + 15) / 16 in
+  for k = 0 to nc_blocks - 1 do
+    let bh, bl = load_block ct nc (k * 16) in
+    let rh, rl = mul (logxor !zh bh, logxor !zl bl) in
+    zh := rh;
+    zl := rl
+  done;
+  let la = Int64.mul (Int64.of_int na) 8L in
+  let lc = Int64.mul (Int64.of_int nc) 8L in
+  mul (logxor !zh la, logxor !zl lc)
+
 type ghash = Table | Strict
 
 
@@ -591,12 +747,25 @@ let ghash_bytes ?(ghash = default_ghash) ~h ~aad ~ct () =
   let hi = Bytes_util.u64_be_at h 0 and lo = Bytes_util.u64_be_at h 8 in
   pack (ghash_of ghash (hi, lo) aad ct)
 
+(** The same GHASH with the [Table] path expressed over {!Table_simd}: the
+    128-bit entries are one [Nmsimd.Int64x2] each and the per-lookup XOR is one
+    [Int64x2.logxor].  [byte_tables] picks the 256-entry byte tables (what
+    [ghash_table] uses from 4096 blocks up) instead of the 16-entry nibble
+    tables.  Produces byte-identical output to
+    [`ghash_bytes ~ghash:Table`]; the selftest checks both table shapes.  A
+    reference expression, not a shipped path: docs/NMSIMD.md §6 measures it. *)
+let ghash_table_simd ~h ~aad ~ct ~byte_tables =
+  if String.length h <> 16 then
+    invalid_arg "Aes_gcm.ghash_table_simd: h must be 16 bytes";
+  let hi = Bytes_util.u64_be_at h 0 and lo = Bytes_util.u64_be_at h 8 in
+  pack (ghash_table_simd_pair ~byte_tab:byte_tables (hi, lo) aad ct)
+
 (* ------------------------------------------------------------------ *)
 (* Seal / open                                                         *)
 (* ------------------------------------------------------------------ *)
 
 (** [seal ~key ~nonce ~aad pt] = ciphertext || 16-byte tag.
-    [?ghash] selects the GHASH implementation ([Table] by default). *)
+    [?ghash] selects the GHASH implementation ([Strict] by default). *)
 let seal ?(ghash = default_ghash) ~key ~nonce ~aad pt =
   check_key key;
   check_nonce nonce;

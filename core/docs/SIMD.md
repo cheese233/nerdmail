@@ -103,7 +103,7 @@ bash scripts/build-nmsimd-wat.sh                   # our real module: assembles,
 
 `scripts/build-nmsimd-wat.sh` prints the blocker for the actual library
 module (`wasi/nmsimd/nmsimd.wat`, 30 exports):
-`Type mismatch when importing function camml_nmsimd_v128_logxor_lo … type (ref
+`Type mismatch when importing function caml_nmsimd_v128_logxor_lo … type (ref
 (exact $func.0)) is not a subtype of (ref $func.0)`.
 
 ### 1.4 `Int64` costs the same as `int`, and `int` is 31 bits under wasm32

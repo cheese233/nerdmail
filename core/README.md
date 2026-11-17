@@ -1,8 +1,8 @@
 # NerdMail Crypto Core (`core`)
 
 A from-scratch OCaml implementation of the **NerdMail Crypto Core v3** framework
-specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).  All twelve
-phases (P0–P12) are complete; this repository is the deliverable.
+specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).  All fourteen
+phases (P0–P13) are complete; this repository is the deliverable.
 
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
@@ -17,7 +17,7 @@ lib/nmabi/             NMCA v3 ABI: seal/full profiles, handle table
 wasi/nmcore_worker/    seal-only WASI command  -> dist/nmcore.wasm
 wasi/nmkem/            client full-profile KEM -> dist/nmkem.wasm
 wasi/cloudflare/       Cloudflare Worker shim + wrangler config
-test/unit/             alcotest suites (22)
+test/unit/             alcotest suites (23)
 test/integration/      the end-to-end story (§5.2/§7.1/§8/§9/§16.2)
 test/vectors/          vendored public KATs with provenance
 scripts/               build driver + Coq/seal-only/wasmtime gates
@@ -36,7 +36,7 @@ docs/                  architecture, spec map, verification, ABI, WASI, ...
 | P8–P10 protocol | NMC3, sub-certificates/windows/Merkle/grants, ingest evidence/checkpoints, request auth, signed log, R8 |
 | P11 ABI + WASI | `nmabi` (seal/full), `nmcore.wasm`, `nmkem.wasm`, static seal-only audit, wasmtime smoke, Cloudflare shim, end-to-end test, docs |
 | **P12 fast AEAD + budget** | 16-block bitsliced AES-256 (`aes_bs`), public-indexed GHASH tables + table-free `Strict` fallback, `bench` in both artifacts, Workers CPU budget (`docs/BUDGET.md`), SIMD findings (`docs/SIMD.md`) |
-| P13 nmsimd | `nmsimd`: OxCaml-shaped 128-bit primitives over the extracted Coq model `NmSimd.v` (R, default), a native-word `fast` backend (`NMSIMD_BACKEND=fast`, byte-checked against the model), and a `caml_nmsimd_v128_*` backend selected by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` + build/link report; `docs/NMSIMD.md`, `docs/SIMD.md` rewrite |
+| P13 nmsimd | `nmsimd`: OxCaml-shaped 128-bit primitives over the extracted Coq model `NmSimd.v` (proved, default), a native-word `fast` backend (`NMSIMD_BACKEND=fast`, byte-checked against the model), and a `caml_nmsimd_v128_*` backend selected by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` + build/link report; the AES batch, the GHASH lane pair and both GHASH table shapes are also expressed over the API (byte-identical, measured 5–150x so the shipped paths stay direct); `docs/NMSIMD.md`, `docs/SIMD.md` rewrite |
 
 The full gate (`in-container.sh check`), the WASI build
 (`in-container.sh wasi`) and the wasmtime smoke (`scripts/wasi-smoke.sh`) are
@@ -48,8 +48,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 185,828 B | `e99e9cf57435df6e77bbd95fd6b2ae923084326ec6e9d457139f5f12229c0282` |
-| `dist/nmkem.wasm` — full-profile client KEM | 198,686 B | `3b8bcba5dee5e2f67af61e9326f731d826531a8f45e4555cd8b6295f0e1c08f6` |
+| `dist/nmcore.wasm` — seal-only Worker command | 185,899 B | `aa4a663a450bbe72df3ce41bbbdc3774b98ba0e13fa810aea36d4a998dcb5de3` |
+| `dist/nmkem.wasm` — full-profile client KEM | 198,756 B | `8218410418ed898becbaee4271764c66bb1ca4ae133f5390247d6f974d0b0855` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by

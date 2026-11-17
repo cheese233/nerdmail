@@ -14,9 +14,10 @@
    32-bit lane arithmetic and comparisons, lane extraction/insertion, byte
    shuffles (including the composition of two shuffles), the edge vectors
    (all-zero, all-ones, alternating, lane boundaries), the AES bitslice
-   layout pack/unpack round trip of docs/AEAD.md §6, the GHASH lane pair, and
-   the whole AES batch kernel (`Aes_bs.encrypt_blocks_simd`) against the direct
-   bitslice. 11 groups. *)
+   layout pack/unpack round trip of docs/AEAD.md §6, the GHASH lane pair and
+   the 128-bit-entry table path (`Aes_gcm.ghash_table_simd`, both table
+   shapes), and the whole AES batch kernel (`Aes_bs.encrypt_blocks_simd`)
+   against the direct bitslice. 12 groups. *)
 
 let name = "nmsimd"
 
@@ -455,6 +456,42 @@ let test_aes_batch () =
         [ 1; 3; 16; 17; 32; 33 ])
     keys
 
+(* ---------------------------------------------------------------- *)
+(* 11. Table GHASH over Int64x2 (lib/nmcore/aes_gcm.ml, Table_simd)  *)
+(* ---------------------------------------------------------------- *)
+
+(* The 128-bit table entries expressed as one Nmsimd.Int64x2 value each.  Both
+   table shapes (the 16-entry nibble tables and the 256-entry byte tables) must
+   reproduce the direct path byte for byte: the mask-select build, the
+   multiply-by-x chain and the accumulation are all new code here; only the
+   block schedule and the nibble/byte index arithmetic are shared.  Message
+   lengths cover the empty input, sub-block AAD, a partial tail block and
+   several whole blocks. *)
+let test_table_simd () =
+  let h = "\x66\xe9\x4b\xd4\xef\x8a\x2c\x3b\x88\x4c\xfa\x59\xca\x34\x2b\x2e" in
+  let mk n f = String.init n (fun i -> Char.chr (f i land 0xFF)) in
+  let cases =
+    [ ("", "");
+      ("", "\x00");
+      (mk 13 (fun i -> (i * 11) + 1), mk 16 (fun i -> (i * 7) + 2));
+      (mk 16 (fun i -> i * 5), mk 33 (fun i -> (i * 3) + 9));
+      (mk 64 Fun.id, mk 200 (fun i -> (i * 37) + 11)) ]
+  in
+  List.iter
+    (fun (aad, ct) ->
+      let direct =
+        Nmcore.Aes_gcm.ghash_bytes ~ghash:Nmcore.Aes_gcm.Table ~h ~aad ~ct ()
+      in
+      List.iter
+        (fun byte_tables ->
+          Alcotest.(check string)
+            (Printf.sprintf "table simd (%d+%d B, byte_tables=%b)"
+               (String.length aad) (String.length ct) byte_tables)
+            (Nmcore.Aes_gcm.ghash_table_simd ~h ~aad ~ct ~byte_tables)
+            direct)
+        [ false; true ])
+    cases
+
 let () =
   Alcotest.run name
     [ ("boolean", [ Alcotest.test_case "all vectors" `Quick test_boolean ]);
@@ -467,6 +504,7 @@ let () =
       ("layout", [ Alcotest.test_case "bitslice round trip" `Quick test_layout ]);
       ("ghash", [ Alcotest.test_case "lane pair" `Quick test_ghash_lane_pair ]);
       ("aes", [ Alcotest.test_case "batch == direct" `Quick test_aes_batch ]);
+      ("table", [ Alcotest.test_case "table simd == direct" `Quick test_table_simd ]);
       ("backend", [ Alcotest.test_case "name" `Quick (fun () ->
           Alcotest.(check bool) "backend name is scalar, fast or v128" true
             (Nmsimd.backend_name = "scalar" || Nmsimd.backend_name = "fast"

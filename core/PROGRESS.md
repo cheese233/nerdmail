@@ -19,7 +19,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P10 — ingest evidence, request auth, log, R8 | done | `nmproto`: `wire`, `evidence` (§9.2), `checkpoint` (§9.3), `request` (§14.2), `log` (§16.2), `lc_fresh` (§2 F(k)/R8); Coq `NmTime` gained the F(k)/R8 arithmetic; 37 new tests; `docs/INGEST.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p10`) |
 | P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
 | P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it, `bench_aead` + a `bench` command in both wasm artifacts that also reports the profile's own seal path, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6. GHASH: table-free `Strict` is the **default** everywhere (the table variant indexes with the secret GHASH state — corrected in a follow-up commit), and only the seal-only profile opts into the fast table path. Seal 0.68 → 11.5 MiB/s wasm on the Worker path (17x), 5.4 MiB/s on the client's constant-time path (8x), 21.3/36.2 MiB/s native (strict/table). Gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
-| P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (10 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite; round 2 closed the lane-level and bitslice formalisation (no deferred statement) and added `Aes_bs.encrypt_blocks_simd` over the API (byte-equal, 13 055x slower with the only linkable backend, so not the default); round 3 added a native `Nmsimd.Fast` backend (`NMSIMD_BACKEND=fast`, pure-OCaml `int64` pairs, byte-checked against the model; ~100x faster than the proved backend but still ~65–150x vs the direct kernels, so the shipped path stays direct) and proved `v_extract_add8`, closing the last unstated lane equation. Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
+| P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (12 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite; round 2 closed the lane-level and bitslice formalisation (no deferred statement) and added `Aes_bs.encrypt_blocks_simd` over the API (byte-equal, 13 055x slower with the only linkable backend, so not the default); round 3 added a native `Nmsimd.Fast` backend (`NMSIMD_BACKEND=fast`, pure-OCaml `int64` pairs, byte-checked against the model; ~100x faster than the proved backend but still ~65–150x vs the direct kernels, so the shipped path stays direct) and proved `v_extract_add8`, closing the last unstated lane equation; round 4 expressed the `Table` GHASH's 128-bit entries over `Nmsimd.Int64x2` too (`Aes_gcm.Table_simd` / `ghash_table_simd`, byte-equal for both table shapes; 5x/11x on the fast backend because the per-call table build dominates, so the shipped table path stays direct), fixed the stale `aes_gcm.mli` claim that `Table` was the default, and re-measured the shipped artifacts A/B (185,899 B `aa4a663a…`; `profile seal` medians 8.20/8.24 vs 8.29/8.25 MiB/s for round 3, i.e. within the ~1 % noise band). Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
 
 ## Independent final verification (lead agent, 2026-11-16)
 
@@ -46,30 +46,34 @@ trailer, and no commit touched a path outside `core/`.
 
 ## Final state
 
-All phases P0–P12 are done.  The deliverable is:
+All phases P0–P13 are done.  The deliverable is:
 
-* **Libraries**: `nmverified`, `nmcbor`, `nmcore`, `nmproto`, `nmabi` (all pure
-  OCaml, no C stubs/FFI, no `Unix` inside the libraries).
+* **Libraries**: `nmverified`, `nmsimd`, `nmcbor`, `nmcore`, `nmproto`, `nmabi`
+  (all pure OCaml, no C stubs/FFI, no `Unix` inside the libraries).  `nmsimd`
+  ships the proved scalar backend by default; the native `fast` and the
+  unlinkable `v128` backends are selected with `NMSIMD_BACKEND`.
 * **Verified core**: Coq proofs + checked-in extraction for time, permissions,
-  certificates, Padmé, the NMC3 nonce schedule, mKEM grouping and log
-  invariants; `scripts/check-coq.sh` enforces determinism/freshness.
-* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 185,191 B,
-  sha256 `795ee0c8405aadcf4d650cd0df4ccf4a11d086350b4b6b1ed793b3c8db0ca4b3`) and
-  `dist/nmkem.wasm` (full, 198,174 B, sha256
-  `c3feed8196751c9857b87d5e1dc78c322366eaa3e128cd6bb7de83b8f07814fa`).
+  certificates, Padmé, the NMC3 nonce schedule, mKEM grouping, log invariants
+  and the 128-bit SIMD primitives; `scripts/check-coq.sh` enforces
+  determinism/freshness and no `Admitted`.
+* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 185,899 B,
+  sha256 `aa4a663a450bbe72df3ce41bbbdc3774b98ba0e13fa810aea36d4a998dcb5de3`) and
+  `dist/nmkem.wasm` (full, 198,756 B, sha256
+  `8218410418ed898becbaee4271764c66bb1ca4ae133f5390247d6f974d0b0855`).
   Imports: the ten `wasi_snapshot_preview1` functions listed in docs/WASI.md §3
   (`clock_time_get` is the P12 `bench` clock).
   Exports: exactly `_start` and `memory`.  `dist/nmcore.exports.sha256` holds the
   §4 export-table hash.
-* **Gates**: `scripts/in-container.sh check` (Coq + extraction + build + 22
-  alcotest suites / 296 cases + the integration flow + seal-only audit +
-  wasm build), `in-container.sh wasi`, `scripts/check-seal-only.sh`,
-  `scripts/wasi-smoke.sh` (wasmtime + cross-process mKEM + Node Worker-shim).
-  Green twice, including from a pristine `nerdmail-work-p12` volume (P12's run
-  is in the round log).
+* **Gates**: `scripts/in-container.sh check` (Coq + extraction + build + the
+  alcotest suites incl. the `nmsimd` selftest + the integration flow + seal-only
+  audit), `in-container.sh wasi`, `scripts/check-seal-only.sh`,
+  `scripts/wasi-smoke.sh` (wasmtime + cross-process mKEM + Node Worker-shim),
+  plus `scripts/check-nmsimd-fast.sh` and `scripts/build-nmsimd-wat.sh` for the
+  other two backends.  Green twice, including from a pristine
+  `nerdmail-work-p13` volume (P13's run is in the round log).
 * **Docs**: README (status/artifacts/gates/limitations), `docs/ABI.md`,
-  `docs/WASI.md`, `docs/SPEC-MAP.md`, `docs/ARCHITECTURE.md`, plus the P3–P10
-  documents.
+  `docs/WASI.md`, `docs/NMSIMD.md`, `docs/SIMD.md`, `docs/SPEC-MAP.md`,
+  `docs/ARCHITECTURE.md`, plus the P3–P10 documents.
 
 Known limitations are listed in README and docs/WASI.md / docs/SPEC-MAP.md
 §19–§21: AES-GCM 33.7 MiB/s native / 9.2 MiB/s in `nmcore.wasm` (was 0.68),
@@ -133,6 +137,28 @@ deferred to a later phase. Newest first.
   `docs/NMSIMD.md` §1/§3/§5/§6/§7 and `docs/SIMD.md` §3 updated with the
   three-backend table and
   the measured cost.
+- **Round 4.** The `Table` GHASH path is expressed over the API too:
+  `Aes_gcm.Table_simd` carries each 128-bit table entry as one
+  `Nmsimd.Int64x2`, so the per-lookup XOR pair of the direct code is one
+  `Int64x2.logxor`, the mask-select build writes its AND/XOR network once
+  instead of once per 64-bit word, and the table's multiply-by-x chain is the
+  proved whole-vector shift (`NmSimd.v` §5) with the reduction folded into the
+  high lane by a byte shuffle. `Aes_gcm.ghash_table_simd ~byte_tables` exposes
+  both table shapes; selftest group `table` checks it byte-identical to
+  `ghash_bytes ~ghash:Table` over empty, sub-block, aligned and partial-tail
+  messages. Measured on the same host: a 240 B table GHASH *including the table
+  build* costs **175 µs (nibble) / 403 µs (byte)** on the `fast` backend vs
+  **38.3 µs** direct (5x / 11x), and 24.9 ms / 64.3 ms on the scalar backend
+  (430x / 1111x); still over the 10 % rule, so the shipped paths stay direct
+  (the ratio is smaller than the table-free multiply's because the direct table
+  code is setup-dominated, and a v128 backend would make each lookup one
+  hardware XOR instead of two). Also fixed two
+  stale `aes_gcm.mli` claims that still called `Table` the default and implied
+  it was constant time; the code and `docs/AEAD.md` have used `Strict` since
+  P12. SHA-256 over `Int32x4` was **not** attempted: `sha256.ml` has no
+  multi-block (4-way) path today, and a 4-way expression would be a fourth
+  byte-checked-but-unshippable reference on an unlinkable backend; recorded as
+  such in `docs/NMSIMD.md` §6.
 - `lib/nmverified/theories/NmSimd.v` — §1 128-bit vector (`Vec128 := list bool`,
   LSB first, and the `to_ws k`/`of_ws k` lane views for `k = 8, 32`); §2/§3/§4
   the primitives and their laws — commutativity, associativity, xor self-inverse,
@@ -173,7 +199,8 @@ deferred to a later phase. Newest first.
 - `test/unit/test_nmsimd.ml` — three-way comparison (library, direct code,
   extracted model) over edge and random vectors, shuffles and their composition,
   shifts 0/1/7/63/64/127, lane boundaries, the GHASH pair and the 16-block
-  bitslice layout round trip; 10 groups.
+  bitslice layout round trip; 10 groups then (12 today: `aes` was added in
+  round 2, `table` in round 4).
 - Deferred honestly: the AES batch kernel was *not* rewritten over
   `Int64x2` (the lane-0 = row 2r packing would halve the S-box network
   applications, but the only linkable backend makes it unusable); the

@@ -256,6 +256,8 @@ check` green, updates `PROGRESS.md`, and is committed.
 | P9 | Sub-certificates | `perm` (§6.1/R6), RFC 6962 `merkle`, `cert` (§6.1/§6.3/§6.4) on the extracted rules, `cert_chain` (§6.2) and `grant` (§13.1); `docs/CERTS.md` | R1–R11 matrix incl. negatives; frozen CBOR goldens; Merkle tests sizes 1..33; tip-vs-full chain equality; gate |
 | P10 | Evidence, request auth, log | ingest evidence records (§9), request authentication (§14.2), append-only log entries (§16.2), plus the R8 light-client integration that turns `anchor_fresh` into a real proof | gate; negative evidence/auth/log tests; docs |
 | P11 | ABI + WASI | `nmabi`, `nmcore_worker`, seal-only export audit, WASI build, wasmtime smoke, Cloudflare shim, remaining docs | `wasi` target green; audit passes; docs complete |
+| P12 | Bitsliced AES + fast GHASH + CPU budget | table-free bitsliced AES-256 (16-block batch), four-block aggregated `Strict` GHASH (made the default), `Table` GHASH as the opt-in, `bench` command and `docs/BUDGET.md` measurements | gate; FIPS/SP 800-38A/Wycheproof unchanged; no regression in the shipped paths |
+| P13 | `nmsimd` | provable 128-bit SIMD primitives (`NmSimd.v` -> `Nmsimd_ref`), OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), scalar + fast backends, hand-written `wasi/nmsimd/nmsimd.wat` v128 ABI and the honest link blocker, AES/GHASH kernels expressed once over the API | gate (Coq no-`Admitted`, extraction determinism/freshness); selftest byte-identical to direct code and to the model; abstraction cost measured, direct paths kept if > 10 %; docs/NMSIMD.md |
 
 ---
 

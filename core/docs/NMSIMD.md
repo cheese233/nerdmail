@@ -122,8 +122,9 @@ Exported: `logand`, `logor`, `logxor`, `logandnot`, `lognot` (lo+hi each),
 `shuffle8` (lo, hi + 16 i32 indices, using `i8x16.swizzle` because
 `i8x16.shuffle` needs a literal index vector), and `shl`/`shr` (lo+hi,
 whole-vector logical shifts as `NmSimd.v` §5 states them). 30 exported symbols,
-listed by `scripts/build-nmsimd-wat.sh`.
-the staging bridge `docs/SIMD.md` §2.2 describes.
+listed by `scripts/build-nmsimd-wat.sh`. Because the halves are i64, a linked
+backend would still need the staging bridge `docs/SIMD.md` §2.2 describes before
+`string`/`Bytes` bytes could reach the module.
 
 `scripts/build-nmsimd-wat.sh` assembles the module with `wasm-as --enable-simd`,
 checks the export count and the v128 instruction count, and then attempts the
@@ -197,7 +198,7 @@ that agree on all 16 x 16 valid bytes have the same packed words, and
 direct implementation **and** against `Nmsimd_ref` for every operation, over the
 edge vectors (all-zero, all-ones, alternating, lane boundaries), eight random
 vectors per run, shuffles (including two composed permutations), shifts by
-0/1/7/63/64/127, and the 16-block bitslice pack/unpack round trip. 11 test
+0/1/7/63/64/127, and the 16-block bitslice pack/unpack round trip. 12 test
 groups; the whole suite runs in ~0.1 s under the `fast` backend and ~6 s under
 the scalar list representation.
 
@@ -212,7 +213,9 @@ AES batch; one GHASH multiply):
 |---|---|---|---|
 | `Aes_bs.encrypt_blocks_simd`, 256 B batch | 67–78 ms (0.003 MiB/s) | **0.38–0.83 ms (0.3–0.65 MiB/s)** | **5–7 µs (~40 MiB/s)** |
 | `Aes_gcm.gmul_nmsimd`, one multiply | 23–27 ms | **0.17–0.24 ms** | **1.5–1.7 µs** |
-| ratio vs the direct kernel | **~12 000–15 000x** | **~65–150x** | 1x |
+| `Aes_gcm.ghash_table_simd`, 240 B (build + 16 blocks), nibble tables | 24.9 ms (**430x**) | **175 µs (5x)** | **38.3–57.9 µs** |
+| same, byte tables | 64.3 ms (**1111x**) | **403 µs (11x)** | (direct byte tables are not built for 240 B) |
+| ratio vs the direct kernel | **~12 000–15 000x** | **~65–150x** (5–11x for the table path) | 1x |
 
 So the `Fast` backend buys two orders of magnitude over the proved reference
 (~12 000x → ~100x), but the API is still ~100x (measured 65–150x, run to run)
@@ -226,6 +229,18 @@ hardware instruction and is the only thing that closes the gap; it is the one
 blocked in §4. `gmul_nmsimd` inherits the same per-op tax: it is a 128-step
 reflected multiply whose whole-vector `bit_shift_right_logical` is one op per
 step.
+
+The table path is the one place where the SIMD shape buys something even
+without v128: the direct `Table` code is **setup-dominated** (per call it
+builds 512 nibble entries — 128 `mulx` steps and 512 masked selects — or 4096
+byte entries), and the vector form writes that mask-select network once instead
+of once per 64-bit word and replaces each XOR pair of the accumulation with one
+`Int64x2.logxor`. Hence the much smaller ratio in the table row (5x nibble /
+11x byte on the fast backend) than for the table-free multiply: it is not that
+the per-operation tax vanished, it is that the direct code has more scalar work
+to lose against. It is still over the 10 % rule, so the shipped `Table` path is
+unchanged, and under a v128 backend this is the expression that would be *fast*
+(one hardware XOR per lookup instead of two `i64` XORs).
 
 The numbers are produced by the benchmark itself — run
 `dune exec test/bench/bench_aead.exe` in a `scalar` build and again with
@@ -253,6 +268,16 @@ reference expressions:
   the high lane. It is **tested for byte equality against the direct
   multiplier** (`test_nmsimd.ml` group `ghash`) and is **not** on any default
   path.
+* `lib/nmcore/aes_gcm.ml` also gains `Table_simd` and its entry point
+  `ghash_table_simd`: the `Table` GHASH with every 128-bit table entry carried
+  as one `Nmsimd.Int64x2` value. The mask-select build writes its 4 AND / 3 XOR
+  network once instead of once per word, the byte tables fold two nibble
+  positions with one XOR each, and each accumulation step is one
+  `Int64x2.logxor`. `[?byte_tables]` selects the 256-entry tables explicitly, so
+  both table shapes are checked; group `table` in the selftest compares it to
+  `ghash_bytes ~ghash:Table` byte for byte over empty, sub-block, aligned and
+  partial-tail messages. It is a reference expression, not a shipped path
+  (5–11x at best, table above).
 * `lib/nmcore/aes_bs.ml` gains `encrypt_batch_simd` / `encrypt_blocks_simd`:
   the *same* 4-row x 8-plane layout, but the state is 16 `Nmsimd.Int64x2`
   values (lane 0 = row `2r`, lane 1 = row `2r+1`). It is proved byte-identical
@@ -263,39 +288,51 @@ reference expressions:
   beyond run-to-run variance (`PROGRESS.md`, P13 round 2/3).
 
 So the honest statement is: the *API* is used (there is a byte-identical
-kernel for AES and for GHASH), the *proved backend* is the default and the
-oracle, the *fast backend* shows the API runs at native word speed, and the
-shipped fast path stays direct until a v128 backend can link or an
-in-place/mutable kernel is judged worth the loss of the immutable-value
-reading of the code.
+expression for the AES batch, the GHASH lane pair and both GHASH table shapes),
+the *proved backend* is the default and the oracle, the *fast backend* shows the
+API runs at native word speed, and the shipped fast path stays direct until a
+v128 backend can link or an in-place/mutable kernel is judged worth the loss of
+the immutable-value reading of the code. The SHA-256 compression is **not**
+expressed over the API: it has no multi-block path today, and a 4-way
+`Int32x4` version could not be shipped either (it would be a fourth
+byte-checked-but-slower reference expression), so the round puts the effort
+into the two kernels the objective names first and says so here rather than
+claiming a third.
 
 **The shipped AEAD path was re-measured, with a same-host A/B** (the gate runs
-the same `bench_aead` in the artifacts; round 3 changes no shipped kernel — the
-only shipped-code edit is one extra `(%.1f MiB/s)` column in the benchmark
-print — so this is a variance control, not a new hot path):
+the same `bench_aead` in the artifacts; rounds 3 and 4 change no shipped kernel —
+the only shipped-code edits are the benchmark's MiB/s column and, in round 4, the
+new `Table_simd` code on no default path — so this is a variance control, not a
+new hot path):
 
-| measurement | P12 | P13 round 2 | P13 round 3 |
-|---|---|---|---|
-| native, 1 MiB: AES-blocks / CTR / GHASH / seal / open (MiB/s) | 44.0 / 42.2 / 39.6 / 20.5 / 20.2 | 39.5 / 38.5 / 38.7 / 18.5 / 18.7 | 34.0 / 32.3 / 35.5 / 16.2 / 17.0 |
-| native, 1 MiB: GHASH table vs strict | 144.0 / 39.4 | 129.8 / 36.9 | 101.6 / 34.3 |
-| `nmcore.wasm`, 1 MiB: AES-blocks / CTR / GHASH / seal / open | 11.2 / 11.7 / 4.2 / 2.1 / 3.0 | 9.3 / 10.4 / 3.0 / 1.8 / 2.2 | 6.4 / 8.2 / 2.2 / 1.2 / 1.6 |
-| `nmcore.wasm`, `profile seal` (1 MiB, ABI path) | 6.97 MiB/s | 8.1 MiB/s | 5.2 MiB/s |
+| measurement | P12 | P13 round 2 | P13 round 3 | P13 round 4 |
+|---|---|---|---|---|
+| native, 1 MiB: AES-blocks / CTR / GHASH / seal / open (MiB/s) | 44.0 / 42.2 / 39.6 / 20.5 / 20.2 | 39.5 / 38.5 / 38.7 / 18.5 / 18.7 | 34.0 / 32.3 / 35.5 / 16.2 / 17.0 | 38.2 / 36.6 / 38.1 / 19.3 / 18.9 |
+| native, 1 MiB: GHASH table vs strict | 144.0 / 39.4 | 129.8 / 36.9 | 101.6 / 34.3 | 124.0 / 37.8 |
+| `nmcore.wasm`, 1 MiB: AES-blocks / CTR / GHASH / seal / open | 11.2 / 11.7 / 4.2 / 2.1 / 3.0 | 9.3 / 10.4 / 3.0 / 1.8 / 2.2 | 6.4 / 8.2 / 2.2 / 1.2 / 1.6 | 7.3 / 9.3 / 2.6 / 1.4 / 1.9 |
+| `nmcore.wasm`, `profile seal` (1 MiB, ABI path) | 6.97 MiB/s | 8.1 MiB/s | 5.2 MiB/s | 5.2–8.3 MiB/s (§6 A/B) |
+| `nmcore.wasm` bytes / SHA-256 | — | 185,828 / `e99e9cf5…` | 185,844 / `e02de607…` | 185,899 / `aa4a663a…` |
 
-The absolute numbers are lower than the earlier records because the build host
-was slower during this session, but the **same-host A/B** on the two artifacts
-built side by side controls for it: the round-2 artifact (SHA-256
-`e99e9cf5…`, reproduced byte-for-byte from its commit) and the round-3
-artifact (`e02de607…`) measure `profile seal` **5.34 / 5.30 vs 5.27 / 5.24
-MiB/s** (two runs each, within ~1.5 %), `seal table` **5.42 vs 5.38 MiB/s** and
-GHASH strict **2.7 vs 2.7 MiB/s** — no shipped kernel regressed.
+The absolute numbers move with host load — the same round-4 artifact measured
+anywhere from ~5.2 to ~8.3 MiB/s `profile seal` in this session — so the
+controlled comparison is a **same-host A/B of two artifacts built side by
+side**. Round 4 rebuilt the round-3 artifact from commit `6d25fd9` byte-for-byte
+(`e02de607…`, 185,844 B) and measured it interleaved with the round-4 artifact
+(`aa4a663a…`, 185,899 B), ten pairs in two passes with the order swapped.
+`profile seal` medians were **8.29 vs 8.20 MiB/s** in the first pass and
+**8.25 vs 8.24** in the second; the full ranges were 8.20–8.51 (round 3) and
+7.97–8.31 (round 4), plus one cold-start outlier of 7.17 MiB/s at the first
+process of the second pass. A ≤ 1.2 % median difference on a path whose code did
+not change is the noise floor, so no shipped kernel regressed. Round 3 had run
+the same control against the round-2 artifact (5.34 / 5.30 vs 5.27 / 5.24
+MiB/s).
 
-The shipped artifacts grew by **16 bytes**: `nmcore.wasm` is **185,844 B**
-(SHA-256 **`e02de607…`**) and `nmkem.wasm` is **198,702 B** (**`8cc932c7…`**),
-from 185,828 / 198,686 B in round 2. The only shipped-code change is the
-benchmark print's extra MiB/s column; the `nmsimd` kernels are on no default
-path and the AES/GHASH direct kernels are byte-identical (`git diff` against
-the round-2 commit adds only new functions). Building twice gives identical
-SHA-256 values.
+The shipped artifacts grew by **55 bytes** in round 4: `nmcore.wasm` is
+**185,899 B** (SHA-256 **`aa4a663a…`**) and `nmkem.wasm` is **198,756 B**
+(**`82184104…`**), from 185,844 / 198,702 B in round 3. The growth is the new
+`Table_simd` code and the benchmark's table-path print; no shipped kernel
+changed (the direct `Table`/`Strict` GHASH and the AES paths are byte-identical
+in the diff). Building twice gives identical SHA-256 values.
 
 ## 7. What would make the v128 backend real
 

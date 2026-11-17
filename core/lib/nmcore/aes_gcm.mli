@@ -8,13 +8,15 @@
     Two GHASH implementations are provided and selectable per call with
     [?ghash]; they produce identical output:
 
-    - {!Table} (the default): 4-bit tables, one per nibble position.  They hold
-      multiples of the secret H but are indexed only by nibbles of the
-      ciphertext and AAD, which are public; the per-block loop is a pure XOR
-      accumulation (no secret-indexed reduction).  This is the usual
-      nettle/OpenSSL trade.
-    - {!Strict}: table-free bit-serial GF(2^128) multiplication, four blocks
-      aggregated with precomputed H^2..H^4.
+    - {!Strict} (the default): table-free bit-serial GF(2^128) multiplication,
+      four blocks aggregated with precomputed H^2..H^4.  No array is ever
+      indexed by a secret-derived value, so this is the only path that
+      satisfies the constant-time discipline end to end.
+    - {!Table} (opt-in): 4-bit tables, one per nibble position.  The per-block
+      loop is a pure XOR accumulation, but its index is `Y_{i-1} ^ C_i`, and
+      `Y_{i-1}` is the **secret** GHASH state, so the table path is *not*
+      constant time; docs/AEAD.md §4.3 says where it may be used (seal-only
+      Worker paths, never a client `open_`).
 
     AES itself remains table-free and constant time in both modes (§3.4).
     The tag is compared with the constant-time equality helper, and plaintext
@@ -44,7 +46,8 @@ val max_plaintext_len : int64
 type ghash = Table | Strict
 
 val default_ghash : ghash
-(** {!Table}: measurably the faster of the two (docs/AEAD.md §6). *)
+(** {!Strict}: the constant-time choice (P12 follow-up made it the default;
+    docs/AEAD.md §4.2). *)
 
 val seal :
   ?ghash:ghash -> key:string -> nonce:string -> aad:string -> string -> string
@@ -70,6 +73,19 @@ val ghash_bytes :
 (** [ghash_bytes ~h ~aad ~ct ()] is the 16-byte GHASH with hash key [h]
     (16 bytes).  A measurement / cross-check helper; [seal] and [open_] do
     not use this entry point. *)
+val ghash_table_simd :
+  h:string -> aad:string -> ct:string -> byte_tables:bool -> string
+(** [ghash_table_simd ~h ~aad ~ct ~byte_tables] is the {!Table} GHASH with
+    every 128-bit table entry carried as one {!Nmsimd.Int64x2} value, so the
+    per-lookup XOR pair of the direct table code is one [Int64x2.logxor] and
+    the mask-select table build writes its AND/XOR network once instead of
+    once per 64-bit word.  [byte_tables] selects the 256-entry byte tables
+    (what {!seal} uses from 4096 blocks up) instead of the 16-entry nibble
+    tables.  Byte-identical to `ghash_bytes ~ghash:Table`, which is checked by
+    the selftest for both table shapes; it is a reference expression and not a
+    shipped path, because even the native backend costs more per immutable
+    vector than the direct code costs per extra [logxor] (docs/NMSIMD.md §6). *)
+
 (** {!gmul_nmsimd} is the GHASH multiplication expressed over
     {!Nmsimd.Int64x2} (lane 0 = the low 64 bits, lane 1 = the high 64 bits of
     the reflected representation).  It produces the same bytes as the internal
