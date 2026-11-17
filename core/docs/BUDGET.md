@@ -56,8 +56,9 @@ implementations ([`AEAD.md`](AEAD.md) §4.3):
 
 * **W** = the seal-only Worker profile's own ABI entry point (`Seal.aead_seal`
   in `nmcore.wasm`, table GHASH): the `profile seal (1 MiB, ABI path)` line of
-  `dist/nmcore.wasm bench` reports **11.4–11.6 MiB/s**, i.e. **87.8 ms per
-  1 MiB** call.
+  `dist/nmcore.wasm bench` reports **10.8–11.6 MiB/s** across repeated runs on an
+  idle host (11.5 when the first call is warm, ~10.9 typical; lower when the
+  host is loaded), i.e. **88–92 ms per 1 MiB** call.
 * **C** = the client full profile (`Full.aead_seal` in `nmkem.wasm`, strict
   GHASH): the same line in `dist/nmkem.wasm bench` reports **5.4 MiB/s**,
   **184 ms per 1 MiB** call.
@@ -93,7 +94,8 @@ The last column is the pessimistic wasm-scaled mKEM (x3.7).
 | 25 MiB | 2 173.9 ms | **2 190.6 ms** | 2 810.6 ms | 2 251.9 ms | 4 529.5 ms |
 
 Arithmetic example, 25 MiB / N=1: `2 173.9 + 16.2 + 0.51 = 2 190.6 ms`
-(2.19 s, **7.3 %** of the 30 s Paid default).
+(2.19 s, **7.3 %** of the 30 s Paid default; at the conservative 10.8 MiB/s end of
+the measured range the same row is 2.33 s, **7.8 %**).
 
 ## 4. Verdict
 
