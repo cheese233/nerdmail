@@ -7,7 +7,7 @@ phases (P0–P12) are complete; this repository is the deliverable.
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
 lib/nmverified_ocaml/  extracted OCaml, checked in (generated)
-lib/nmsimd/            128-bit SIMD primitives (OxCaml-shaped: `Int64x2`, `Int32x4`, `Int8x16`) with a proved scalar backend and a v128 ABI
+lib/nmsimd/            128-bit SIMD primitives (OxCaml-shaped: `Int64x2`, `Int32x4`, `Int8x16`); proved extracted-Coq backend (default), native-word `fast` backend, and a v128 ABI
 lib/nmcore/            primitives: hash, KDF, AES-256-GCM, X25519, Ed25519,
                        ML-KEM-768, mMLKEM768-X25519
 lib/nmcbor/            deterministic CBOR
@@ -36,7 +36,7 @@ docs/                  architecture, spec map, verification, ABI, WASI, ...
 | P8–P10 protocol | NMC3, sub-certificates/windows/Merkle/grants, ingest evidence/checkpoints, request auth, signed log, R8 |
 | P11 ABI + WASI | `nmabi` (seal/full), `nmcore.wasm`, `nmkem.wasm`, static seal-only audit, wasmtime smoke, Cloudflare shim, end-to-end test, docs |
 | **P12 fast AEAD + budget** | 16-block bitsliced AES-256 (`aes_bs`), public-indexed GHASH tables + table-free `Strict` fallback, `bench` in both artifacts, Workers CPU budget (`docs/BUDGET.md`), SIMD findings (`docs/SIMD.md`) |
-| P13 nmsimd | `nmsimd`: OxCaml-shaped 128-bit primitives over the extracted Coq model `NmSimd.v` (R, default) and a `caml_nmsimd_v128_*` backend selected by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` + build/link report; `docs/NMSIMD.md`, `docs/SIMD.md` rewrite |
+| P13 nmsimd | `nmsimd`: OxCaml-shaped 128-bit primitives over the extracted Coq model `NmSimd.v` (R, default), a native-word `fast` backend (`NMSIMD_BACKEND=fast`, byte-checked against the model), and a `caml_nmsimd_v128_*` backend selected by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` + build/link report; `docs/NMSIMD.md`, `docs/SIMD.md` rewrite |
 
 The full gate (`in-container.sh check`), the WASI build
 (`in-container.sh wasi`) and the wasmtime smoke (`scripts/wasi-smoke.sh`) are

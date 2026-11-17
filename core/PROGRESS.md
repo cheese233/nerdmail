@@ -19,7 +19,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P10 — ingest evidence, request auth, log, R8 | done | `nmproto`: `wire`, `evidence` (§9.2), `checkpoint` (§9.3), `request` (§14.2), `log` (§16.2), `lc_fresh` (§2 F(k)/R8); Coq `NmTime` gained the F(k)/R8 arithmetic; 37 new tests; `docs/INGEST.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p10`) |
 | P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
 | P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it, `bench_aead` + a `bench` command in both wasm artifacts that also reports the profile's own seal path, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6. GHASH: table-free `Strict` is the **default** everywhere (the table variant indexes with the secret GHASH state — corrected in a follow-up commit), and only the seal-only profile opts into the fast table path. Seal 0.68 → 11.5 MiB/s wasm on the Worker path (17x), 5.4 MiB/s on the client's constant-time path (8x), 21.3/36.2 MiB/s native (strict/table). Gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
-| P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (10 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite; round 2 closed the lane-level and bitslice formalisation (no deferred statement) and added `Aes_bs.encrypt_blocks_simd` over the API (byte-equal, 13 055x slower with the only linkable backend, so not the default). Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
+| P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (10 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite; round 2 closed the lane-level and bitslice formalisation (no deferred statement) and added `Aes_bs.encrypt_blocks_simd` over the API (byte-equal, 13 055x slower with the only linkable backend, so not the default); round 3 added a native `Nmsimd.Fast` backend (`NMSIMD_BACKEND=fast`, pure-OCaml `int64` pairs, byte-checked against the model; ~100x faster than the proved backend but still ~65–150x vs the direct kernels, so the shipped path stays direct) and proved `v_extract_add8`, closing the last unstated lane equation. Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
 
 ## Independent final verification (lead agent, 2026-11-16)
 
@@ -108,6 +108,31 @@ deferred to a later phase. Newest first.
   cost is a harness output rather than a note (`docs/NMSIMD.md` §6,
   `docs/BUDGET.md` §5). The shipped `encrypt_blocks` / GHASH paths are
   untouched.
+- **Round 3.** Added a third, native backend `Nmsimd.Fast`
+  (`lib/nmsimd/nmsimd_fast.ml`, `NMSIMD_BACKEND=fast`): the same API over
+  `{ lo : int64; hi : int64 }` words instead of the proved `bool list`. The
+  backend interface now exposes `of_u64_pair`/`to_u64_pair`, so the 64-bit lane
+  boundary is O(1) on the fast/v128 backends and stays the bit-list conversion on
+  the scalar reference. `test/unit/test_nmsimd.ml` runs **every** operation
+  against both the independent direct code and `Nmsimd_ref`, so the fast
+  backend is bound byte-for-byte to the model; it passes in 0.081 s (vs 6.3 s
+  for the scalar backend's list representation). Adding it surfaced and fixed a
+  real defect in the previously-unexercised v128 source: the `k >= 64` branch of
+  the whole-vector *left* shift had the two words swapped (`lo <- hi`, `hi <- 0`
+  instead of `lo <- 0`, `hi <- lo`); `test_whole_shifts` now exercises that path.
+- **Round 3.** Measured the abstraction with the native backend over repeated
+  runs: one 256-byte AES batch through `Nmsimd.Int64x2` costs **0.4–0.8 ms**
+  (0.3–0.65 MiB/s) vs **5–7 µs** (~40 MiB/s) direct, and one GHASH multiply
+  **0.17–0.24 ms** vs **~1.6 µs** — **~65–150x**, versus **~12 000–15 000x**
+  for the proved scalar backend (~68–78 ms / ~23–27 ms). Still far over the 10 %
+  rule, and routing the shipped AEAD through the API would also make the `aead`
+  throughput test ~100x slower, so the shipped `encrypt_blocks` / GHASH paths
+  remain direct and `bench_aead` now prints both the us and the MiB/s for the
+  API batch. The Coq file gained `v_extract_add8`, so **every** primitive lane
+  equation in `NmSimd.v` is now stated and proved (no deferred statement).
+  `docs/NMSIMD.md` §1/§3/§5/§6/§7 and `docs/SIMD.md` §3 updated with the
+  three-backend table and
+  the measured cost.
 - `lib/nmverified/theories/NmSimd.v` — §1 128-bit vector (`Vec128 := list bool`,
   LSB first, and the `to_ws k`/`of_ws k` lane views for `k = 8, 32`); §2/§3/§4
   the primitives and their laws — commutativity, associativity, xor self-inverse,

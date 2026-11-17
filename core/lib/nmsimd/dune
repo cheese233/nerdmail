@@ -1,14 +1,18 @@
 ; nmsimd — 128-bit SIMD primitives with a proved scalar backend.
 ;
 ; The backend is chosen at build time:
-;   * default            -> nmsimd_scalar.ml, every operation is the extracted
-;                           Coq model (lib/nmverified/theories/NmSimd.v);
+;   * default             -> nmsimd_scalar.ml, every operation is the extracted
+;                            Coq model (lib/nmverified/theories/NmSimd.v);
+;   * NMSIMD_BACKEND=fast -> nmsimd_fast.ml, a pure-OCaml (int64 * int64)
+;                            backend that runs the same API at native word speed
+;                            (not the proved one, but byte-checked against it by
+;                            the selftest; docs/NMSIMD.md §6);
 ;   * NMSIMD_BACKEND=v128 -> nmsimd_v128.ml, `external` declarations for the
-;                           hand-written wasm module wasi/nmsimd/nmsimd.wat,
-;                           which cannot be linked today (docs/SIMD.md §1.3).
+;                            hand-written wasm module wasi/nmsimd/nmsimd.wat,
+;                            which cannot be linked today (docs/SIMD.md §1.3).
 ;
-; The two rules below have complementary `enabled_if`, so exactly one of them
-; provides nmsimd_backend.ml in any given build.
+; The three rules below have mutually exclusive `enabled_if`, so exactly one of
+; them provides nmsimd_backend.ml in any given build.
 (library
  (name nmsimd)
  (public_name nmsimd)
@@ -24,6 +28,14 @@
 
 (rule
  (targets nmsimd_backend.ml)
+ (deps nmsimd_fast.ml)
+ (enabled_if (= %{env:NMSIMD_BACKEND=none} "fast"))
+ (action (copy nmsimd_fast.ml %{targets})))
+
+(rule
+ (targets nmsimd_backend.ml)
  (deps nmsimd_scalar.ml)
- (enabled_if (<> %{env:NMSIMD_BACKEND=none} "v128"))
+ (enabled_if
+  (and (<> %{env:NMSIMD_BACKEND=none} "v128")
+       (<> %{env:NMSIMD_BACKEND=none} "fast")))
  (action (copy nmsimd_scalar.ml %{targets})))

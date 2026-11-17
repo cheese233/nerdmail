@@ -8,6 +8,9 @@
 
      - [Nmsimd.Scalar] (default) — every operation is the extracted Coq model
        lib/nmverified/theories/NmSimd.v.  Proved, portable, slow.
+     - [Nmsimd.Fast] (NMSIMD_BACKEND=fast) — a pure-OCaml [(int64 * int64)]
+       backend at native word speed, byte-checked against the model by the
+       selftest.  See docs/NMSIMD.md §6 for its measured cost.
      - [Nmsimd.V128] (NMSIMD_BACKEND=v128) — `external` bindings to the
        hand-written wasm module wasi/nmsimd/nmsimd.wat.  Fast in principle,
        unlinkable today (docs/SIMD.md §1.3).
@@ -58,28 +61,14 @@ let to_bytes (v : t) : string =
   in
   String.init 16 (fun i -> Char.chr (byte i))
 
-(* --- 64-bit helpers (the OCaml-level part of Int64x2) --- *)
+(* --- 64-bit helpers (the OCaml-level part of Int64x2) ---
+   Delegated to the backend: the [fast]/[v128] backends keep the pair as two
+   [Int64] words (O(1)), the [scalar] backend converts through the bit list
+   that is the extracted model.  docs/NMSIMD.md §3. *)
 
-let bits_of_int64 (x : int64) : bool list =
-  List.init 64 (fun i ->
-      Int64.equal (Int64.logand (Int64.shift_right_logical x i) 1L) 1L)
+let of_uint64_pair = B.of_u64_pair
 
-let int64_of_bits (l : bool list) : int64 =
-  if List.length l <> 64 then invalid_arg "Nmsimd: a lane needs 64 bits";
-  let rec go i acc = function
-    | [] -> acc
-    | b :: tl ->
-        go (i + 1) (if b then Int64.logor acc (Int64.shift_left 1L i) else acc) tl
-  in
-  go 0 0L l
-
-let of_uint64_pair (lo : int64) (hi : int64) : t =
-  of_bits (bits_of_int64 lo @ bits_of_int64 hi)
-
-let to_uint64_pair (v : t) : int64 * int64 =
-  let bits = to_bits v in
-  ( int64_of_bits (List.filteri (fun i _ -> i < 64) bits),
-    int64_of_bits (List.filteri (fun i _ -> i >= 64) bits) )
+let to_uint64_pair = B.to_u64_pair
 
 (* --- lane conversions between [int32]/[int64]/[char] and unsigned [int] --- *)
 

@@ -8,6 +8,11 @@
       Coq model [Nmsimd_ref] (lib/nmverified/theories/NmSimd.v).  Proved and
       portable; an order of magnitude slower than hand-written [Int64] code,
       which is why the nmcore kernels keep their direct fast path.
+    - {!backend_name} = ["fast"] (build with [NMSIMD_BACKEND=fast]): a pure
+      OCaml [(int64 * int64)] backend that runs the same API at native word
+      speed.  Not the proved backend, but byte-checked against [Nmsimd_ref]
+      and the direct implementation by test/unit/test_nmsimd.ml; docs/NMSIMD.md
+      §6 measures its cost.
     - {!backend_name} = ["v128"] (build with [NMSIMD_BACKEND=v128]): thin
       [external] bindings to wasi/nmsimd/nmsimd.wat.  Cannot be linked today
       (docs/SIMD.md §1.3); see docs/NMSIMD.md §4 for the symbol ABI.
@@ -21,7 +26,8 @@
 
 type t
 
-(** Name of the compiled-in backend: ["scalar"] or ["v128"]. *)
+(** Name of the compiled-in backend: ["scalar"] (proved, default), ["fast"]
+    (native OCaml, byte-checked against the model) or ["v128"] (wasm ABI). *)
 val backend_name : string
 
 (** Whether a backend is compiled in at all (always [true]; it exists so that

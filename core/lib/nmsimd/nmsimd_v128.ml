@@ -52,21 +52,25 @@ let logandnot a b =
 let lognot a = { lo = lnot_lo a.lo a.hi; hi = lnot_hi a.lo a.hi }
 let zero = { lo = 0L; hi = 0L }
 
+(* The 64-bit lane boundary: an {!Int64x2} value is already the [(lo, hi)]
+   pair, so these are the identity. *)
+let of_u64_pair lo hi = { lo; hi }
+let to_u64_pair v = (v.lo, v.hi)
+
 (* The two remaining v128 ops the module exports but that need no v128
    hardware at all on the OCaml side are implemented here, above the ABI:
    a whole-vector shift and a bit-select over values already in registers. *)
 let shl a k =
-  if k < 0 || k > 128 then invalid_arg "Nmsimd.V128.shl: shift out of range";
+  if k < 0 || k >= 128 then invalid_arg "Nmsimd.V128.shl: shift out of range";
   if k = 0 then a
-  else if k >= 64 then
-    { lo = Int64.shift_left a.hi (k - 64); hi = 0L }
+  else if k >= 64 then { lo = 0L; hi = Int64.shift_left a.lo (k - 64) }
   else
     { lo = Int64.shift_left a.lo k;
       hi = Int64.logor (Int64.shift_left a.hi k)
              (Int64.shift_right_logical a.lo (64 - k)) }
 
 let shr a k =
-  if k < 0 || k > 128 then invalid_arg "Nmsimd.V128.shr: shift out of range";
+  if k < 0 || k >= 128 then invalid_arg "Nmsimd.V128.shr: shift out of range";
   if k = 0 then a
   else if k >= 64 then
     { lo = Int64.shift_right_logical a.hi (k - 64); hi = 0L }

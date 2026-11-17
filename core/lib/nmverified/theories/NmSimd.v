@@ -1028,9 +1028,10 @@ Definition v_shuffle8 (perm : list nat) (v : Vec128) : Vec128 :=
       [v_extract_i8 i (v_splat8 x) = x] for [i < 16]
       ([v_extract_splat32], [v_extract_splat8]).
     - lane arithmetic: [v_add32] / [v_sub32] act on exactly one lane at a
-      time and wrap at [2^32] ([v_extract_add32], [v_extract_sub32]);
-      [v_cmp_eq32] yields all ones iff the two lanes are equal
-      ([v_extract_cmp_eq32_true], [v_extract_cmp_eq32_all_ones]).
+      time and wrap at [2^32] ([v_extract_add32], [v_extract_sub32]); the i8
+      [v_add8] wraps at [2^8] ([v_extract_add8]); [v_cmp_eq32] yields all ones
+      iff the two lanes are equal ([v_extract_cmp_eq32_true],
+      [v_extract_cmp_eq32_all_ones]).
     - [v_shuffle8] composition: two byte permutations are one permutation,
       [v_shuffle8 p2 (v_shuffle8 p1 v) = v_shuffle8 (map (fun q => nth q p1 0)
       p2) v] ([v_shuffle8_compose]).
@@ -1230,6 +1231,29 @@ Proof.
   rewrite nth_to_ws; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 b Hb); lia].
   apply of_bits_bits. apply Nat.mod_upper_bound.
   pose proof (pow2_pos 32). lia.
+Qed.
+
+(** [v_add8] acts lane-wise and wraps at [2^8], the i8 counterpart of
+    [v_extract_add32].  No shipped kernel uses it, but the primitive is in the
+    public API, so its lane contract is stated here rather than left implicit
+    (the selftest checks it differentially in any case). *)
+
+Lemma v_extract_add8 :
+  forall a b i, wf128 a -> wf128 b -> i < 16 ->
+    v_extract_i8 i (v_add8 a b) =
+    (v_extract_i8 i a + v_extract_i8 i b) mod pow2 8.
+Proof.
+  intros a b i Ha Hb Hi. unfold v_add8, v_extract_i8.
+  rewrite chunks_of_ws by lia.
+  rewrite nth_map_lt with (d := 0).
+  2: { rewrite zip_n_length, (length_to_ws8 a Ha), (length_to_ws8 b Hb). lia. }
+  rewrite nth_zip_n with (d := 0).
+  2: { rewrite (length_to_ws8 a Ha). lia. }
+  2: { rewrite (length_to_ws8 b Hb). lia. }
+  rewrite nth_to_ws; [|lia|apply wf128_mod8; auto|rewrite (wf128_div8 a Ha); lia].
+  rewrite nth_to_ws; [|lia|apply wf128_mod8; auto|rewrite (wf128_div8 b Hb); lia].
+  apply of_bits_bits. apply Nat.mod_upper_bound.
+  pose proof (pow2_pos 8). lia.
 Qed.
 
 Lemma v_extract_cmp_eq32_true :
@@ -1504,9 +1528,9 @@ Qed.
            [bs_pack_inj], [bs_pack_surj]); supporting lemmas listed in §10.
 
     Nothing in this file is deferred: every primitive [lib/nmsimd] exposes has
-    its lane semantics proved above.  [v_add8] has the same definition shape as
-    [v_add32] but no kernel in [lib/nmcore] uses it, so its lane equation is
-    not stated (the selftest still checks it).
+    its lane semantics proved above.  [v_add8] is the one primitive with no
+    kernel consumer in [lib/nmcore], but its lane equation is now stated too
+    ([v_extract_add8]), and the selftest checks it differentially.
 
     Trusted boundary: [nat] extracts to OCaml's 63-bit [int], so the extracted
     reference is sound for lanes of at most 32 bits; [Int64x2]'s 64-bit lane

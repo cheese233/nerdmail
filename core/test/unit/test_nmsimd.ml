@@ -468,5 +468,6 @@ let () =
       ("ghash", [ Alcotest.test_case "lane pair" `Quick test_ghash_lane_pair ]);
       ("aes", [ Alcotest.test_case "batch == direct" `Quick test_aes_batch ]);
       ("backend", [ Alcotest.test_case "name" `Quick (fun () ->
-          Alcotest.(check bool) "backend name is scalar or v128" true
-            (Nmsimd.backend_name = "scalar" || Nmsimd.backend_name = "v128")) ]) ]
+          Alcotest.(check bool) "backend name is scalar, fast or v128" true
+            (Nmsimd.backend_name = "scalar" || Nmsimd.backend_name = "fast"
+             || Nmsimd.backend_name = "v128")) ]) ]

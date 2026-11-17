@@ -161,10 +161,11 @@ and why byte-at-a-time loops are the expensive primitive (7.9 ns/op).
 Instead of waiting for the toolchain, P13 ships the *operations* as a library
 with the v128 module written and assembler-checked:
 
-* `lib/nmsimd` gives the OxCaml-shaped API with two backends: the extracted Coq
-  reference (`NmSimd.v` → `Nmsimd_ref`, the default) and the `v128` bindings
-  (`NMSIMD_BACKEND=v128`), so kernels can be written once against `Nmsimd` and
-  become fast the day the module links;
+* `lib/nmsimd` gives the OxCaml-shaped API with three backends: the extracted
+  Coq reference (`NmSimd.v` → `Nmsimd_ref`, the default and the proof), a
+  pure-OCaml native-word backend (`NMSIMD_BACKEND=fast`, byte-checked against
+  the model) and the `v128` bindings (`NMSIMD_BACKEND=v128`), so kernels can be
+  written once against `Nmsimd` and become fast the day the module links;
 * the reference backend is *proved*, not merely tested: the boolean laws, the
   whole-vector shift laws and zero-fill, the bit/lane round trips, the full
   lane-level equations (replace/extract, splat, wrapping `add32`/`sub32`,
@@ -177,9 +178,11 @@ with the v128 module written and assembler-checked:
   byte-for-byte against the direct kernels (`test_nmsimd` groups `ghash` and
   `aes`);
 * the cost of using them today is measured, not guessed, and printed by the
-  benchmark (native, `bench_aead`): one GHASH multiply through `Nmsimd.Int64x2`
-  costs 23.8 ms against 1.59 µs for the direct block, and a 256-byte AES batch
-  68.4 ms against 5.6 µs direct ([`NMSIMD.md`](NMSIMD.md) §6), which is why the shipped
+  benchmark (native, `bench_aead`): with the proved backend one GHASH multiply
+  through `Nmsimd.Int64x2` costs ~23–27 ms against ~1.6 µs for the direct block
+  and a 256-byte AES batch ~68–78 ms against ~6 µs; the native `fast` backend
+  cuts that to ~0.17–0.24 ms / ~0.4–0.8 ms (~65–150x vs direct,
+  [`NMSIMD.md`](NMSIMD.md) §6). Still far over the 10 % budget, so the shipped
   AES/GHASH kernels keep their direct `Int64` fast path and the abstraction is
   used where it is exact and tested rather than hot.
 

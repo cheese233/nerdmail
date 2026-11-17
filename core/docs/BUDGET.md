@@ -139,15 +139,15 @@ table GHASH behind the seal-only profile because it leaks the GHASH state
 through its table index. Net effect on the Worker path: 0.68 -> 11.5 MiB/s in
 the artifact (**17x**), 25 MiB in 2.17 s; on the client's constant-time path,
 0.68 -> 5.4 MiB/s (**8x**); natively 0.68 -> 21.3 (strict) / 36.2 (table).
-
-P13 added the 
-msimd library ([NMSIMD.md](NMSIMD.md)) and expressed the AES
+P13 added the `nmsimd` library ([NMSIMD.md](NMSIMD.md)) and expressed the AES
 batch and the GHASH multiply over its API.  That expression is **not** on the
-shipped path: with the only backend the toolchain can link (the extracted Coq
-model) one 256-byte AES batch costs 68.4 ms versus 5.6 us for the direct kernel,
-and one GHASH multiply 23.8 ms versus 1.59 us (12 254x / 15 018x).  Both numbers are printed by ench_aead (and by the WASI ench
-command) so the abstraction cost is tracked by the harness rather than by a
-note; see NMSIMD.md §6.  The shipped seal curve above is unchanged.
+shipped path: even with the new native `Nmsimd.Fast` backend, one 256-byte AES
+batch costs 0.4–0.8 ms (~0.3–0.65 MiB/s) versus ~6 us (~40 MiB/s) for the direct kernel, and one GHASH multiply
+0.17–0.24 ms versus ~1.6 us (~65–150x across runs); the proved scalar backend is far slower
+again (~68–78 ms / ~23–27 ms, ~12 000–15 000x).  All four numbers are printed by
+`bench_aead` (and by the WASI `bench` command) so the abstraction cost is
+tracked by the harness rather than by a note; see NMSIMD.md §6.  The shipped
+seal curve above is unchanged.
 ## 6. Open follow-ups
 
 1. **Measure the mKEM in the artifact.** `MKEM.md` §8 is native; `nmkem.wasm

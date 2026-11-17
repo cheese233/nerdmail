@@ -58,3 +58,31 @@ let of_words (ws : int list) : t =
   Nmsimd_ref.of_ws 32 ws
 
 let to_words (v : t) : int list = Nmsimd_ref.to_ws 32 v
+
+(* The 64-bit lane boundary (docs/NMSIMD.md §3): the model's [nat] lanes are
+   only sound to 32 bits, so [Int64x2]'s 64-bit conversions are OCaml [Int64]
+   here, expressed through the same bit list the backend stores.  Keeping them
+   in the backend (rather than in nmsimd.ml) lets the [fast] backend make them
+   O(1); this one is the reference and stays a list. *)
+let bits_of_int64 (x : int64) : bool list =
+  List.init 64 (fun i ->
+      Int64.equal (Int64.logand (Int64.shift_right_logical x i) 1L) 1L)
+
+let int64_of_bits (l : bool list) : int64 =
+  if List.length l <> 64 then invalid_arg "Nmsimd.Scalar: a lane needs 64 bits";
+  let rec go i acc = function
+    | [] -> acc
+    | b :: tl ->
+        go (i + 1)
+          (if b then Int64.logor acc (Int64.shift_left 1L i) else acc)
+          tl
+  in
+  go 0 0L l
+
+let of_u64_pair (lo : int64) (hi : int64) : t =
+  of_bits (bits_of_int64 lo @ bits_of_int64 hi)
+
+let to_u64_pair (v : t) : int64 * int64 =
+  let bits = to_bits v in
+  ( int64_of_bits (List.filteri (fun i _ -> i < 64) bits),
+    int64_of_bits (List.filteri (fun i _ -> i >= 64) bits) )

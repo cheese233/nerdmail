@@ -145,7 +145,7 @@ let run ?(sizes = sizes) ?(nmsimd = false) () =
           ~dst ~dst_off:0)
   in
   let simd_batch =
-    best_time ~target:0.05 ~max_iters:1 (fun () ->
+    best_time ~target:0.05 ~max_iters:50 (fun () ->
         let dst = Bytes.create 256 in
         Aes_bs.encrypt_blocks_simd ctx ~blocks:16 ~src:batch_src ~src_off:0
           ~dst ~dst_off:0)
@@ -158,14 +158,16 @@ let run ?(sizes = sizes) ?(nmsimd = false) () =
   let hpair = (0x66e94bd4ef8a2c3bL, 0x884cfa59ca342b2eL) in
   let xpair = (0L, 1L) in
   let simd_gmul =
-    best_time ~target:0.05 ~max_iters:2 (fun () ->
+    best_time ~target:0.05 ~max_iters:200 (fun () ->
         ignore (Aes_gcm.gmul_nmsimd hpair xpair))
   in
   let us t = t *. 1e6 in
+  let mibs bytes t = mib_of_bytes bytes /. t in
   Printf.printf
-    "256 B AES batch: direct %.1f us vs nmsimd %.0f us (%.0fx) | \
+    "256 B AES batch: direct %.1f us (%.1f MiB/s) vs nmsimd %.0f us (%.2f MiB/s) (%.0fx) | \
      GHASH multiply: direct %.2f us vs nmsimd %.1f us (%.0fx)\n%!"
-    (us direct_batch) (us simd_batch)
+    (us direct_batch) (mibs 256 direct_batch)
+    (us simd_batch) (mibs 256 simd_batch)
     (simd_batch /. direct_batch)
     (us direct_ghash) (us simd_gmul)
     (simd_gmul /. direct_ghash)
