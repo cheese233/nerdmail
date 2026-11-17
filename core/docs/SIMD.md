@@ -102,7 +102,7 @@ bash scripts/build-nmsimd-wat.sh                   # our real module: assembles,
 ```
 
 `scripts/build-nmsimd-wat.sh` prints the blocker for the actual library
-module (`wasi/nmsimd/nmsimd.wat`, 45 exports):
+module (`wasi/nmsimd/nmsimd.wat`, 30 exports):
 `Type mismatch when importing function camml_nmsimd_v128_logxor_lo … type (ref
 (exact $func.0)) is not a subtype of (ref $func.0)`.
 
@@ -141,7 +141,7 @@ and why byte-at-a-time loops are the expensive primitive (7.9 ns/op).
    The bridge decides the batch size (256 B per 16-block batch) and adds one
    extra pass over every byte (fact 1.3d).
 4. **A hand-written kernel.** `wasi/nmsimd/nmsimd.wat` is that kernel's ABI
-   surface today (45 exports, `caml_nmsimd_v128_*`, v128 instructions inside;
+   surface today (30 exports, `caml_nmsimd_v128_*`, v128 instructions inside;
    [`NMSIMD.md`](NMSIMD.md) §4). For AES-256 the natural shape is the same
    bitsliced layout as `aes_bs.ml` — SubBytes as v128 boolean gates, ShiftRows
    as byte shuffles, MixColumns as XOR/shift networks. For GHASH there is no

@@ -105,8 +105,8 @@ Exported: `logand`, `logor`, `logxor`, `logandnot`, `lognot` (lo+hi each),
 `replace32_{lo,hi}`, `add32`, `sub32`, `cmpeq32` (lo+hi), `add8` (lo+hi),
 `shuffle8` (lo, hi + 16 i32 indices, using `i8x16.swizzle` because
 `i8x16.shuffle` needs a literal index vector), and `shl`/`shr` (lo+hi,
-whole-vector logical shifts as `NmSimd.v` §5 states them). 45 symbols in total.
-The OCaml wrapper `lib/nmsimd/nmsimd_v128.ml` reassembles the pair, which *is*
+whole-vector logical shifts as `NmSimd.v` §5 states them). 30 exported symbols,
+listed by `scripts/build-nmsimd-wat.sh`.
 the staging bridge `docs/SIMD.md` §2.2 describes.
 
 `scripts/build-nmsimd-wat.sh` assembles the module with `wasm-as --enable-simd`,

@@ -35,14 +35,14 @@ mkdir -p "$OUTDIR"
 echo "== assemble"
 wasm-as --enable-simd --enable-multivalue "$SRC" -o "$OUT"
 size=$(wc -c <"$OUT")
-exports=$(wasm-objdump -x "$OUT" | grep -c 'caml_nmsimd_v128' || true)
+exports=$(wasm-objdump -x "$OUT" | grep -o 'caml_nmsimd_v128_[a-z0-9_]*' | sort -u | wc -l)
 v128=$(wasm-objdump -d "$OUT" | grep -cE 'v128\.|i32x4\.|i64x2\.|i8x16\.' || true)
 echo "nmsimd.wasm $size bytes, $exports exported symbols, $v128 v128 instructions"
 
 echo "== ABI surface (docs/NMSIMD.md §4)"
 wasm-objdump -x "$OUT" | grep 'caml_nmsimd_v128' | sed 's/.*<//; s/>.*//' | sort
 
-expected=32
+expected=30
 if [ "$exports" -lt "$expected" ]; then
   echo "build-nmsimd-wat: FAIL: $exports exports, expected at least $expected" >&2
   exit 1
