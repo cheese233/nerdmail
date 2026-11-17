@@ -58,3 +58,26 @@ val encrypt_block : ctx -> string -> string
 val transpose8 : Int64.t -> Int64.t
 (** The 8x8 bit-matrix transpose used by the load/store transposition.
     Exposed for the test that checks it against the bit-by-bit definition. *)
+val encrypt_batch_simd : ctx -> Nmsimd.Int64x2.t array -> unit
+(** [encrypt_batch_simd ctx v] encrypts one batch of 16 blocks on the
+    16-vector [Nmsimd.Int64x2] state: vector [k] ([k < 8]) holds plane [k] of
+    rows 0 and 1 in its lanes, vector [8 + k] holds plane [k] of rows 2 and 3.
+    SubBytes runs the 115-gate network twice (two rows per lane), ShiftRows is
+    [Nmsimd.Int8x16.shuffle], MixColumns is the bit-plane [xtime] network over
+    [Nmsimd.Int64x2], AddRoundKey is a vector [logxor].  This is the
+    backend-agnostic expression of the kernel of {!encrypt_batch}; the two are
+    byte-identical (test/unit/test_nmsimd.ml, group ["aes"]). *)
+
+val encrypt_blocks_simd :
+  ctx ->
+  blocks:int ->
+  src:string ->
+  src_off:int ->
+  dst:Bytes.t ->
+  dst_off:int ->
+  unit
+(** {!encrypt_blocks} evaluated with {!encrypt_batch_simd}.  Same arguments,
+    same byte-for-byte output, same [Invalid_argument] conditions.  It is not
+    the default path: with the only backend this toolchain can link (the
+    extracted Coq model) it is orders of magnitude slower, and the v128
+    backend is blocked upstream (docs/NMSIMD.md §6, docs/SIMD.md §2). *)

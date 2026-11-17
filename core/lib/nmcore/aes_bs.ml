@@ -1058,6 +1058,288 @@ let encrypt_batch (c : ctx) (w : Int64.t array) =
   Array.unsafe_set w 30 !q36;
   Array.unsafe_set w 31 !q37
 
+
+(* ------------------------------------------------------------------ *)
+(* The same kernel over the nmsimd API (P13)                          *)
+(* ------------------------------------------------------------------ *)
+
+(** [sbox_planes a0 .. a7] is the 115-gate Boyar-Peralta AES S-box applied
+    to the eight bit-planes of one row.  It is the scalar circuit of
+    {!encrypt_batch} transcribed once over {!Nmsimd.Int64x2}: the two lanes
+    are two rows of the batch, so one application serves two rows, and every
+    gate is one [v128] op under the v128 backend (docs/NMSIMD.md Â§6).
+
+    This is the backend-agnostic form of SubBytes.  The default path keeps
+    the direct [Int64] circuit below, because with the only backend this
+    toolchain can link (the extracted Coq model) the abstraction is orders of
+    magnitude slower (docs/NMSIMD.md Â§6); the two are proved byte-identical by
+    test/unit/test_nmsimd.ml. *)
+let sbox_planes
+    (a0 : Nmsimd.Int64x2.t) (a1 : Nmsimd.Int64x2.t) (a2 : Nmsimd.Int64x2.t)
+    (a3 : Nmsimd.Int64x2.t) (a4 : Nmsimd.Int64x2.t) (a5 : Nmsimd.Int64x2.t)
+    (a6 : Nmsimd.Int64x2.t) (a7 : Nmsimd.Int64x2.t) =
+  let ( ^^ ) = Nmsimd.Int64x2.logxor in
+  let ( &&& ) = Nmsimd.Int64x2.logand in
+let x0 = a7 and x1 = a6 and x2 = a5 and x3 = a4 in
+let x4 = a3 and x5 = a2 and x6 = a1 and x7 = a0 in
+(* top linear transformation *)
+let y14 = x3 ^^ x5 in
+let y13 = x0 ^^ x6 in
+let y9 = x0 ^^ x3 in
+let y8 = x0 ^^ x5 in
+let t0 = x1 ^^ x2 in
+let y1 = t0 ^^ x7 in
+let y4 = y1 ^^ x3 in
+let y12 = y13 ^^ y14 in
+let y2 = y1 ^^ x0 in
+let y5 = y1 ^^ x6 in
+let y3 = y5 ^^ y8 in
+let t1 = x4 ^^ y12 in
+let y15 = t1 ^^ x5 in
+let y20 = t1 ^^ x1 in
+let y6 = y15 ^^ x7 in
+let y10 = y15 ^^ t0 in
+let y11 = y20 ^^ y9 in
+let y7 = x7 ^^ y11 in
+let y17 = y10 ^^ y11 in
+let y19 = y10 ^^ y8 in
+let y16 = t0 ^^ y11 in
+let y21 = y13 ^^ y16 in
+let y18 = x0 ^^ y16 in
+(* non-linear section *)
+let t2 = y12 &&& y15 in
+let t3 = y3 &&& y6 in
+let t4 = t3 ^^ t2 in
+let t5 = y4 &&& x7 in
+let t6 = t5 ^^ t2 in
+let t7 = y13 &&& y16 in
+let t8 = y5 &&& y1 in
+let t9 = t8 ^^ t7 in
+let t10 = y2 &&& y7 in
+let t11 = t10 ^^ t7 in
+let t12 = y9 &&& y11 in
+let t13 = y14 &&& y17 in
+let t14 = t13 ^^ t12 in
+let t15 = y8 &&& y10 in
+let t16 = t15 ^^ t12 in
+let t17 = t4 ^^ t14 in
+let t18 = t6 ^^ t16 in
+let t19 = t9 ^^ t14 in
+let t20 = t11 ^^ t16 in
+let t21 = t17 ^^ y20 in
+let t22 = t18 ^^ y19 in
+let t23 = t19 ^^ y21 in
+let t24 = t20 ^^ y18 in
+let t25 = t21 ^^ t22 in
+let t26 = t21 &&& t23 in
+let t27 = t24 ^^ t26 in
+let t28 = t25 &&& t27 in
+let t29 = t28 ^^ t22 in
+let t30 = t23 ^^ t24 in
+let t31 = t22 ^^ t26 in
+let t32 = t31 &&& t30 in
+let t33 = t32 ^^ t24 in
+let t34 = t23 ^^ t33 in
+let t35 = t27 ^^ t33 in
+let t36 = t24 &&& t35 in
+let t37 = t36 ^^ t34 in
+let t38 = t27 ^^ t36 in
+let t39 = t29 &&& t38 in
+let t40 = t25 ^^ t39 in
+let t41 = t40 ^^ t37 in
+let t42 = t29 ^^ t33 in
+let t43 = t29 ^^ t40 in
+let t44 = t33 ^^ t37 in
+let t45 = t42 ^^ t41 in
+let z0 = t44 &&& y15 in
+let z1 = t37 &&& y6 in
+let z2 = t33 &&& x7 in
+let z3 = t43 &&& y16 in
+let z4 = t40 &&& y1 in
+let z5 = t29 &&& y7 in
+let z6 = t42 &&& y11 in
+let z7 = t45 &&& y17 in
+let z8 = t41 &&& y10 in
+let z9 = t44 &&& y12 in
+let z10 = t37 &&& y3 in
+let z11 = t33 &&& y4 in
+let z12 = t43 &&& y13 in
+let z13 = t40 &&& y5 in
+let z14 = t29 &&& y2 in
+let z15 = t42 &&& y9 in
+let z16 = t45 &&& y14 in
+let z17 = t41 &&& y8 in
+(* bottom linear transformation *)
+let t46 = z15 ^^ z16 in
+let t47 = z10 ^^ z11 in
+let t48 = z5 ^^ z13 in
+let t49 = z9 ^^ z10 in
+let t50 = z2 ^^ z12 in
+let t51 = z2 ^^ z5 in
+let t52 = z7 ^^ z8 in
+let t53 = z0 ^^ z3 in
+let t54 = z6 ^^ z7 in
+let t55 = z16 ^^ z17 in
+let t56 = z12 ^^ t48 in
+let t57 = t50 ^^ t53 in
+let t58 = z4 ^^ t46 in
+let t59 = z3 ^^ t54 in
+let t60 = t46 ^^ t57 in
+let t61 = z14 ^^ t57 in
+let t62 = t52 ^^ t58 in
+let t63 = t49 ^^ t58 in
+let t64 = z4 ^^ t59 in
+let t65 = t61 ^^ t62 in
+let t66 = z1 ^^ t63 in
+let s0 = t59 ^^ t63 in
+let s6 = t56 ^^ Nmsimd.Int64x2.lognot t62 in
+let s7 = t48 ^^ Nmsimd.Int64x2.lognot t60 in
+let t67 = t64 ^^ t65 in
+let s3 = t53 ^^ t66 in
+let s4 = t51 ^^ t66 in
+let s5 = t47 ^^ t65 in
+let s1 = t64 ^^ Nmsimd.Int64x2.lognot s3 in
+let s2 = t55 ^^ Nmsimd.Int64x2.lognot t67 in
+  (s7, s6, s5, s4, s3, s2, s1, s0)
+
+(** ShiftRows as a byte permutation of the 16 bytes of the vector: lane 0 is
+    row [2r], lane 1 row [2r+1]; row [r] is "rotate right by [16r] bits",
+    which is a rotation of that row's eight bytes by [2r].  WebAssembly's
+    [i8x16.shuffle] is exactly the primitive for this. *)
+let shuffle01 = [| 0; 1; 2; 3; 4; 5; 6; 7; 10; 11; 12; 13; 14; 15; 8; 9 |]
+let shuffle23 = [| 4; 5; 6; 7; 0; 1; 2; 3; 14; 15; 8; 9; 10; 11; 12; 13 |]
+
+(** Exchange the two 64-bit lanes (one [i8x16.shuffle]). *)
+let swap_lanes = [| 8; 9; 10; 11; 12; 13; 14; 15; 0; 1; 2; 3; 4; 5; 6; 7 |]
+
+(** Pack the 32-word plane state into 16 vectors: vector [k] ([k < 8]) holds
+    plane [k] of rows 0 and 1 in its two lanes; vector [8 + k] holds plane
+    [k] of rows 2 and 3. *)
+let vectors_of_words (w : Int64.t array) : Nmsimd.Int64x2.t array =
+  Array.init 16 (fun k ->
+      if k < 8 then Nmsimd.Int64x2.of_uint64_pair w.(k) w.(8 + k)
+      else Nmsimd.Int64x2.of_uint64_pair w.(8 + k) w.(16 + k))
+
+(** Inverse of {!vectors_of_words}: write the 32 plane words back. *)
+let words_of_vectors (v : Nmsimd.Int64x2.t array) (w : Int64.t array) : unit =
+  for k = 0 to 7 do
+    let lo, hi = Nmsimd.Int64x2.to_uint64_pair v.(k) in
+    w.(k) <- lo;
+    w.(8 + k) <- hi
+  done;
+  for k = 8 to 15 do
+    let lo, hi = Nmsimd.Int64x2.to_uint64_pair v.(k) in
+    w.(8 + k) <- lo;
+    w.(16 + k) <- hi
+  done
+
+(** Encrypt one batch of 16 blocks on the {!Nmsimd.Int64x2} state.
+
+    SubBytes is applied to two rows at a time (the 115-gate network run twice
+    instead of four times), ShiftRows is an [Int8x16.shuffle] of each vector,
+    MixColumns is the bit-plane [xtime] network with the lane swap done by a
+    second shuffle, and AddRoundKey is a vector [logxor] against the
+    precomputed bitsliced round key.  Every operation is one call of the
+    [nmsimd] API, so the same source is the kernel under any backend. *)
+let encrypt_batch_simd (c : ctx) (v : Nmsimd.Int64x2.t array) : unit =
+  let module X2 = Nmsimd.Int64x2 in
+  let module X8 = Nmsimd.Int8x16 in
+  let rk = c.rk in
+  let key i o =
+    if i < 8 then X2.of_uint64_pair rk.(o + i) rk.(o + 8 + i)
+    else X2.of_uint64_pair rk.(o + 8 + i) rk.(o + 16 + i)
+  in
+  let xor = X2.logxor in
+  let swap x = X8.shuffle swap_lanes x in
+  let dup_lane0 x = X2.replace_lane x 1 (X2.extract_lane x 0) in
+  let xtime (u : Nmsimd.Int64x2.t array) : Nmsimd.Int64x2.t array =
+    [| u.(7); xor u.(0) u.(7); u.(1); xor u.(2) u.(7);
+       xor u.(3) u.(7); u.(4); u.(5); u.(6) |]
+  in
+  let blend a b = X2.replace_lane a 1 (X2.extract_lane b 0) in
+  let add_round_key o =
+    for i = 0 to 15 do
+      v.(i) <- xor v.(i) (key i o)
+    done
+  in
+  add_round_key 0;
+  for round = 1 to rounds do
+    (* SubBytes: rows 0/1 then rows 2/3, one network application each. *)
+    let s0, s1, s2, s3, s4, s5, s6, s7 =
+      sbox_planes v.(0) v.(1) v.(2) v.(3) v.(4) v.(5) v.(6) v.(7)
+    in
+    v.(0) <- s0; v.(1) <- s1; v.(2) <- s2; v.(3) <- s3;
+    v.(4) <- s4; v.(5) <- s5; v.(6) <- s6; v.(7) <- s7;
+    let s0, s1, s2, s3, s4, s5, s6, s7 =
+      sbox_planes v.(8) v.(9) v.(10) v.(11) v.(12) v.(13) v.(14) v.(15)
+    in
+    v.(8) <- s0; v.(9) <- s1; v.(10) <- s2; v.(11) <- s3;
+    v.(12) <- s4; v.(13) <- s5; v.(14) <- s6; v.(15) <- s7;
+    (* ShiftRows *)
+    for i = 0 to 7 do v.(i) <- X8.shuffle shuffle01 v.(i) done;
+    for i = 8 to 15 do v.(i) <- X8.shuffle shuffle23 v.(i) done;
+    if round < rounds then begin
+      (* MixColumns: t = a0^a1^a2^a3, per-plane [xtime] of a_r ^ a_{r+1}. *)
+      let sa = Array.init 8 (fun p -> xor v.(p) (swap v.(p))) in
+      let sb = Array.init 8 (fun p -> xor v.(8 + p) (swap v.(8 + p))) in
+      let d = Array.init 8 (fun p -> xor (swap v.(p)) v.(8 + p)) in
+      let e = Array.init 8 (fun p -> xor (swap v.(8 + p)) v.(p)) in
+      let u1 = Array.map dup_lane0 d in
+      let u3 = Array.map dup_lane0 e in
+      let w0 = xtime sa and w1 = xtime u1 in
+      let w2 = xtime sb and w3 = xtime u3 in
+      for p = 0 to 7 do
+        let tt = xor sa.(p) sb.(p) in
+        v.(p) <- xor (xor v.(p) tt) (blend w0.(p) w1.(p));
+        v.(8 + p) <- xor (xor v.(8 + p) tt) (blend w2.(p) w3.(p))
+      done
+    end;
+    add_round_key (round * 32)
+  done
+
+(** [encrypt_blocks_simd] is {!encrypt_blocks} with the {!Nmsimd} kernel.  It
+    is byte-for-byte identical (test/unit/test_nmsimd.ml, group ["aes"]) and
+    is the reference for the backend-agnostic expression; it is not the
+    default path because the only backend this toolchain can link today is
+    the extracted Coq model (docs/NMSIMD.md Â§6). *)
+let encrypt_blocks_simd (c : ctx) ~(blocks : int) ~(src : string)
+    ~(src_off : int) ~(dst : Bytes.t) ~(dst_off : int) : unit =
+  if blocks < 1 then
+    invalid_arg "Aes_bs.encrypt_blocks_simd: blocks must be >= 1";
+  if src_off < 0 || dst_off < 0 then
+    invalid_arg "Aes_bs.encrypt_blocks_simd: negative offset";
+  let need = blocks * block_size in
+  if src_off + need > String.length src then
+    invalid_arg "Aes_bs.encrypt_blocks_simd: source too short";
+  if dst_off + need > Bytes.length dst then
+    invalid_arg "Aes_bs.encrypt_blocks_simd: destination too short";
+  let w = Array.make 32 0L in
+  let full = blocks / blocks_per_batch in
+  for g = 0 to full - 1 do
+    let off = src_off + (g * blocks_per_batch * block_size) in
+    for i = 0 to 31 do w.(i) <- 0L done;
+    load16 src off w;
+    let v = vectors_of_words w in
+    encrypt_batch_simd c v;
+    words_of_vectors v w;
+    store16 w dst (dst_off + (g * blocks_per_batch * block_size))
+  done;
+  let tail = blocks - (full * blocks_per_batch) in
+  if tail > 0 then begin
+    let pad = Bytes.make (blocks_per_batch * block_size) '\000' in
+    let tail_off = src_off + (full * blocks_per_batch * block_size) in
+    Bytes.blit_string src tail_off pad 0 (tail * block_size);
+    for i = 0 to 31 do w.(i) <- 0L done;
+    load16 (Bytes.unsafe_to_string pad) 0 w;
+    let v = vectors_of_words w in
+    encrypt_batch_simd c v;
+    words_of_vectors v w;
+    let out = Bytes.make (blocks_per_batch * block_size) '\000' in
+    store16 w out 0;
+    Bytes.blit out 0 dst (dst_off + (full * blocks_per_batch * block_size))
+      (tail * block_size)
+  end
+
 (* ------------------------------------------------------------------ *)
 (* Public block API                                                    *)
 (* ------------------------------------------------------------------ *)

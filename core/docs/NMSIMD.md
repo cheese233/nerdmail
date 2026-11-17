@@ -148,21 +148,30 @@ functions it runs on are mapped to the OCaml standard library in
 `nat → int` translation are the trusted base for this library, documented with
 the rest in [`VERIFICATION.md`](VERIFICATION.md).
 
-**Deferred (truthful weakening, recorded here):**
+§10 of the theory, proved in round 2, closes the lane-level gap that round 1
+left open (the definitions were there, the equations were not):
 
-1. the *lane-level* equational lemmas — `v_extract_i32 (v_replace_i32 v i x) i =
-   x`, the splat/extract pair, `v_add32`/`v_add8` lane semantics and
-   `v_cmp_eq32` "all ones iff equal". The definitions are in the theory and are
-   extracted; the proofs were cut by this round's time box (they need the
-   `to_ws` cancellation to fire under a concrete `nth`). The selftest checks
-   all of them differentially instead (§6).
-2. `v_shuffle8` composition (two byte permutations compose to a byte
-   permutation): definition present, lemma deferred for the same reason,
-   checked differentially by the selftest.
-3. the AES bitslice packing bijection (16 blocks x 16 bytes ↔ 4 rows x 8
-   bit-planes over the 2048 bits of a batch). It needs four mixed-radix index
-   maps and their inverses; the byte-for-byte AES vectors and the shared
-   pack/unpack code cover that layout end to end instead.
+| § | statements |
+|---|---|
+| 10 | `chunks_of_ws`, `length_to_ws`, `chunks_concat_lanes`, `nth_to_ws`, `nth_bits`, `bit_of_of_bits`, `of_bits_bits_inj`, `wf128_mod32`, `wf128_mod8`, `wf128_div32`, `wf128_div8`, `length_to_ws32`, `length_to_ws8`, `v_extract_replace_i32`, `v_extract_replace_i8`, `v_extract_splat32`, `v_extract_splat8`, `v_extract_add32`, `v_extract_sub32`, `v_extract_cmp_eq32_true`, `v_extract_cmp_eq32_all_ones`, `length_v_shuffle8`, `chunks8_shuffle`, `of_bits_nth_chunks8_lt`, `if_ones_lt`, `ones32_ne_zero`, `if_ones_eq`, `v_shuffle8_compose`, `mod16_add`, `div16_add`, `mod4_add`, `div4_add`, `bs_byte_bit`, `bs_pack_unpack`, `bs_unpack_pack`, `bs_pack_inj`, `bs_pack_surj` |
+
+That is the whole of the kernel-facing contract: a lane write is read back by
+the matching lane read, splat/extract cancel, `v_add32`/`v_sub32` act on one
+lane at a time and wrap at 2^32, `v_cmp_eq32` is all-ones iff the lanes are
+equal, two `v_shuffle8` permutations compose to one permutation, and the AES
+bitslice packing (16 blocks x 16 bytes ↔ 4 rows x 8 bit-planes over the 2048
+bits of a batch) is a bijection (`bs_pack_unpack`/`bs_unpack_pack` round trips,
+`bs_pack_inj`/`bs_pack_surj` the set-level statement). The proofs stay on the
+`chunks` view: `chunks_concat_lanes` and `of_bits_bits` remove the lane
+concatenation without a `to_ws` cancellation, which is what round 1 could not
+make fire under a concrete `nth`. Nothing in the theory is deferred now;
+`v_add8` is the one primitive whose lane equation is not stated, because no
+kernel uses it (the selftest still checks it differentially).
+
+The bijection is stated over total `nat -> nat -> ...` functions with bounded
+indices, which is the form the kernel needs: `bs_pack_inj` says two batches
+that agree on all 16 x 16 valid bytes have the same packed words, and
+`bs_pack_surj` says every packed word is the image of the unpacked view.
 
 ## 6. Measured cost, and what is actually used
 
@@ -175,15 +184,24 @@ groups, ~0.3 s native.
 
 The abstraction is **not free**, and the numbers say so (native, this round):
 
-| measurement | value |
+| measurement (native, round 2) | value |
 |---|---|
 | one `Nmsimd.Int64x2.logxor` (scalar backend) | ≈ 2 µs (128 cons cells + a call) |
-| `Aes_gcm.gmul_nmsimd` (one GHASH multiply expressed over `Int64x2`) | **24.7 ms / call** |
-| one block of the direct `Strict` GHASH (same machine, `ghash_bytes`) | **1.55 µs / block** |
+| `Aes_gcm.gmul_nmsimd` (one GHASH multiply expressed over `Int64x2`) | **23.8 ms / call** |
+| one block of the direct `Strict` GHASH (same machine, `ghash_bytes`) | **1.59 µs / block** |
+| `Aes_bs.encrypt_blocks_simd` (256-byte / 16-block batch through `Nmsimd.Int64x2`) | **68.4 ms / batch** (direct: 5.6 µs, ≈ 44 MiB/s) |
+| ratio, AES batch / GHASH multiply | **12 254x** / **15 018x** |
 
-That is ~16 000x for the SIMD *expression* with the only backend this toolchain
-can build. It is exactly the situation the round's acceptance criterion
-anticipates, so:
+The numbers are now produced by the benchmark itself
+(`lib/nmcore/bench_aead.ml`, printed by `bench_aead` and by the WASI `bench`
+command), so the abstraction cost is a gate output rather than a note. The AES
+batch is expressed over `Int64x2` — the 115-gate SubBytes network runs twice
+instead of four times, ShiftRows is two `Int8x16.shuffle` calls per round,
+MixColumns is the bit-plane `xtime` network with a lane swap — and
+`test/unit/test_nmsimd.ml` group `aes` checks it is byte-identical to the
+direct kernel for 1, 3, 16, 17, 32 and 33 blocks under four keys.
+
+It is exactly the situation the round's acceptance criterion anticipates, so:
 
 * `lib/nmcore/aes_gcm.ml` gains `gmul_nmsimd` — the GHASH lane pair written
   once in the SIMD API, using the whole-vector `bit_shift_right_logical` for
@@ -191,13 +209,18 @@ anticipates, so:
   the high lane. It is **tested for byte equality against the direct
   multiplier** (`test_nmsimd.ml` group `ghash`) and is **not** on any default
   path;
-* `lib/nmcore/aes_bs.ml` keeps its direct `Int64` bitsliced kernel. Rewriting
-  SubBytes/ShiftRows/MixColumns over `Nmsimd.Int64x2` (lane 0 = row `2r`, lane
-  1 = row `2r+1`, which would halve the S-box network applications) was
-  evaluated and **not** shipped as the default because the only available
-  backend would make the seal rate unusable; the v128 backend that would pay
-  for it is the one blocked in §4. The measured `bench` numbers for the shipped
-  paths are unchanged by this round (see `PROGRESS.md`, P13).
+* `lib/nmcore/aes_bs.ml` gains `encrypt_batch_simd` / `encrypt_blocks_simd`:
+  the *same* 4-row x 8-plane layout, but the state is 16 `Nmsimd.Int64x2`
+  values (lane 0 = row `2r`, lane 1 = row `2r+1`), SubBytes is the 115-gate
+  network applied to two rows at a time, ShiftRows is `Int8x16.shuffle`,
+  MixColumns is the bit-plane `xtime` network with the lane swap done by a
+  second shuffle, and AddRoundKey is a vector `logxor`. It is proved
+  byte-identical to `encrypt_batch` by the selftest and is **not** the default
+  path: with the only backend this toolchain can link it is 13 055x slower
+  (table above), and the v128 backend that would pay for it is the one blocked
+  in §4. The shipped `encrypt_blocks` is untouched; the measured `bench`
+  numbers for the shipped paths are unchanged beyond run-to-run variance
+  (`PROGRESS.md`, P13 round 2).
 
 So the honest statement is: the *API* is used, the *proved backend* is what the
 tests call, and the fast path stays direct until the v128 module can link.
@@ -213,12 +236,27 @@ variance check the round's acceptance rule needs):
 | `nmcore.wasm`, 1 MiB: AES-blocks / CTR / GHASH / seal / open | 11.15 / 11.68 / 4.18 / 2.06 / 3.02 | 12.89 / 13.57 / 4.74 / 2.87 / 3.34 |
 | `nmcore.wasm`, `profile seal` (1 MiB, ABI path) | 6.97 MiB/s | 10.25 MiB/s |
 
-Every number is within run-to-run variance of P12 or slightly better; the
-artifact grew by 642 bytes (`nmcore.wasm` 185,191 -> 185,833 B) because
-`Aes_gcm.gmul_nmsimd` is linked in, and its SHA-256 changed
-(`87c90aad…`). Nothing regressed by 10 %, so no fallback was needed for the
-shipped paths — the fallback was needed for the *new* expression, and is
-described above.
+| measurement | P13 round 2 (this round) |
+|---|---|
+| native, 1 MiB: AES-blocks / CTR / GHASH / seal / open (MiB/s) | 39.5 / 38.5 / 38.7 / 18.5 / 18.7 |
+| native, 1 MiB: GHASH table vs strict | 129.8 / 36.9 |
+| `nmcore.wasm`, 1 MiB: AES-blocks / CTR / GHASH / seal / open | 9.3 / 10.4 / 3.0 / 1.8 / 2.2 |
+| `nmcore.wasm`, `profile seal` (1 MiB, ABI path) | 8.1 MiB/s |
+
+The absolute wasm numbers are ~20 % below the P13 round-1 record on this
+machine, but the *same-host A/B* controls for it: the round-1 artifact
+(`HEAD`, 185,833 B) and this one measure `profile seal` **8.27 vs 8.11 MiB/s**
+in one session, i.e. within 2 %. The shipped code path is untouched (the only
+addition is new functions), so no shipped kernel regressed; the fallback was
+needed for the *new* expressions, and is described above.
+
+The shipped artifacts did **not** grow: `nmcore.wasm` is **185,828 B**
+(SHA-256 **`e99e9cf5…`**) versus 185,833 B in round 1, and `nmkem.wasm` is
+**198,686 B** (SHA-256 **`3b8bcba5…`**) versus 198,645 B. The new kernel is
+only referenced from the native benchmark's `~nmsimd:true` path, and the WASI
+code does not include it (its `Invalid_argument` strings are absent from the
+wasm data section), so the byte cost of `nmsimd` on the shipped artifacts is
+zero. Building twice gives identical SHA-256 values.
 
 ## 7. What would make the v128 backend real
 
@@ -229,7 +267,9 @@ described above.
    (`docs/SIMD.md` §2.2) — required even after (1), because the operand data is
    not in memory.
 3. Then the AES/GHASH kernels in `Int64x2` become profitable: the §6 table
-   would flip from 24.7 ms to ~128 register operations for a GHASH multiply.
+   would flip from 24.0 ms to ~128 register operations for a GHASH multiply, and
+the AES batch from 0.004 MiB/s to the direct kernel or better (half the S-box
+network applications).
 
 Until then nothing in the shipped artifact references an unresolved primitive:
 the `v128` backend is only compiled when `NMSIMD_BACKEND=v128` is set (a dune

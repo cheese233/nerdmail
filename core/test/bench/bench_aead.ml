@@ -24,4 +24,4 @@ let sizes_of_argv () =
           exit 2)
   | _ -> None
 
-let () = Nmcore.Bench_aead.main ?sizes:(sizes_of_argv ()) ()
+let () = Nmcore.Bench_aead.main ?sizes:(sizes_of_argv ()) ~nmsimd:true ()

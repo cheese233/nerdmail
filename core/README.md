@@ -7,7 +7,7 @@ phases (P0–P12) are complete; this repository is the deliverable.
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
 lib/nmverified_ocaml/  extracted OCaml, checked in (generated)
-lib/nmsimd/            128-bit SIMD primitives (OxCaml-shaped: `Int64x2`, `Int32x4`,`n                      `Int8x16`) with a proved scalar backend and a v128 ABI
+lib/nmsimd/            128-bit SIMD primitives (OxCaml-shaped: `Int64x2`, `Int32x4`, `Int8x16`) with a proved scalar backend and a v128 ABI
 lib/nmcore/            primitives: hash, KDF, AES-256-GCM, X25519, Ed25519,
                        ML-KEM-768, mMLKEM768-X25519
 lib/nmcbor/            deterministic CBOR
@@ -48,8 +48,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 185,833 B | `87c90aad91909dc2034b7f15ca060b092c80bd7b33966441dfa6e6e60ef6763d` |
-| `dist/nmkem.wasm` — full-profile client KEM | 198,645 B | `b34271dae53754ffdb83dfd0471b094e3b3bdba8a816f44839b34031e71f3806` |
+| `dist/nmcore.wasm` — seal-only Worker command | 185,828 B | `e99e9cf57435df6e77bbd95fd6b2ae923084326ec6e9d457139f5f12229c0282` |
+| `dist/nmkem.wasm` — full-profile client KEM | 198,686 B | `3b8bcba5dee5e2f67af61e9326f731d826531a8f45e4555cd8b6295f0e1c08f6` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by

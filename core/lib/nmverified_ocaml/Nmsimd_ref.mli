@@ -76,3 +76,7 @@ val v_splat8 : word -> coq_Vec128
 val v_add8 : coq_Vec128 -> coq_Vec128 -> coq_Vec128
 
 val v_shuffle8 : int list -> coq_Vec128 -> coq_Vec128
+
+val bs_word : (int -> int -> int) -> int -> int -> int -> bool
+
+val bs_byte : (int -> int -> int -> bool) -> int -> int -> int

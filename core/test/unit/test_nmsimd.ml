@@ -13,8 +13,10 @@
    Coverage: all boolean operations, whole-vector and per-lane shifts, byte and
    32-bit lane arithmetic and comparisons, lane extraction/insertion, byte
    shuffles (including the composition of two shuffles), the edge vectors
-   (all-zero, all-ones, alternating, lane boundaries) and the AES bitslice
-   layout pack/unpack round trip of docs/AEAD.md §6. *)
+   (all-zero, all-ones, alternating, lane boundaries), the AES bitslice
+   layout pack/unpack round trip of docs/AEAD.md §6, the GHASH lane pair, and
+   the whole AES batch kernel (`Aes_bs.encrypt_blocks_simd`) against the direct
+   bitslice. 11 groups. *)
 
 let name = "nmsimd"
 
@@ -417,6 +419,42 @@ let test_ghash_lane_pair () =
       Alcotest.(check int64) "gmul_nmsimd hi" hi dhi)
     xs
 
+
+(* ---------------------------------------------------------------- *)
+(* 9. AES batch over Int64x2 (lib/nmcore/aes_bs.ml)                 *)
+(* ---------------------------------------------------------------- *)
+
+(* The backend-agnostic AES kernel must produce exactly the bytes of the
+   direct Int64 bitslice.  Every batch length is exercised (full batches,
+   a padded tail, and the single-block path). *)
+let check_aes_batch blocks key =
+  let c = Nmcore.Aes_bs.init ~key in
+  let src = String.init (blocks * 16) (fun i ->
+      Char.chr (((i * 13) + (blocks * 7) + 5) land 0xFF))
+  in
+  let direct = Bytes.create (blocks * 16) in
+  let simd = Bytes.create (blocks * 16) in
+  Nmcore.Aes_bs.encrypt_blocks c ~blocks ~src ~src_off:0
+    ~dst:direct ~dst_off:0;
+  Nmcore.Aes_bs.encrypt_blocks_simd c ~blocks ~src ~src_off:0
+    ~dst:simd ~dst_off:0;
+  Alcotest.(check string) "aes simd == direct" (Bytes.to_string direct)
+    (Bytes.to_string simd)
+
+let test_aes_batch () =
+  let keys =
+    [ String.init 32 (fun i -> Char.chr (i * 7 + 3));
+      String.init 32 (fun i -> Char.chr ((i * 29 + 11) land 0xFF));
+      String.init 32 (fun _ -> '\x00');
+      String.init 32 (fun _ -> '\xFF') ]
+  in
+  List.iter
+    (fun key ->
+      List.iter
+        (fun n -> check_aes_batch n key)
+        [ 1; 3; 16; 17; 32; 33 ])
+    keys
+
 let () =
   Alcotest.run name
     [ ("boolean", [ Alcotest.test_case "all vectors" `Quick test_boolean ]);
@@ -428,6 +466,7 @@ let () =
       ("shuffle", [ Alcotest.test_case "permutations" `Quick test_shuffle ]);
       ("layout", [ Alcotest.test_case "bitslice round trip" `Quick test_layout ]);
       ("ghash", [ Alcotest.test_case "lane pair" `Quick test_ghash_lane_pair ]);
+      ("aes", [ Alcotest.test_case "batch == direct" `Quick test_aes_batch ]);
       ("backend", [ Alcotest.test_case "name" `Quick (fun () ->
           Alcotest.(check bool) "backend name is scalar or v128" true
             (Nmsimd.backend_name = "scalar" || Nmsimd.backend_name = "v128")) ]) ]

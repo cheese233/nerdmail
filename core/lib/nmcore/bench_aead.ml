@@ -54,7 +54,7 @@ let rate ~bytes per_call =
 (** The table, printed to stdout.  [?sizes] overrides the default size list;
     both the native harness and the `bench` WASI command accept explicit sizes
     on the command line (docs/BUDGET.md uses that for the 10 KiB/100 KiB rows). *)
-let run ?(sizes = sizes) () =
+let run ?(sizes = sizes) ?(nmsimd = false) () =
   let key = String.init 32 (fun i -> Char.chr ((i * 37 + 11) land 0xff)) in
   let nonce = String.init 12 (fun i -> Char.chr ((i * 13 + 7) land 0xff)) in
   let aad = "nm/v3/bench/aead" in
@@ -127,7 +127,49 @@ let run ?(sizes = sizes) () =
     (rate ~bytes:n table_ghash)
     (rate ~bytes:n strict_ghash)
     (rate ~bytes:n table_seal)
-    (rate ~bytes:n strict_seal)
+    (rate ~bytes:n strict_seal);
+
+  (* P13: the same kernels expressed over the nmsimd API.  Off by default: the
+     scalar backend makes one call take milliseconds (24 ms per GHASH
+     multiply, 256 B of AES per ~5 ms), which would dominate the run and
+     perturb the timings that follow it in the WASI `bench` command.  The
+     native harness passes [~nmsimd:true] so the abstraction cost is still a
+     harness output rather than a hand note (docs/NMSIMD.md §6,
+     docs/BUDGET.md §4). *)
+  if nmsimd then begin
+  let batch_src = String.make 256 'B' in
+  let direct_batch =
+    best_time ~target:0.05 ~max_iters:2000 (fun () ->
+        let dst = Bytes.create 256 in
+        Aes_bs.encrypt_blocks ctx ~blocks:16 ~src:batch_src ~src_off:0
+          ~dst ~dst_off:0)
+  in
+  let simd_batch =
+    best_time ~target:0.05 ~max_iters:1 (fun () ->
+        let dst = Bytes.create 256 in
+        Aes_bs.encrypt_blocks_simd ctx ~blocks:16 ~src:batch_src ~src_off:0
+          ~dst ~dst_off:0)
+  in
+  let one_block = String.make 16 'C' in
+  let direct_ghash =
+    best_time ~target:0.05 ~max_iters:2000 (fun () ->
+        Aes_gcm.ghash_bytes ~ghash:Aes_gcm.Strict ~h ~aad:"" ~ct:one_block ())
+  in
+  let hpair = (0x66e94bd4ef8a2c3bL, 0x884cfa59ca342b2eL) in
+  let xpair = (0L, 1L) in
+  let simd_gmul =
+    best_time ~target:0.05 ~max_iters:2 (fun () ->
+        ignore (Aes_gcm.gmul_nmsimd hpair xpair))
+  in
+  let us t = t *. 1e6 in
+  Printf.printf
+    "256 B AES batch: direct %.1f us vs nmsimd %.0f us (%.0fx) | \
+     GHASH multiply: direct %.2f us vs nmsimd %.1f us (%.0fx)\n%!"
+    (us direct_batch) (us simd_batch)
+    (simd_batch /. direct_batch)
+    (us direct_ghash) (us simd_gmul)
+    (simd_gmul /. direct_ghash)
+  end
 
 (** Native entry point used by test/bench/bench_aead.ml. *)
-let main ?sizes () = run ?sizes ()
+let main ?sizes ?nmsimd () = run ?sizes ?nmsimd ()

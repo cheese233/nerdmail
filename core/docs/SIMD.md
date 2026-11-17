@@ -166,13 +166,22 @@ with the v128 module written and assembler-checked:
   (`NMSIMD_BACKEND=v128`), so kernels can be written once against `Nmsimd` and
   become fast the day the module links;
 * the reference backend is *proved*, not merely tested: the boolean laws, the
-  whole-vector shift laws and zero-fill, the bit/lane round trips and the lane
-  arithmetic building blocks are all in `NmSimd.v` ([`NMSIMD.md`](NMSIMD.md) §5);
-* the cost of using it today is measured, not guessed: one GHASH multiply
-  through `Nmsimd.Int64x2` costs 24.7 ms against 1.55 µs for the direct block
-  ([`NMSIMD.md`](NMSIMD.md) §6), which is why the shipped AES/GHASH kernels
-  keep their direct `Int64` fast path and the abstraction is used where it is
-  exact (the GHASH lane pair, tested for byte equality) rather than hot.
+  whole-vector shift laws and zero-fill, the bit/lane round trips, the full
+  lane-level equations (replace/extract, splat, wrapping `add32`/`sub32`,
+  `cmp_eq32`, shuffle composition) and the AES bitslice packing bijection are
+  all in `NmSimd.v` ([`NMSIMD.md`](NMSIMD.md) §5) — no deferred statement;
+* the kernels are written once against the API: `Aes_gcm.gmul_nmsimd` is the
+  GHASH lane pair and `Aes_bs.encrypt_batch_simd` / `encrypt_blocks_simd` is
+  the whole 16-block AES batch (SubBytes once per row pair, ShiftRows as
+  `Int8x16.shuffle`, MixColumns with a lane-swap shuffle). Both are tested
+  byte-for-byte against the direct kernels (`test_nmsimd` groups `ghash` and
+  `aes`);
+* the cost of using them today is measured, not guessed, and printed by the
+  benchmark (native, `bench_aead`): one GHASH multiply through `Nmsimd.Int64x2`
+  costs 23.8 ms against 1.59 µs for the direct block, and a 256-byte AES batch
+  68.4 ms against 5.6 µs direct ([`NMSIMD.md`](NMSIMD.md) §6), which is why the shipped
+  AES/GHASH kernels keep their direct `Int64` fast path and the abstraction is
+  used where it is exact and tested rather than hot.
 
 The bitsliced scalar implementation therefore remains the P12/P13 shipping
 path: **11.5 MiB/s** on the Worker seal-only path, 5.4 MiB/s on the client's

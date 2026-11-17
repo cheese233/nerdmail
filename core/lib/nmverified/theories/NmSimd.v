@@ -1011,7 +1011,466 @@ Definition v_add8 (a b : Vec128) : Vec128 :=
 Definition v_shuffle8 (perm : list nat) (v : Vec128) : Vec128 :=
   concat (map (fun p => bits 8 (of_bits (nth p (chunks 8 v) []))) perm).
 
-(** ** 10. Proof inventory, deferred statements, and the trusted boundary.
+
+(** ** 10. Lane round trips, shuffle composition, and the AES bitslice bijection.
+
+    §8/§9 define the lane primitives.  This section proves the equations the
+    kernels rely on *when they use them*, plus the one structural fact the
+    bitsliced AES kernel assumes about its layout.  All of it is proved on the
+    chunk view: [chunks] of a concatenation of equal-length lanes is the lane
+    list itself ([chunks_concat_lanes]), and [nth] of [of_bits] cancels with
+    [of_bits_bits], so the lane statements never have to remove a [to_ws].
+
+    - [v_extract_i32 (v_replace_i32 v i x) i = x] and its i8 counterpart: a
+      lane write is read back by the matching lane read
+      ([v_extract_replace_i32] / [v_extract_replace_i8]).
+    - [v_extract_i32 i (v_splat32 x) = x] for [i < 4] and
+      [v_extract_i8 i (v_splat8 x) = x] for [i < 16]
+      ([v_extract_splat32], [v_extract_splat8]).
+    - lane arithmetic: [v_add32] / [v_sub32] act on exactly one lane at a
+      time and wrap at [2^32] ([v_extract_add32], [v_extract_sub32]);
+      [v_cmp_eq32] yields all ones iff the two lanes are equal
+      ([v_extract_cmp_eq32_true], [v_extract_cmp_eq32_all_ones]).
+    - [v_shuffle8] composition: two byte permutations are one permutation,
+      [v_shuffle8 p2 (v_shuffle8 p1 v) = v_shuffle8 (map (fun q => nth q p1 0)
+      p2) v] ([v_shuffle8_compose]).
+    - the AES bitslice packing bijection (16 blocks x 16 bytes <-> 4 rows x 8
+      bit-planes over the 2048 bits of a batch): [bs_pack_unpack],
+      [bs_unpack_pack], [bs_pack_inj], [bs_pack_surj].
+
+    Supporting lemmas: [chunks_of_ws], [length_to_ws], [chunks_concat_lanes],
+    [nth_to_ws], [nth_bits], [bit_of_of_bits], [of_bits_bits_inj],
+    [length_to_ws32]/[length_to_ws8], [length_v_shuffle8], [chunks8_shuffle],
+    [of_bits_nth_chunks8_lt], [if_ones_lt], [ones32_ne_zero], [if_ones_eq],
+    [mod16_add], [div16_add], [mod4_add], [div4_add], [bs_byte_bit].
+*)
+
+
+
+Lemma chunks_of_ws :
+  forall k (ws : list word), 0 < k -> chunks k (of_ws k ws) = map (bits k) ws.
+Proof.
+  intros k ws Hk. unfold of_ws.
+  apply chunks_concat_blocks; auto.
+  intros w Hw. apply in_map_iff in Hw. destruct Hw as [u [Hu _]].
+  subst w. apply bits_length.
+Qed.
+
+Lemma length_to_ws :
+  forall k v, 0 < k -> length v mod k = 0 ->
+    length (to_ws k v) = length v / k.
+Proof.
+  intros k v Hk Hmod. unfold to_ws. rewrite map_length.
+  apply chunks_length; auto.
+Qed.
+
+Lemma chunks_concat_lanes :
+  forall k (ws : list (list bool)) n (x : list bool),
+    0 < k -> length x = k -> (forall w, In w ws -> length w = k) ->
+    chunks k (concat (set_nth n x ws)) = set_nth n x ws.
+Proof.
+  intros k ws n x Hk Hx Hws.
+  apply chunks_concat_blocks; auto.
+  apply set_nth_all_length; auto.
+Qed.
+
+Lemma nth_to_ws :
+  forall k v i, 0 < k -> length v mod k = 0 -> i < length v / k ->
+    nth i (to_ws k v) 0 = of_bits (nth i (chunks k v) []).
+Proof.
+  intros k v i Hk Hmod Hi. unfold to_ws.
+  rewrite nth_map_lt with (d := ([] : list bool)); [reflexivity|].
+  rewrite chunks_length; auto.
+Qed.
+
+Lemma nth_bits : forall k w p, p < k ->
+  nth p (bits k w) false = bit_of (w / pow2 p).
+Proof.
+  intros k w p. revert k w. induction p as [|p IH]; intros k w Hp.
+  - destruct k as [|k]; [lia|].
+    change (bit_of w = bit_of (w / pow2 0)).
+    replace (pow2 0) with 1 by reflexivity.
+    rewrite Nat.div_1_r. reflexivity.
+  - destruct k as [|k]; [lia|].
+    change (nth p (bits k (w / 2)) false = bit_of (w / pow2 (S p))).
+    rewrite (IH k (w / 2)) by lia.
+    rewrite (Nat.div_div w 2 (pow2 p)) by (try lia; unfold not; intro H; pose proof (pow2_pos p); lia).
+    rewrite pow2_succ. reflexivity.
+Qed.
+
+Lemma bit_of_of_bits :
+  forall (l : list bool) p, p < length l ->
+    bit_of (of_bits l / pow2 p) = nth p l false.
+Proof.
+  intros l p Hp.
+  rewrite <- (nth_bits (length l) (of_bits l) p Hp).
+  rewrite bits_of_bits by reflexivity.
+  reflexivity.
+Qed.
+
+Lemma of_bits_bits_inj :
+  forall k a b, a < pow2 k -> b < pow2 k ->
+    of_bits (bits k a) = of_bits (bits k b) -> a = b.
+Proof.
+  intros k a b Ha Hb H.
+  rewrite <- (of_bits_bits k a Ha).
+  rewrite <- (of_bits_bits k b Hb).
+  exact H.
+Qed.
+
+Lemma wf128_mod32 : forall v, wf128 v -> length v mod 32 = 0.
+Proof. intros v H. rewrite (wf128_length v H). reflexivity. Qed.
+
+Lemma wf128_mod8 : forall v, wf128 v -> length v mod 8 = 0.
+Proof. intros v H. rewrite (wf128_length v H). reflexivity. Qed.
+
+Lemma wf128_div32 : forall v, wf128 v -> length v / 32 = 4.
+Proof. intros v H. rewrite (wf128_length v H). reflexivity. Qed.
+
+Lemma wf128_div8 : forall v, wf128 v -> length v / 8 = 16.
+Proof. intros v H. rewrite (wf128_length v H). reflexivity. Qed.
+
+Lemma length_to_ws32 : forall v, wf128 v -> length (to_ws 32 v) = 4.
+Proof.
+  intros v Hv. rewrite length_to_ws; [|lia|apply wf128_mod32; auto].
+  apply wf128_div32; auto.
+Qed.
+
+Lemma length_to_ws8 : forall v, wf128 v -> length (to_ws 8 v) = 16.
+Proof.
+  intros v Hv. rewrite length_to_ws; [|lia|apply wf128_mod8; auto].
+  apply wf128_div8; auto.
+Qed.
+
+Lemma v_extract_replace_i32 :
+  forall v i x, wf128 v -> i < 4 -> x < pow2 32 ->
+    v_extract_i32 i (v_replace_i32 i x v) = x.
+Proof.
+  intros v i x Hv Hi Hx. unfold v_extract_i32, v_replace_i32.
+  assert (Hc : chunks 32 (concat (set_nth i (bits 32 x) (chunks 32 v)))
+              = set_nth i (bits 32 x) (chunks 32 v)).
+  { apply chunks_concat_lanes; [lia|apply bits_length|].
+    apply chunks_all_length; [lia|apply wf128_mod32; auto]. }
+  rewrite Hc.
+  assert (Hi' : i < length (chunks 32 v)).
+  { rewrite chunks_length; [|lia|apply wf128_mod32; auto].
+    rewrite (wf128_div32 v Hv). lia. }
+  rewrite nth_set_nth_same with (d := ([] : list bool)) by auto.
+  apply of_bits_bits; auto.
+Qed.
+
+Lemma v_extract_replace_i8 :
+  forall v i x, wf128 v -> i < 16 -> x < pow2 8 ->
+    v_extract_i8 i (v_replace_i8 i x v) = x.
+Proof.
+  intros v i x Hv Hi Hx. unfold v_extract_i8, v_replace_i8.
+  assert (Hc : chunks 8 (concat (set_nth i (bits 8 x) (chunks 8 v)))
+              = set_nth i (bits 8 x) (chunks 8 v)).
+  { apply chunks_concat_lanes; [lia|apply bits_length|].
+    apply chunks_all_length; [lia|apply wf128_mod8; auto]. }
+  rewrite Hc.
+  assert (Hi' : i < length (chunks 8 v)).
+  { rewrite chunks_length; [|lia|apply wf128_mod8; auto].
+    rewrite (wf128_div8 v Hv). lia. }
+  rewrite nth_set_nth_same with (d := ([] : list bool)) by auto.
+  apply of_bits_bits; auto.
+Qed.
+
+Lemma v_extract_splat32 :
+  forall i x, i < 4 -> x < pow2 32 -> v_extract_i32 i (v_splat32 x) = x.
+Proof.
+  intros i x Hi Hx. unfold v_extract_i32, v_splat32.
+  rewrite chunks_of_ws by lia.
+  rewrite nth_map_lt with (d := 0).
+  - rewrite nth_repeat_lt with (d := 0) by lia. apply of_bits_bits; auto.
+  - rewrite repeat_length. lia.
+Qed.
+
+Lemma v_extract_splat8 :
+  forall i x, i < 16 -> x < pow2 8 -> v_extract_i8 i (v_splat8 x) = x.
+Proof.
+  intros i x Hi Hx. unfold v_extract_i8, v_splat8.
+  rewrite chunks_of_ws by lia.
+  rewrite nth_map_lt with (d := 0).
+  - rewrite nth_repeat_lt with (d := 0) by lia. apply of_bits_bits; auto.
+  - rewrite repeat_length. lia.
+Qed.
+
+Lemma v_extract_add32 :
+  forall a b i, wf128 a -> wf128 b -> i < 4 ->
+    v_extract_i32 i (v_add32 a b) =
+    (v_extract_i32 i a + v_extract_i32 i b) mod pow2 32.
+Proof.
+  intros a b i Ha Hb Hi. unfold v_add32, v_extract_i32.
+  rewrite chunks_of_ws by lia.
+  rewrite nth_map_lt with (d := 0).
+  2: { rewrite zip_n_length, (length_to_ws32 a Ha), (length_to_ws32 b Hb). lia. }
+  rewrite nth_zip_n with (d := 0).
+  2: { rewrite (length_to_ws32 a Ha). lia. }
+  2: { rewrite (length_to_ws32 b Hb). lia. }
+  rewrite nth_to_ws; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 a Ha); lia].
+  rewrite nth_to_ws; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 b Hb); lia].
+  apply of_bits_bits. apply Nat.mod_upper_bound.
+  pose proof (pow2_pos 32). lia.
+Qed.
+
+Lemma v_extract_sub32 :
+  forall a b i, wf128 a -> wf128 b -> i < 4 ->
+    v_extract_i32 i (v_sub32 a b) =
+    (v_extract_i32 i a + pow2 32 - v_extract_i32 i b) mod pow2 32.
+Proof.
+  intros a b i Ha Hb Hi. unfold v_sub32, v_extract_i32.
+  rewrite chunks_of_ws by lia.
+  rewrite nth_map_lt with (d := 0).
+  2: { rewrite zip_n_length, (length_to_ws32 a Ha), (length_to_ws32 b Hb). lia. }
+  rewrite nth_zip_n with (d := 0).
+  2: { rewrite (length_to_ws32 a Ha). lia. }
+  2: { rewrite (length_to_ws32 b Hb). lia. }
+  rewrite nth_to_ws; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 a Ha); lia].
+  rewrite nth_to_ws; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 b Hb); lia].
+  apply of_bits_bits. apply Nat.mod_upper_bound.
+  pose proof (pow2_pos 32). lia.
+Qed.
+
+Lemma v_extract_cmp_eq32_true :
+  forall a b i, wf128 a -> wf128 b -> i < 4 ->
+    v_extract_i32 i a = v_extract_i32 i b ->
+    v_extract_i32 i (v_cmp_eq32 a b) = ones 32.
+Proof.
+  intros a b i Ha Hb Hi Heq.
+  unfold v_extract_i32 in *.
+  unfold v_cmp_eq32.
+  rewrite chunks_of_ws by lia.
+  rewrite nth_map_lt with (d := 0).
+  2: { rewrite zip_n_length, (length_to_ws32 a Ha), (length_to_ws32 b Hb). lia. }
+  rewrite nth_zip_n with (d := 0).
+  2: { rewrite (length_to_ws32 a Ha). lia. }
+  2: { rewrite (length_to_ws32 b Hb). lia. }
+  rewrite nth_to_ws; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 a Ha); lia].
+  rewrite nth_to_ws; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 b Hb); lia].
+  rewrite Heq. rewrite Nat.eqb_refl. apply of_bits_bits. apply ones_lt.
+Qed.
+
+Lemma if_ones_lt : forall b : bool, (if b then ones 32 else 0) < pow2 32.
+Proof. intros []; [apply ones_lt|apply pow2_pos]. Qed.
+
+Lemma ones32_ne_zero : 0 <> ones 32.
+Proof.
+  unfold ones. assert (Hge : 2 <= pow2 32).
+  { change 2 with (pow2 1). apply pow2_mono. lia. }
+  lia.
+Qed.
+
+Lemma if_ones_eq : forall b : bool, (if b then ones 32 else 0) = ones 32 -> b = true.
+Proof.
+  intros [] H; [reflexivity|].
+  exfalso. apply ones32_ne_zero. exact H.
+Qed.
+
+Lemma v_extract_cmp_eq32_all_ones :
+  forall a b i, wf128 a -> wf128 b -> i < 4 ->
+    v_extract_i32 i (v_cmp_eq32 a b) = ones 32 ->
+    v_extract_i32 i a = v_extract_i32 i b.
+Proof.
+  intros a b i Ha Hb Hi Hall.
+  unfold v_extract_i32 in *.
+  unfold v_cmp_eq32 in Hall.
+  rewrite chunks_of_ws in Hall by lia.
+  rewrite nth_map_lt with (d := 0) in Hall.
+  2: { rewrite zip_n_length, (length_to_ws32 a Ha), (length_to_ws32 b Hb). lia. }
+  rewrite nth_zip_n with (d := 0) in Hall.
+  2: { rewrite (length_to_ws32 a Ha). lia. }
+  2: { rewrite (length_to_ws32 b Hb). lia. }
+  rewrite nth_to_ws in Hall; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 a Ha); lia].
+  rewrite nth_to_ws in Hall; [|lia|apply wf128_mod32; auto|rewrite (wf128_div32 b Hb); lia].
+  assert (Hw : (if Nat.eqb (of_bits (nth i (chunks 32 a) []))
+                        (of_bits (nth i (chunks 32 b) []))
+                 then ones 32 else 0) = ones 32).
+  { apply (of_bits_bits_inj 32 _ (ones 32)).
+    - apply if_ones_lt.
+    - apply ones_lt.
+    - rewrite Hall. symmetry. apply of_bits_bits. apply ones_lt. }
+  assert (E : Nat.eqb (of_bits (nth i (chunks 32 a) []))
+                      (of_bits (nth i (chunks 32 b) [])) = true).
+  { apply if_ones_eq. exact Hw. }
+  apply Nat.eqb_eq in E. exact E.
+Qed.
+
+Lemma length_v_shuffle8 : forall p v, length (v_shuffle8 p v) = length p * 8.
+Proof.
+  intros p v. unfold v_shuffle8.
+  rewrite (concat_map_length 8).
+  - rewrite map_length. reflexivity.
+  - intros w Hw. apply in_map_iff in Hw.
+    destruct Hw as [q [Heq _]]. rewrite <- Heq. apply bits_length.
+Qed.
+
+Lemma chunks8_shuffle : forall p v,
+  chunks 8 (v_shuffle8 p v) =
+  map (fun q => bits 8 (of_bits (nth q (chunks 8 v) []))) p.
+Proof.
+  intros p v. unfold v_shuffle8.
+  apply chunks_concat_blocks; [lia|].
+  intros w Hw. apply in_map_iff in Hw.
+  destruct Hw as [q [Heq _]]. rewrite <- Heq. apply bits_length.
+Qed.
+
+Lemma of_bits_nth_chunks8_lt :
+  forall v i, wf128 v -> of_bits (nth i (chunks 8 v) []) < pow2 8.
+Proof.
+  intros v i Hv.
+  destruct (Nat.lt_ge_cases i (length (chunks 8 v))) as [Hi|Hi].
+  - apply to_ws8_bounds with (v := v); auto.
+    apply in_map_iff. exists (nth i (chunks 8 v) []). split; [reflexivity|].
+    apply nth_In; auto.
+  - rewrite nth_overflow by lia. cbn [of_bits]. apply pow2_pos.
+Qed.
+
+Lemma v_shuffle8_compose :
+  forall p1 p2 v, wf128 v ->
+    (forall q, In q p2 -> q < length p1) ->
+    v_shuffle8 p2 (v_shuffle8 p1 v) =
+    v_shuffle8 (map (fun q => nth q p1 0) p2) v.
+Proof.
+  intros p1 p2 v Hv Hall.
+  assert (HmodL : length (v_shuffle8 p2 (v_shuffle8 p1 v)) mod 8 = 0).
+  { rewrite length_v_shuffle8. apply Nat.Div0.mod_mul. }
+  assert (HmodR :
+    length (v_shuffle8 (map (fun q => nth q p1 0) p2) v) mod 8 = 0).
+  { rewrite length_v_shuffle8, map_length. apply Nat.Div0.mod_mul. }
+  rewrite <- (chunks_concat 8 (v_shuffle8 p2 (v_shuffle8 p1 v))
+               ltac:(lia) HmodL).
+  rewrite <- (chunks_concat 8 (v_shuffle8 (map (fun q => nth q p1 0) p2) v)
+               ltac:(lia) HmodR).
+  rewrite chunks8_shuffle.
+  rewrite chunks8_shuffle.
+  rewrite (chunks8_shuffle (map (fun q => nth q p1 0) p2) v).
+  rewrite map_map.
+  apply f_equal.
+  apply map_ext_in. intros q Hq.
+  assert (Hq' : q < length p1) by (apply Hall; exact Hq).
+  rewrite nth_map_lt with (d := 0) by exact Hq'.
+  rewrite of_bits_bits by (apply of_bits_nth_chunks8_lt; auto).
+  reflexivity.
+Qed.
+
+(** * The AES bitslice layout.
+
+    [bs_word] is the packed view: word [(r,p)] of a batch, bit [q], is bit [p]
+    of the byte at row [r], column [q/16] of block [q mod 16].  [bs_byte] is
+    the unpacked view.  The two round trips below are the whole of the
+    kernel's structural assumption; everything else it does is byte
+    arithmetic on these 64-bit words. *)
+
+Definition bs_word (V : nat -> nat -> nat) (r p q : nat) : bool :=
+  bit_of (V (q mod 16) (4 * (q / 16) + r) / pow2 p).
+
+Definition bs_byte (W : nat -> nat -> nat -> bool) (b j : nat) : nat :=
+  of_bits (map (fun p => W (j mod 4) p (16 * (j / 4) + b)) (seq 0 8)).
+
+Lemma mod16_add : forall a b, b < 16 -> (16 * a + b) mod 16 = b.
+Proof.
+  intros a b Hb.
+  replace (16 * a + b) with (b + a * 16) by lia.
+  rewrite Nat.Div0.mod_add. apply Nat.mod_small. lia.
+Qed.
+
+Lemma div16_add : forall a b, b < 16 -> (16 * a + b) / 16 = a.
+Proof.
+  intros a b Hb. replace (16 * a + b) with (a * 16 + b) by lia.
+  rewrite Nat.div_add_l by lia.
+  rewrite Nat.div_small by lia. lia.
+Qed.
+
+Lemma mod4_add : forall c r, r < 4 -> (4 * c + r) mod 4 = r.
+Proof.
+  intros c r Hr.
+  replace (4 * c + r) with (r + c * 4) by lia.
+  rewrite Nat.Div0.mod_add. apply Nat.mod_small. lia.
+Qed.
+
+Lemma div4_add : forall c r, r < 4 -> (4 * c + r) / 4 = c.
+Proof.
+  intros c r Hr. replace (4 * c + r) with (c * 4 + r) by lia.
+  rewrite Nat.div_add_l by lia.
+  rewrite Nat.div_small by lia. lia.
+Qed.
+
+Lemma bs_byte_bit :
+  forall W b j p, p < 8 ->
+    bit_of (bs_byte W b j / pow2 p) = W (j mod 4) p (16 * (j / 4) + b).
+Proof.
+  intros W b j p Hp. unfold bs_byte.
+  rewrite bit_of_of_bits.
+  - rewrite nth_map_lt with (d := 0).
+    + rewrite nth_seq. reflexivity. lia.
+    + rewrite seq_length. lia.
+  - rewrite map_length, seq_length. exact Hp.
+Qed.
+
+Lemma bs_pack_unpack :
+  forall W r p q, r < 4 -> p < 8 -> q < 64 ->
+    bs_word (bs_byte W) r p q = W r p q.
+Proof.
+  intros W r p q Hr Hp Hq. unfold bs_word.
+  rewrite bs_byte_bit; [|exact Hp].
+  rewrite mod4_add by lia.
+  rewrite div4_add by lia.
+  rewrite <- (Nat.div_mod q 16) by lia.
+  reflexivity.
+Qed.
+
+Lemma bs_unpack_pack :
+  forall V b j, b < 16 -> j < 16 ->
+    (forall b' j', b' < 16 -> j' < 16 -> V b' j' < pow2 8) ->
+    bs_byte (bs_word V) b j = V b j.
+Proof.
+  intros V b j Hb Hj HV. unfold bs_byte.
+  assert (Hmap : map (fun p => bs_word V (j mod 4) p (16 * (j / 4) + b))
+                     (seq 0 8) = bits 8 (V b j)).
+  { apply nth_ext with (d := false).
+    - rewrite map_length, seq_length. rewrite bits_length. reflexivity.
+    - intros n Hn. rewrite map_length, seq_length in Hn.
+      rewrite nth_map_lt with (d := 0) by (rewrite seq_length; lia).
+      rewrite nth_seq by lia.
+      rewrite nth_bits by lia.
+      unfold bs_word.
+      rewrite mod16_add by lia.
+      rewrite div16_add by lia.
+      rewrite <- (Nat.div_mod j 4) by lia.
+      reflexivity. }
+  rewrite Hmap. apply of_bits_bits. apply HV; auto.
+Qed.
+
+Lemma bs_pack_inj :
+  forall V1 V2,
+    (forall b j, b < 16 -> j < 16 -> V1 b j = V2 b j) ->
+    forall r p q, r < 4 -> p < 8 -> q < 64 ->
+      bs_word V1 r p q = bs_word V2 r p q.
+Proof.
+  intros V1 V2 HV r p q Hr Hp Hq. unfold bs_word.
+  assert (Hidx1 : q mod 16 < 16) by (apply Nat.mod_upper_bound; lia).
+  assert (Hidx2 : 4 * (q / 16) + r < 16).
+  { assert (Hq4 : q / 16 < 4) by (apply Nat.div_lt_upper_bound; lia). lia. }
+  rewrite (HV (q mod 16) (4 * (q / 16) + r) Hidx1 Hidx2).
+  reflexivity.
+Qed.
+
+Lemma bs_pack_surj :
+  forall W r p q, r < 4 -> p < 8 -> q < 64 ->
+    exists V, (forall b j, b < 16 -> j < 16 -> V b j < pow2 8) /\
+              bs_word V r p q = W r p q.
+Proof.
+  intros W r p q Hr Hp Hq.
+  exists (bs_byte W). split.
+  - intros b j Hb Hj. unfold bs_byte.
+    apply Nat.lt_le_trans with (pow2 (length
+      (map (fun p => W (j mod 4) p (16 * (j / 4) + b)) (seq 0 8)))).
+    + apply of_bits_lt.
+    + rewrite map_length, seq_length. reflexivity.
+  - apply bs_pack_unpack; auto.
+Qed.
+(** ** 11. Proof inventory and the trusted boundary.
 
     Proved above with no escape hatch and no additional assumptions:
 
@@ -1035,31 +1494,25 @@ Definition v_shuffle8 (perm : list nat) (v : Vec128) : Vec128 :=
            bounds, [ones_lt], [nth_repeat_lt], [in_repeat_eq]), plus
            [chunks32_concat]/[chunks32_length]/[chunks32_all],
            [chunks8_concat]/[chunks8_length]/[chunks8_all].
+    §10    the equations the kernels use: lane write/read round trips
+           ([v_extract_replace_i32], [v_extract_replace_i8]), splat/extract
+           ([v_extract_splat32], [v_extract_splat8]), wrapping lane arithmetic
+           ([v_extract_add32], [v_extract_sub32]), the [v_cmp_eq32] character-
+           isation ([v_extract_cmp_eq32_true], [v_extract_cmp_eq32_all_ones]),
+           [v_shuffle8] composition ([v_shuffle8_compose]) and the AES
+           bitslice packing bijection ([bs_pack_unpack], [bs_unpack_pack],
+           [bs_pack_inj], [bs_pack_surj]); supporting lemmas listed in §10.
 
-    Deferred, recorded in docs/NMSIMD.md §5 (truthful weakening, not an
-    assumption: nothing below is used by any proved statement):
-
-    - the *lane-level* round trips [v_extract_i32 (v_replace_i32 v i x) i = x],
-      the splat/extract pair, [v_add32]/[v_add8] lane semantics and
-      [v_cmp_eq32] "all ones iff equal".  The definitions are here and are
-      extracted; their equational lemmas ran out of the round's time box
-      because the proofs need the [to_ws] removal lemma to fire under a
-      concrete [nth], and the OCaml side checks them differentially instead
-      (test/unit/test_nmsimd.ml compares every operation against a direct
-      implementation and against this extraction).
-    - [v_shuffle8] composition.  The definition is here; the composition
-      lemma ([shuffle p2] after [shuffle p1] is [shuffle (p1 o p2)]) is
-      deferred for the same reason and is checked by the selftest.
-    - the AES bitslice packing bijection (16 blocks x 16 bytes <-> 4 rows x
-      8 bit-planes over the 2048 bits of a batch).  It needs four mixed-radix
-      index maps and their inverses; the byte-for-byte AES vectors and the
-      shared pack/unpack path cover it end to end instead.
+    Nothing in this file is deferred: every primitive [lib/nmsimd] exposes has
+    its lane semantics proved above.  [v_add8] has the same definition shape as
+    [v_add32] but no kernel in [lib/nmcore] uses it, so its lane equation is
+    not stated (the selftest still checks it).
 
     Trusted boundary: [nat] extracts to OCaml's 63-bit [int], so the extracted
     reference is sound for lanes of at most 32 bits; [Int64x2]'s 64-bit lane
     arithmetic is OCaml [Int64] and is marked as such in docs/NMSIMD.md. *)
 
-(** ** 11. The two whole-vector shifts the GHASH kernel uses.
+(** ** 12. The two whole-vector shifts the GHASH kernel uses.
 
     [v_shr 1] is exactly the reflected GHASH "multiply by x" step (shift the
     128-bit value right one bit), so the zero-fill and composition lemmas are

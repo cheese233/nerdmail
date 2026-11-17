@@ -92,9 +92,9 @@ module Int64x2 : sig
   val replace_lane : t -> int -> int64 -> t
 end
 
-(** [Int32x4] — four 32-bit lanes.  [add], [sub] and [cmp_eq] are the
-    extracted model ([NmSimd.v] §8); the per-lane shifts are OCaml on the
-    word view (no Coq lane lemma yet, docs/NMSIMD.md §5). *)
+(** [Int32x4] — four 32-bit lanes.  [add], [sub], [cmp_eq] and the lane
+    round trips are the extracted model ([NmSimd.v] §8/§10); the per-lane
+    shifts are OCaml on the word view. *)
 module Int32x4 : sig
   type nonrec t = t
 

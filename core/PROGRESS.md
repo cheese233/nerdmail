@@ -19,7 +19,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P10 — ingest evidence, request auth, log, R8 | done | `nmproto`: `wire`, `evidence` (§9.2), `checkpoint` (§9.3), `request` (§14.2), `log` (§16.2), `lc_fresh` (§2 F(k)/R8); Coq `NmTime` gained the F(k)/R8 arithmetic; 37 new tests; `docs/INGEST.md`; gate green (`nerdmail-work` + pristine `nerdmail-work-p10`) |
 | P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
 | P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it, `bench_aead` + a `bench` command in both wasm artifacts that also reports the profile's own seal path, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6. GHASH: table-free `Strict` is the **default** everywhere (the table variant indexes with the secret GHASH state — corrected in a follow-up commit), and only the seal-only profile opts into the fast table path. Seal 0.68 → 11.5 MiB/s wasm on the Worker path (17x), 5.4 MiB/s on the client's constant-time path (8x), 21.3/36.2 MiB/s native (strict/table). Gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
-| P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (10 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite. Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
+| P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (10 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite; round 2 closed the lane-level and bitslice formalisation (no deferred statement) and added `Aes_bs.encrypt_blocks_simd` over the API (byte-equal, 13 055x slower with the only linkable backend, so not the default). Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
 
 ## Independent final verification (lead agent, 2026-11-16)
 
@@ -83,6 +83,31 @@ Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
 
 ### P13 (nmsimd: Coq-verified SIMD primitives with a v128 backend)
+- **Round 2.** Closed the formalisation gap: §10 of `NmSimd.v` now proves the
+  lane-level equations and the AES bitslice packing bijection — 37 new
+  statements (86 -> 123), no `Admitted`, so the file has **no deferred statement at all**:
+  `v_extract_replace_i32/i8`, `v_extract_splat32/8`, `v_extract_add32`,
+  `v_extract_sub32`, `v_extract_cmp_eq32_true`/`_all_ones`,
+  `v_shuffle8_compose`, `bs_pack_unpack`, `bs_unpack_pack`, `bs_pack_inj`,
+  `bs_pack_surj`, and the supporting chunk/nat lemmas (`chunks_of_ws`,
+  `chunks_concat_lanes`, `nth_to_ws`, `nth_bits`, `bit_of_of_bits`,
+  `of_bits_bits_inj`, `mod16_add`, `div16_add`, ...). The round-1 blocker
+  (`to_ws` cancellation under a concrete `nth`) was avoided by proving on the
+  `chunks` view; the extraction was regenerated and the Coq gate is green.
+- **Round 2.** `lib/nmcore/aes_bs.ml` gains `encrypt_batch_simd` /
+  `encrypt_blocks_simd`: the same 4-row x 8-plane state, but as 16
+  `Nmsimd.Int64x2` values (lane 0 = row 2r, lane 1 = row 2r+1); SubBytes is one
+  115-gate network application per row pair, ShiftRows is two
+  `Int8x16.shuffle` calls per round, MixColumns is the bit-plane `xtime`
+  network with the lane swap as another shuffle, AddRoundKey is a vector
+  `logxor`. `test/unit/test_nmsimd.ml` group `aes` proves it byte-identical to
+  `encrypt_batch` for 1/3/16/17/32/33 blocks under four keys (all-zero,
+  all-ones and two patterned keys). It is **not** the default path: 68.4 ms
+  per 256-byte batch vs 5.6 µs direct (12 254x), and the GHASH multiply
+  23.8 ms vs 1.59 µs (15 018x); both numbers are now printed by `bench_aead`, so the abstraction
+  cost is a harness output rather than a note (`docs/NMSIMD.md` §6,
+  `docs/BUDGET.md` §5). The shipped `encrypt_blocks` / GHASH paths are
+  untouched.
 - `lib/nmverified/theories/NmSimd.v` — §1 128-bit vector (`Vec128 := list bool`,
   LSB first, and the `to_ws k`/`of_ws k` lane views for `k = 8, 32`); §2/§3/§4
   the primitives and their laws — commutativity, associativity, xor self-inverse,
