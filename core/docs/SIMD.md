@@ -224,3 +224,36 @@ is unchanged at ~20 MiB/s ([`BUDGET.md`](BUDGET.md) §2/§4). The full vector se
 — FIPS 197 C.3, SP 800-38A F.5.5, GCM spec 13-16, the Wycheproof AES-256
 subset, the derived tamper matrix, payload sizes through 1 MiB+1 and an NMC3
 round trip — runs inside the wasm artifact from `in-container.sh check`.
+## 4. Probe 13: a bigstring-style buffer in linear memory — possible, but not the bottleneck
+
+A custom buffer whose bytes live in the shared linear memory (`v128.load`/
+`v128.store` reachable directly, an `off/len` handle in the OCaml heap instead
+of a GC array) was probed, because it is the natural way to remove the last
+per-byte work from the kernels (`scripts/probes/13-linear-arena.sh`,
+`13b-linear-arena-stages.sh`):
+
+* **The arena works.** `(import "env" "memory" (memory $mem 1))` resolves
+  against the runtime's memory in the merged artifact, the module instantiates,
+  and `memory.grow` + `v128.store`/`v128.load` on the grown pages is the
+  expected shape for an arena. (Two caveats found on the way: a second
+  `(memory)` would need multi-memory, which Workers support is unverified;
+  and an export with *zero* parameters trips the same `(ref (exact $func.N))`
+  mismatch as raw `i32` exports, so every export needs at least one `(ref eq)`
+  parameter. The runtime does not export `caml_string_get`-style accessors, so
+  reading `$bytes` keeps using the `$bytes` cast — which works.)
+* **It would buy single-digit percent, not a step change.** The kernels are
+  not load-bound. Per 16-byte GHASH block the work is ~16 `array.get_u` loads
+  against 128 chain iterations x ~5 v128 ops (~640): loads are **2.4 %**. For
+  AES-CTR, 8 blocks per batch cost ~128 loads + ~128 stores against ~2 200
+  round ops: ~**10 %**. So a zero-copy arena would move `seal` from 22.3 to
+  roughly 24-25 MiB/s, and it would add a GC-invisible manual-memory type to
+  the API surface.
+* **The bottleneck is GHASH's dependency chain**, which is what the column
+  decomposition shows: `1/seal = 1/CTR + 1/GHASH` gives
+  `1/87.5 + 1/32.8 -> 23.9 MiB/s` against a measured 22.3-23.5, i.e. GHASH is
+  ~73 % of the seal time. Fixing that is worth ~30-50 % on `seal`; changing the
+  buffer representation is worth ~10 %.
+
+Conclusion: keep the `$bytes`-in-place design. The next performance work is a
+four-block-aggregated (or 4-bit-table) v128 GHASH, then nothing structural is
+left without carry-less multiply or AES-NI, neither of which wasm 2.0 offers.
