@@ -279,3 +279,60 @@ for streaming. The next performance work is still a four-block-aggregated (or
 4-bit-table) v128 GHASH — worth ~30-50 % on seal, far more than the ~5 % the
 buffer representation bought — then nothing structural is left without
 carry-less multiply or AES-NI, neither of which wasm 2.0 offers.
+## 5. Can the logic live in OCaml and only glue stay in WAT?
+
+Short answer: **no for the kernels, and the reason is the ABI, not taste.** The
+numbers are both already in this repo, so this is a derived result rather than a
+new opinion:
+
+| quantity | value | where it comes from |
+|---|---|---|
+| one OCaml → wasm call carrying a v128 operation | **15–33 ns/op** | P13's per-operation `Nmsimd` API, measured **in the shipped artifact** (`NMSIMD.md` §6: a 256-byte AES batch via the per-op API costs 0.38–0.83 ms ≈ 25 000 calls) |
+| the same operation inside a kernel | **≈ 0.6 ns/op** | the shipped CTR column, 88 MiB/s over ~17.5 v128 ops per byte |
+| penalty | **23–51x** | ratio |
+
+Projected over the real op counts (AES-256/CTR ≈ 17.5 v128 ops per byte, GHASH
+≈ 40 per byte), an all-OCaml algorithm would run at **AES ≈ 1.7–3.7 MiB/s,
+GHASH ≈ 0.8–1.6 MiB/s, seal ≈ 0.5–1.1 MiB/s** — a 20–50x regression against the
+24 MiB/s that ships, i.e. a 25 MiB mail would take ~25 s of Worker CPU instead
+of 1.14 s. The bridge exists because `wasm_of_ocaml` compiles **bytecode**, which
+has no `v128` and no way to ask for one; every crossing has to box arguments as
+`(ref eq)` and unbox the result.
+
+What this means concretely for the tree today — the split is already at the
+right place, and by export count the module is nearly all glue:
+
+| in `wasi/nmsimd/nmsimd.wat` (2 023 lines, 44 exports) | count |
+|---|---|
+| one-instruction glue (`caml_nmsimd_v128_*`, 27) | 27 |
+| buffer glue (`caml_nmbuf_*`, 7) | 7 |
+| ABI smoke exports (`caml_nmsimd_abi_*`, 6) | 6 |
+| **kernels** (`ctr_xor`, `ctr_xor_buf`, `ghash`, `ghash_buf`) | **4** |
+
+Everything algorithmic that *can* be expressed in OCaml already is: the AES-256
+key schedule (`Aes.round_key`), the bitslicing of the 15 round keys into the
+1920-byte blob, `J0`, the counter blocks, batch and tail scheduling, the length
+policy, GHASH's constant precomputation, arena allocation and the staging
+copies, the path selection, and all protocol logic. The four WAT functions are
+the ISA-level residue — the loops that must contain the `v128` instructions.
+
+Three ways to get *more* than that, with what each costs:
+
+1. **A VM** — OCaml emits a command stream, WAT interprets it (logic as data,
+   interpreter as glue). Each VM instruction needs ~10–15 WAT operations to
+   fetch and dispatch a register-indexed `v128` op (registers cannot be indexed
+   dynamically in WAT, so they live in a GC array of `v128`), against 1 for the
+   hand-written kernel: an estimated **3–8x** slowdown, i.e. seal ~3–8 MiB/s.
+   This was *not* measured (the minimal VM module trips the same
+   exact-heap-type merge fragility documented in §1.3), so treat it as an
+   estimate.
+2. **Fork `wasm_of_ocaml` to emit `v128`** from OCaml intrinsics (an
+   OxCaml-`Simd`-shaped surface, `Int64x2`/`Int32x4`/`Int8x16` mapped to real
+   `v128`). This is the only route that puts the algorithm in OCaml *and* keeps
+   full speed. It means vendoring and pinning a patched third-party compiler —
+   a dependency and maintenance decision, not a code change, and one this repo
+   has so far deliberately avoided.
+3. **Keep the current split** (recommended): 4 kernels in WAT, everything else
+   in OCaml, with `NmSimd.v` stating the primitive algebra the kernels assume
+   and the wasm test harness pinning them against the OCaml/Coq reference
+   byte-for-byte.
