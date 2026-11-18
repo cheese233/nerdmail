@@ -27,6 +27,16 @@ let ctr_xor ~round_keys:_ ~iv:_ ~src:_ ~dst:_ ~first:_ ~len:_ =
 let ghash ~h:_ ~aad:_ ~ct:_ ~out:_ =
   invalid_arg "Nmsimd.ghash: the v128 backend is not compiled in"
 
+(* The arena kernels are v128-only: this backend's [Nmbuf] is a [Bytes.t],
+   which no wasm instruction can address. *)
+let buf_available = false
+
+let ctr_xor_buf ~rk:_ ~iv:_ ~src:_ ~dst:_ ~first_block:_ ~len:_ =
+  invalid_arg "Nmsimd.ctr_xor_buf: the v128 arena backend is not compiled in"
+
+let ghash_buf ~h:_ ~aad:_ ~ct:_ ~out:_ =
+  invalid_arg "Nmsimd.ghash_buf: the v128 arena backend is not compiled in"
+
 let of_bits (l : bool list) : t =
   if List.length l <> Nmsimd_ref.n128 then
     invalid_arg "Nmsimd.Scalar.of_bits: 128 bits expected";

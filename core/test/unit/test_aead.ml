@@ -570,6 +570,28 @@ let gcm_modes () =
     (hex (Gcm.seal ~ghash:Gcm.Table ~key:k ~nonce:n ~aad:"a" pt))
     (Gcm.seal ~key:k ~nonce:n ~aad:"a" pt)
 
+(** P16: on a native build the arena does not exist ([Nmbuf] is Bytes-backed
+    and the kernels cannot address it), so even [~arena:Force] must take the
+    `$bytes`/direct path and produce exactly the same bytes.  The arena
+    kernels themselves are exercised inside the wasm artifact by
+    test/unit/test_nmsimd_v128.ml. *)
+let arena_native () =
+  Alcotest.(check bool) "arena unavailable on a native build" false
+    Gcm.arena_available;
+  let key = String.make 32 '\011' and nonce = String.make 12 '\022' in
+  let aad = "nm/v3/p16/native" in
+  let pt = String.init 1024 (fun i -> Char.chr (i land 0xff)) in
+  let plain = Gcm.seal ~key ~nonce ~aad pt in
+  let forced = Gcm.seal ~arena:Gcm.Force ~key ~nonce ~aad pt in
+  Alcotest.(check string) "Force falls back to the bytes path" plain forced;
+  Alcotest.(check string) "Force CTR falls back"
+    (Gcm.ctr_xor ~key ~nonce pt)
+    (Gcm.ctr_xor ~arena:Gcm.Force ~key ~nonce pt);
+  (match Gcm.open_ ~arena:Gcm.Force ~key ~nonce ~aad forced with
+  | Ok got -> Alcotest.(check string) "Force open falls back" pt got
+  | Error `Auth -> Alcotest.fail "arena open failed");
+  Nmbuf.check_leaks ()
+
 (* ------------------------------------------------------------------ *)
 (* Throughput (measured, printed, recorded in docs/AEAD.md)            *)
 (* ------------------------------------------------------------------ *)
@@ -628,6 +650,8 @@ let () =
           Alcotest.test_case "round trips and sizes" `Quick gcm_roundtrip;
           Alcotest.test_case "length policy" `Quick gcm_length_policy;
           Alcotest.test_case "GHASH Table vs Strict" `Quick gcm_modes;
+          Alcotest.test_case "P16 arena is unavailable natively" `Quick
+            arena_native;
         ] );
       ("aead", [ Alcotest.test_case "suite dispatcher" `Quick aead_dispatch ]);
       ("bench", [ Alcotest.test_case "throughput" `Slow throughput ]);

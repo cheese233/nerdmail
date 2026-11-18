@@ -51,7 +51,7 @@ echo "nmsimd.wat $lines lines -> nmsimd.wasm $size bytes, $exports exports, $v12
 echo "== ABI surface (docs/NMSIMD.md §4)"
 grep -o '(export "caml_[a-z0-9_]*"' "$WORK/nm.dis" | sed 's/(export "//; s/"//' | sort
 
-expected=25
+expected=40
 if [ "$exports" -lt "$expected" ]; then
   echo "build-nmsimd-wat: FAIL: $exports exports, expected at least $expected" >&2
   exit 1
@@ -59,7 +59,11 @@ fi
 for sym in caml_nmsimd_ctr_xor caml_nmsimd_ghash caml_nmsimd_v128_logxor_lo \
            caml_nmsimd_v128_logxor_hi caml_nmsimd_v128_shuffle8_lo \
            caml_nmsimd_abi_ident caml_nmsimd_abi_add caml_nmsimd_abi_blen \
-           caml_nmsimd_abi_bget caml_nmsimd_abi_i64x2 caml_nmsimd_abi_subword4; do
+           caml_nmsimd_abi_bget caml_nmsimd_abi_i64x2 caml_nmsimd_abi_subword4 \
+           caml_nmsimd_ctr_xor_buf caml_nmsimd_ghash_buf \
+           caml_nmbuf_grow caml_nmbuf_blit_in caml_nmbuf_blit_out \
+           caml_nmbuf_fill caml_nmbuf_get8 caml_nmbuf_set8 \
+           caml_nmbuf_memory_bytes; do
   if ! grep -q "(export \"$sym\"" "$WORK/nm.dis"; then
     echo "build-nmsimd-wat: FAIL: missing export $sym" >&2
     exit 1

@@ -22,6 +22,15 @@
   dune))
 
 (package
+ (name nmbuf)
+ (synopsis "Bigstringaf-style buffers: Bytes-backed natively, linear-memory arena in the v128 build")
+ (description
+  "A handle on a byte range whose bytes live outside the OCaml heap. The native\ndefault build backs the arena with Bytes.t; the v128 build uses pages the\nhand-written wasm module grew, so the SIMD kernels take off/len and v128.load /\nv128.store reach the bytes directly. One allocator (first fit, coalescing,\nheader magic + generation checks) serves both stores; docs/NMBUF.md.")
+ (depends
+  (ocaml (>= 5.2))
+  dune))
+
+(package
  (name nmsimd)
  (synopsis "128-bit SIMD primitives with a proved scalar backend and a v128 ABI")
  (description
@@ -29,7 +38,8 @@
  (depends
   (ocaml (>= 5.2))
   dune
-  nmverified))
+  nmverified
+  nmbuf))
 
 (package
  (name nmcore)
@@ -40,7 +50,9 @@
   (ocaml (>= 5.2))
   dune
   nmcbor
-  nmverified))
+  nmverified
+  nmsimd
+  nmbuf))
 
 (package
  (name nmcbor)

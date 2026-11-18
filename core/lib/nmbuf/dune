@@ -1,0 +1,24 @@
+; nmbuf — a bigstringaf-style buffer type backed by [Bytes.t] natively and by
+; the shared linear-memory arena in the v128 (wasm) build.
+;
+; Selection is by NMBUF_BACKEND, and it must agree with NMSIMD_BACKEND: the
+; linear store's externals are the caml_nmbuf_* exports of
+; wasi/nmsimd/nmsimd.wat, so scripts/build-wasi.sh and
+; scripts/check-nmsimd-v128.sh set both to v128.
+(library
+ (name nmbuf)
+ (public_name nmbuf)
+ (modules nmbuf nmbuf_store)
+ (flags (:standard -w +a-4-9-40-41-42-44-45-70 -warn-error -a)))
+
+(rule
+ (targets nmbuf_store.ml)
+ (deps nmbuf_store_linear.ml)
+ (enabled_if (= %{env:NMBUF_BACKEND=none} "v128"))
+ (action (copy nmbuf_store_linear.ml %{targets})))
+
+(rule
+ (targets nmbuf_store.ml)
+ (deps nmbuf_store_bytes.ml)
+ (enabled_if (<> %{env:NMBUF_BACKEND=none} "v128"))
+ (action (copy nmbuf_store_bytes.ml %{targets})))

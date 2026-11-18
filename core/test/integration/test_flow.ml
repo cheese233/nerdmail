@@ -455,6 +455,13 @@ let run () =
   if dek_from_arch <> dek_body then failf "ARCH recovered a different DEK";
   if dek_from_device <> dek_body then failf "device recovered a different DEK";
 
+  (* --- P16: the GC-invisible arena must be leak-free after the whole flow --- *)
+  Nmbuf.check_leaks ();
+  let nb = Nmbuf.stats () in
+  Printf.printf
+    "integration: nmbuf %d alloc(s) / %d free(s), live %d, high-water %d (%s)\n%!"
+    nb.Nmbuf.allocs nb.frees nb.live_bytes nb.high_water Nmbuf.backend_name;
+
   (* --- summary -------------------------------------------------------- *)
   Printf.printf
     "integration: Root/device/ingest certs OK | %d-window chain | mKEM N=2 OK | \

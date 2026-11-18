@@ -108,7 +108,7 @@ let run ?(sizes = sizes) ?(nmsimd = false) () =
   let ct = Aes_gcm.ctr_xor ~key ~nonce pt in
   let strict_ghash =
     best_time ~target:0.05 ~max_iters:1000 (fun () ->
-        Aes_gcm.ghash_bytes ~ghash:Aes_gcm.Strict ~h ~aad ~ct ())
+        Aes_gcm.ghash_bytes ~ghash:Aes_gcm.Strict ~arena:Aes_gcm.Never ~h ~aad ~ct ())
   in
   let table_ghash =
     best_time ~target:0.05 ~max_iters:1000 (fun () ->
@@ -116,7 +116,7 @@ let run ?(sizes = sizes) ?(nmsimd = false) () =
   in
   let strict_seal =
     best_time ~target:0.05 ~max_iters:1000 (fun () ->
-        Aes_gcm.seal ~ghash:Aes_gcm.Strict ~key ~nonce ~aad pt)
+        Aes_gcm.seal ~ghash:Aes_gcm.Strict ~arena:Aes_gcm.Never ~key ~nonce ~aad pt)
   in
   let table_seal =
     best_time ~target:0.05 ~max_iters:1000 (fun () ->
@@ -128,6 +128,81 @@ let run ?(sizes = sizes) ?(nmsimd = false) () =
     (rate ~bytes:n strict_ghash)
     (rate ~bytes:n table_seal)
     (rate ~bytes:n strict_seal);
+
+  (* P16: the arena path, measured separately so the crossover is a number.
+     The staging row is exactly what a seal pays in blit_in + blit_out for
+     one message. *)
+  if Nmbuf.arena_enabled then begin
+    let src = Bytes.of_string pt in
+    let dst = Bytes.create n in
+    let staging =
+      best_time ~target:0.05 ~max_iters:200 (fun () ->
+          Nmbuf.with_buffer n (fun b ->
+              Nmbuf.blit_in b ~dst_off:0 ~src ~src_off:0 ~len:n;
+              Nmbuf.blit_out b ~src_off:0 ~dst ~dst_off:0 ~len:n))
+    in
+    let ctr_b =
+      best_time ~target:0.05 ~max_iters:1000 (fun () ->
+          Aes_gcm.ctr_xor ~arena:Aes_gcm.Never ~key ~nonce pt)
+    in
+    let ctr_a =
+      best_time ~target:0.05 ~max_iters:1000 (fun () ->
+          Aes_gcm.ctr_xor ~arena:Aes_gcm.Force ~key ~nonce pt)
+    in
+    let ghash_a =
+      best_time ~target:0.05 ~max_iters:1000 (fun () ->
+          Aes_gcm.ghash_bytes ~arena:Aes_gcm.Force ~h ~aad ~ct ())
+    in
+    let seal_a =
+      best_time ~target:0.05 ~max_iters:1000 (fun () ->
+          Aes_gcm.seal ~arena:Aes_gcm.Force ~key ~nonce ~aad pt)
+    in
+    Printf.printf
+      "1 MiB arena: staging %.3f ms (%.1f MiB/s for in+out) | \
+       CTR bytes %.2f vs arena %.2f | GHASH bytes %.2f vs arena %.2f | \
+       seal bytes %.2f vs arena %.2f MiB/s\n%!"
+      (staging *. 1000.) (rate ~bytes:(2 * n) staging)
+      (rate ~bytes:n ctr_b) (rate ~bytes:n ctr_a)
+      (rate ~bytes:n strict_ghash) (rate ~bytes:n ghash_a)
+      (rate ~bytes:n strict_seal) (rate ~bytes:n seal_a);
+    (* the same 8 MiB one-shot, where staging dominates even more *)
+    let n8 = 8 * 1024 * 1024 in
+    let pt8 = String.make n8 'A' in
+    let seal8_b =
+      best_time ~target:0.2 ~max_iters:1 (fun () ->
+          Aes_gcm.seal ~arena:Aes_gcm.Never ~key ~nonce ~aad pt8)
+    in
+    let seal8_a =
+      best_time ~target:0.2 ~max_iters:1 (fun () ->
+          Aes_gcm.seal ~arena:Aes_gcm.Force ~key ~nonce ~aad pt8)
+    in
+    let s = Nmbuf.stats () in
+    Printf.printf
+      "8 MiB seal: bytes %.2f vs arena %.2f MiB/s | nmbuf %d alloc(s) / %d \
+       free(s), live %d, %d page(s) grown, high-water %d\n%!"
+      (rate ~bytes:n8 seal8_b) (rate ~bytes:n8 seal8_a)
+      s.Nmbuf.allocs s.frees s.live_bytes s.grown_pages s.high_water;
+    (* Where the arena starts to pay for its staging: the fixed per-seal cost
+       (a handful of allocations and ~2 KB of prelude blits) against a saving
+       proportional to the message.  This table is what [arena_threshold]
+       encodes (docs/NMBUF.md §7). *)
+    Printf.printf "arena crossover (seal, Force vs the bytes path):\n%!";
+    List.iter
+      (fun m ->
+        let p = String.make m 'A' in
+        let tb =
+          best_time ~target:0.02 ~max_iters:5000 (fun () ->
+              Aes_gcm.seal ~arena:Aes_gcm.Never ~key ~nonce ~aad p)
+        in
+        let ta =
+          best_time ~target:0.02 ~max_iters:5000 (fun () ->
+              Aes_gcm.seal ~arena:Aes_gcm.Force ~key ~nonce ~aad p)
+        in
+        Printf.printf
+          "  %8d B: bytes %8.2f vs arena %8.2f MiB/s  (arena/bytes %.3f)\n%!"
+          m (rate ~bytes:m tb) (rate ~bytes:m ta) (tb /. ta))
+      [ 1024; 4096; 16384; 65536; 262144 ]
+  end;
 
   (* P13: the same kernels expressed over the nmsimd API.  Off by default: the
      scalar backend makes one call take milliseconds (24 ms per GHASH

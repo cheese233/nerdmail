@@ -271,6 +271,47 @@ let ctr_xor ~round_keys ~iv ~src ~dst ~first ~len =
   if len > 0 then ctr_xor_stub round_keys iv src dst first len
 
 let ghash ~h ~aad ~ct ~out = ghash_stub h aad ct out
+
+(* --- arena entry points (P16) --------------------------------------- *)
+
+(* These take absolute linear-memory offsets out of {!Nmbuf.t} handles.  The
+   wasm module reads/writes the bytes with v128.load/v128.store, so the
+   transposes and the GHASH block reads are vector accesses rather than
+   per-byte `array.get_u` calls (docs/NMSIMD.md §4.5). *)
+let buf_available = Nmbuf.arena_enabled
+
+external ctr_xor_buf_stub :
+  int -> int -> int -> int -> int -> int32 -> int -> unit =
+  "caml_nmsimd_ctr_xor_buf"
+external ghash_buf_stub : int -> int -> int -> int -> int -> int -> unit =
+  "caml_nmsimd_ghash_buf"
+
+let ctr_xor_buf ~rk ~iv ~src ~dst ~first_block ~len =
+  if Nmbuf.length rk <> round_keys_size then
+    invalid_arg
+      (Printf.sprintf "Nmsimd.ctr_xor_buf: rk must be %d bytes"
+         round_keys_size);
+  if Nmbuf.length iv < 16 then
+    invalid_arg "Nmsimd.ctr_xor_buf: iv must be the 16-byte J0 block";
+  if len < 0 || len > Nmbuf.length src || len > Nmbuf.length dst then
+    invalid_arg "Nmsimd.ctr_xor_buf: buffer shorter than len";
+  if len > 0 then
+    (* The partial tail block is materialised in a 16-byte arena scratch
+       rather than being written past the destination. *)
+    Nmbuf.with_buffer 16 (fun scratch ->
+        ctr_xor_buf_stub
+          (Nmbuf.unsafe_off rk) (Nmbuf.unsafe_off iv) (Nmbuf.unsafe_off src)
+          (Nmbuf.unsafe_off dst) (Nmbuf.unsafe_off scratch)
+          first_block len)
+
+let ghash_buf ~h ~aad ~ct ~out =
+  if Nmbuf.length h <> 16 then
+    invalid_arg "Nmsimd.ghash_buf: h must be 16 bytes";
+  if Nmbuf.length out <> 16 then
+    invalid_arg "Nmsimd.ghash_buf: out must be 16 bytes";
+  ghash_buf_stub (Nmbuf.unsafe_off h) (Nmbuf.unsafe_off aad)
+    (Nmbuf.length aad) (Nmbuf.unsafe_off ct) (Nmbuf.length ct)
+    (Nmbuf.unsafe_off out)
 (* 32-bit splat as one [i32x4.splat]-shaped value: w = the lane, both halves. *)
 let splat32_i32 (x : int32) : t =
   let w = Int64.logand (Int64.of_int32 x) 0xFFFF_FFFFL in

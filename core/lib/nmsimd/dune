@@ -16,7 +16,7 @@
 (library
  (name nmsimd)
  (public_name nmsimd)
- (libraries nmverified)
+ (libraries nmverified nmbuf)
  (modules nmsimd nmsimd_backend nmsimd_scalar)
  (flags (:standard -w +a-4-9-40-41-42-44-45-70 -warn-error -a)))
 

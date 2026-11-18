@@ -33,6 +33,9 @@ if command -v opam >/dev/null 2>&1; then
 fi
 export DUNE_CACHE_ROOT="${DUNE_CACHE_ROOT:-$ROOT/.dune-cache}"
 export NMSIMD_BACKEND=v128
+# P16: the linear-memory arena.  The two variables must agree: nmbuf's v128
+# store binds to the caml_nmbuf_* exports of this same wasm module.
+export NMBUF_BACKEND=v128
 
 for t in dune wasm_of_ocaml wasm-merge wasm-opt wasm-as wasm-dis wasmtime; do
   command -v "$t" >/dev/null || { echo "check-nmsimd-v128: missing $t" >&2; exit 1; }
@@ -80,7 +83,7 @@ run_via_wasm nmsimd_selftest_v128 SELFTEST-OK
 # The full vector harness also needs the vendored Wycheproof table, which it
 # reads from stdin (the WASI build has no reliable filesystem view).
 echo "check-nmsimd-v128: running the full vector harness under wasmtime"
-run_via_wasm test_nmsimd_v128 P15-CHECK-OK \
+run_via_wasm test_nmsimd_v128 P16-CHECK-OK \
   test/vectors/wycheproof/aes_gcm_aes256.txt
 
 if [ "${CHECK_NMSIMD_DETERMINISM:-0}" = "1" ]; then

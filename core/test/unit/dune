@@ -48,7 +48,7 @@
 (test
  (name test_aead)
  (modules test_aead aead_vectors)
- (libraries alcotest nmcore)
+ (libraries alcotest nmcore nmbuf)
  (deps ../vectors/wycheproof/aes_gcm_aes256.txt))
 
 ; FIPS 203 ML-KEM-768: the CCTV intermediate trace, pq-cryptography KAT vectors,
@@ -152,6 +152,12 @@
  (modules test_lc_fresh)
  (libraries alcotest nmproto nmcore nmcbor nmverified))
 
+; lib/nmbuf: the Bytes-backed arena (the same allocator the v128 build runs).
+(test
+ (name test_nmbuf)
+ (modules test_nmbuf)
+ (libraries alcotest nmbuf))
+
 ; §3.3/§3.4 NMCA v3: profile op sets, handle kind/usage gating, error taxonomy,
 ; KATs through the ABI and the seal->full mKEM composition.
 (test
@@ -168,16 +174,20 @@
 (rule
  (targets nmsimd_selftest_v128.ml)
  (deps test_nmsimd.ml)
- (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (enabled_if
+  (and (= %{env:NMSIMD_BACKEND=none} "v128")
+       (= %{env:NMBUF_BACKEND=none} "v128")))
  (action (copy test_nmsimd.ml %{targets})))
 
 (executable
  (name nmsimd_selftest_v128)
  (modes byte)
- (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (enabled_if
+  (and (= %{env:NMSIMD_BACKEND=none} "v128")
+       (= %{env:NMBUF_BACKEND=none} "v128")))
  (flags (:standard -no-check-prims))
  (modules nmsimd_selftest_v128)
- (libraries alcotest nmsimd nmcore nmverified))
+ (libraries alcotest nmsimd nmcore nmverified nmbuf))
 
 (test
  (name test_nmabi)
@@ -197,15 +207,19 @@
 (rule
  (targets aead_vectors_v128.ml)
  (deps aead_vectors.ml)
- (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (enabled_if
+  (and (= %{env:NMSIMD_BACKEND=none} "v128")
+       (= %{env:NMBUF_BACKEND=none} "v128")))
  (action (copy aead_vectors.ml %{targets})))
 
 (executable
  (name test_nmsimd_v128)
  (modes byte)
- (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (enabled_if
+  (and (= %{env:NMSIMD_BACKEND=none} "v128")
+       (= %{env:NMBUF_BACKEND=none} "v128")))
  (flags (:standard -no-check-prims))
  (modules test_nmsimd_v128 aead_vectors_v128)
- (libraries nmsimd nmcore nmcbor nmproto nmverified))
+ (libraries nmsimd nmcore nmcbor nmproto nmverified nmbuf))
 
 

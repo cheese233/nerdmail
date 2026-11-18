@@ -37,6 +37,15 @@ let ctr_xor ~round_keys:_ ~iv:_ ~src:_ ~dst:_ ~first:_ ~len:_ =
 let ghash ~h:_ ~aad:_ ~ct:_ ~out:_ =
   invalid_arg "Nmsimd.ghash: the v128 backend is not compiled in"
 
+(* Arena kernels: not available on a native build (the buffer is a Bytes.t). *)
+let buf_available = false
+
+let ctr_xor_buf ~rk:_ ~iv:_ ~src:_ ~dst:_ ~first_block:_ ~len:_ =
+  invalid_arg "Nmsimd.ctr_xor_buf: the v128 arena backend is not compiled in"
+
+let ghash_buf ~h:_ ~aad:_ ~ct:_ ~out:_ =
+  invalid_arg "Nmsimd.ghash_buf: the v128 arena backend is not compiled in"
+
 (* --- bit-level operations (O(1)) --- *)
 let logand a b = { lo = Int64.logand a.lo b.lo; hi = Int64.logand a.hi b.hi }
 let logor a b = { lo = Int64.logor a.lo b.lo; hi = Int64.logor a.hi b.hi }

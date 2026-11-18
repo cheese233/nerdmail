@@ -154,14 +154,25 @@ let gcm_spec () =
       let pt = hex c.pt in
       let sealed = Gcm.seal ~key ~nonce ~aad pt in
       check (Printf.sprintf "gcm-spec-%d" c.id) sealed (hex (c.ct ^ c.tag));
+      let sealed_a = Gcm.seal ~arena:Gcm.Force ~key ~nonce ~aad pt in
+      check (Printf.sprintf "gcm-spec-%d-arena" c.id) sealed_a sealed;
       (match Gcm.open_ ~key ~nonce ~aad sealed with
       | Ok got -> check (Printf.sprintf "gcm-spec-%d-open" c.id) got pt
       | Error `Auth ->
           incr fails;
           Printf.printf "FAIL gcm-spec-%d-open (auth)\n" c.id);
+      (match Gcm.open_ ~arena:Gcm.Force ~key ~nonce ~aad sealed with
+      | Ok got -> check (Printf.sprintf "gcm-spec-%d-open-arena" c.id) got pt
+      | Error `Auth ->
+          incr fails;
+          Printf.printf "FAIL gcm-spec-%d-open-arena (auth)\n" c.id);
       check_auth
         (Printf.sprintf "gcm-spec-%d-tagflip" c.id)
-        (Gcm.open_ ~key ~nonce ~aad (flip sealed (String.length sealed - 1))))
+        (Gcm.open_ ~key ~nonce ~aad (flip sealed (String.length sealed - 1)));
+      check_auth
+        (Printf.sprintf "gcm-spec-%d-tagflip-arena" c.id)
+        (Gcm.open_ ~arena:Gcm.Force ~key ~nonce ~aad
+           (flip sealed (String.length sealed - 1))))
     Aead_vectors_v128.gcm_spec_cases
 
 (* ---- 5. the whole Wycheproof AES-256 subset (39 valid + 27 invalid) ---- *)
@@ -252,16 +263,35 @@ let wycheproof () =
               let sealed = Gcm.seal ~key:c.key ~nonce:c.iv ~aad:c.aad c.msg in
               check (Printf.sprintf "tc%d-seal" c.tc_id) sealed
                 (c.ct ^ c.tag);
+              let sealed_a =
+                Gcm.seal ~arena:Gcm.Force ~key:c.key ~nonce:c.iv ~aad:c.aad
+                  c.msg
+              in
+              check (Printf.sprintf "tc%d-seal-arena" c.tc_id) sealed_a sealed;
               (match Gcm.open_ ~key:c.key ~nonce:c.iv ~aad:c.aad sealed with
               | Ok got -> check (Printf.sprintf "tc%d-open" c.tc_id) got c.msg
               | Error `Auth ->
                   incr fails;
-                  Printf.printf "FAIL tc%d-open (valid rejected)\n" c.tc_id)
+                  Printf.printf "FAIL tc%d-open (valid rejected)\n" c.tc_id);
+              (match
+                 Gcm.open_ ~arena:Gcm.Force ~key:c.key ~nonce:c.iv ~aad:c.aad
+                   sealed
+               with
+              | Ok got ->
+                  check (Printf.sprintf "tc%d-open-arena" c.tc_id) got c.msg
+              | Error `Auth ->
+                  incr fails;
+                  Printf.printf "FAIL tc%d-open-arena (valid rejected)\n"
+                    c.tc_id)
           | "invalid" ->
               incr invalid;
               check_auth
                 (Printf.sprintf "tc%d-invalid" c.tc_id)
-                (Gcm.open_ ~key:c.key ~nonce:c.iv ~aad:c.aad (c.ct ^ c.tag))
+                (Gcm.open_ ~key:c.key ~nonce:c.iv ~aad:c.aad (c.ct ^ c.tag));
+              check_auth
+                (Printf.sprintf "tc%d-invalid-arena" c.tc_id)
+                (Gcm.open_ ~arena:Gcm.Force ~key:c.key ~nonce:c.iv ~aad:c.aad
+                   (c.ct ^ c.tag))
           | _ ->
               incr fails;
               Printf.printf "FAIL tc%d: bad result\n" c.tc_id)
@@ -287,59 +317,66 @@ let gcm_tamper () =
   in
   let checked = ref 0 in
   let bump () = incr checked in
+  (* Every derived tamper case runs twice: once through the `$bytes` seal/open
+     and once through the arena kernels (the whole set, not a sample). *)
+  let one openv label (key, nonce, aad, pt) =
+    let tag = Gcm.seal ~key ~nonce ~aad pt in
+    let tag_a = Gcm.seal ~arena:Gcm.Force ~key ~nonce ~aad pt in
+    check (label ^ "-sealed-arena") tag_a tag;
+    let ct = String.sub tag 0 (String.length tag - 16) in
+    let tg = String.sub tag (String.length tag - 16) 16 in
+    check_auth (label ^ "-tag0") (openv ~key ~nonce ~aad (ct ^ flip tg 0));
+    bump ();
+    check_auth (label ^ "-tag15") (openv ~key ~nonce ~aad (ct ^ flip tg 15));
+    bump ();
+    if String.length ct > 0 then begin
+      check_auth (label ^ "-ct") (openv ~key ~nonce ~aad (flip ct 0 ^ tg));
+      bump ()
+    end;
+    check_auth (label ^ "-key") (openv ~key:(flip key 0) ~nonce ~aad tag);
+    bump ();
+    check_auth (label ^ "-nonce") (openv ~key ~nonce:(flip nonce 11) ~aad tag);
+    bump ();
+    if String.length aad > 0 then begin
+      check_auth (label ^ "-aad") (openv ~key ~nonce ~aad:(flip aad 0) tag);
+      bump ()
+    end;
+    check_auth (label ^ "-trunc-tag")
+      (openv ~key ~nonce ~aad (ct ^ String.sub tg 0 15));
+    bump ();
+    check_auth (label ^ "-empty-tag") (openv ~key ~nonce ~aad ct);
+    bump ();
+    if String.length ct > 0 then begin
+      check_auth (label ^ "-trunc-ct")
+        (openv ~key ~nonce ~aad (String.sub ct 0 (String.length ct - 1) ^ tg));
+      bump ()
+    end;
+    check_auth (label ^ "-ext-ct") (openv ~key ~nonce ~aad (ct ^ "\000" ^ tg));
+    bump ()
+  in
   List.iteri
-    (fun vi (key, nonce, aad, pt) ->
-      let tag = Gcm.seal ~key ~nonce ~aad pt in
-      let ct = String.sub tag 0 (String.length tag - 16) in
-      let tg = String.sub tag (String.length tag - 16) 16 in
-      check_auth (Printf.sprintf "v%d-tag0" vi)
-        (Gcm.open_ ~key ~nonce ~aad (ct ^ flip tg 0));
-      bump ();
-      check_auth (Printf.sprintf "v%d-tag15" vi)
-        (Gcm.open_ ~key ~nonce ~aad (ct ^ flip tg 15));
-      bump ();
-      if String.length ct > 0 then begin
-        check_auth (Printf.sprintf "v%d-ct" vi)
-          (Gcm.open_ ~key ~nonce ~aad (flip ct 0 ^ tg));
-        bump ()
-      end;
-      check_auth (Printf.sprintf "v%d-key" vi)
-        (Gcm.open_ ~key:(flip key 0) ~nonce ~aad tag);
-      bump ();
-      check_auth (Printf.sprintf "v%d-nonce" vi)
-        (Gcm.open_ ~key ~nonce:(flip nonce 11) ~aad tag);
-      bump ();
-      if String.length aad > 0 then begin
-        check_auth (Printf.sprintf "v%d-aad" vi)
-          (Gcm.open_ ~key ~nonce ~aad:(flip aad 0) tag);
-        bump ()
-      end;
-      check_auth (Printf.sprintf "v%d-trunc-tag" vi)
-        (Gcm.open_ ~key ~nonce ~aad (ct ^ String.sub tg 0 15));
-      bump ();
-      check_auth (Printf.sprintf "v%d-empty-tag" vi)
-        (Gcm.open_ ~key ~nonce ~aad ct);
-      bump ();
-      if String.length ct > 0 then begin
-        check_auth (Printf.sprintf "v%d-trunc-ct" vi)
-          (Gcm.open_ ~key ~nonce ~aad
-             (String.sub ct 0 (String.length ct - 1) ^ tg));
-        bump ()
-      end;
-      check_auth (Printf.sprintf "v%d-ext-ct" vi)
-        (Gcm.open_ ~key ~nonce ~aad (ct ^ "\000" ^ tg));
-      bump ())
+    (fun vi v ->
+      one
+        (fun ~key ~nonce ~aad ct -> Gcm.open_ ~key ~nonce ~aad ct)
+        (Printf.sprintf "v%d" vi) v;
+      one
+        (fun ~key ~nonce ~aad ct ->
+          Gcm.open_ ~arena:Gcm.Force ~key ~nonce ~aad ct)
+        (Printf.sprintf "v%d-arena" vi) v)
     (vectors @ more);
   if !checked < 112 then begin
     incr fails;
     Printf.printf "FAIL derived-tamper-count: %d < 112\n" !checked
   end
-  else Printf.printf "OK derived tamper cases (%d)\n%!" !checked
+  else Printf.printf "OK derived tamper cases (%d, bytes + arena)\n%!" !checked
 
-(* ---- 7. payload sizes: seal/open and bulk CTR vs the direct bitslice ---- *)
-let direct_ctr key nonce n =
+(* ---- 6b. P16: the nmbuf arena and its kernels ------------------------- *)
+
+(* The direct OCaml bitslice stream and the `$bytes` kernel stream, so the
+   arena CTR below is compared against both. *)
+let direct_ctr_data key nonce data =
+  let n = String.length data in
   let out = Bytes.create n in
-  let data = mk n (fun i -> ((i * 13) + 5)) in
   if n > 0 then begin
     let pad = Bytes.make 256 '\000' in
     for b = 0 to 15 do
@@ -368,12 +405,141 @@ let direct_ctr key nonce n =
   end;
   Bytes.to_string out
 
+let direct_ctr key nonce n =
+  direct_ctr_data key nonce (mk n (fun i -> ((i * 13) + 5)))
+
 let bulk_ctr key nonce n =
   let out = Bytes.create n in
   Nmsimd.ctr_xor ~round_keys:(rk_of key) ~iv:(nonce ^ "\000\000\000\001")
     ~src:(mk n (fun i -> ((i * 13) + 5))) ~dst:out ~first:2l ~len:n;
   Bytes.to_string out
 
+let arena_available () = Nmbuf.arena_enabled && Nmsimd.buf_available
+
+let arena_stats_clean label =
+  let s = Nmbuf.stats () in
+  if s.live_blocks <> 0 || s.live_bytes <> 0 then begin
+    incr fails;
+    Printf.printf "FAIL %s: nmbuf leak: %d block(s) / %d byte(s)\n" label
+      s.live_blocks s.live_bytes
+  end
+
+let arena_buffer_basics () =
+  if not (arena_available ()) then begin
+    incr fails;
+    Printf.printf "FAIL arena: not available (nmbuf=%b nmsimd=%b)\n"
+      Nmbuf.arena_enabled Nmsimd.buf_available
+  end
+  else begin
+    let data = mk 100 Fun.id in
+    let b = Nmbuf.of_bytes (Bytes.of_string data) in
+    check_int "arena-length" (Nmbuf.length b) 100;
+    check "arena-roundtrip" (Bytes.to_string (Nmbuf.to_bytes b)) data;
+    check_int "arena-get" (Nmbuf.get_uint8 b 42) 42;
+    Nmbuf.set_uint8 b 42 0xA5;
+    check_int "arena-set" (Nmbuf.get_uint8 b 42) 0xA5;
+    Nmbuf.set_uint8 b 42 42;
+    let v = Nmbuf.sub b ~off:10 ~len:20 in
+    let dst = Bytes.make 20 '\000' in
+    Nmbuf.blit_out v ~src_off:0 ~dst ~dst_off:0 ~len:20;
+    check "arena-view" (Bytes.to_string dst) (String.sub data 10 20);
+    (match Nmbuf.release v with
+    | Error Nmbuf.Not_owned -> ()
+    | _ -> incr fails; print_string "FAIL arena: a view was released\n");
+    (match Nmbuf.release b with
+    | Ok () -> ()
+    | Error e ->
+        incr fails;
+        Printf.printf "FAIL arena: release (%s)\n" (Nmbuf.error_message e));
+    (match Nmbuf.release b with
+    | Error Nmbuf.Released -> ()
+    | _ -> incr fails; print_string "FAIL arena: double release accepted\n");
+    (* a stale handle whose offset is reused by a new block must be refused *)
+    let a = Nmbuf.create 64 in
+    (match Nmbuf.release a with Ok () -> () | Error _ -> incr fails);
+    let a2 = Nmbuf.create 64 in
+    (match Nmbuf.release a with
+    | Error _ -> ()
+    | Ok () -> incr fails; print_string "FAIL arena: stale handle freed a new block\n");
+    (match Nmbuf.release a2 with Ok () -> () | Error _ -> incr fails);
+    arena_stats_clean "arena-basics";
+    let s = Nmbuf.stats () in
+    Printf.printf
+      "OK nmbuf: %d alloc(s), %d free(s), live %d, %d page(s) grown, high-water \
+       %d, arena %d B\n%!"
+      s.Nmbuf.allocs s.frees s.live_bytes s.grown_pages s.high_water
+      (Nmbuf.arena_bytes ())
+  end
+
+(* GCTR over the arena: round keys, J0 and the message staged once. *)
+let arena_ctr key nonce n =
+  let data = mk n (fun i -> ((i * 13) + 5)) in
+  let rk = rk_of key in
+  let out = Bytes.create n in
+  if n > 0 then
+    Nmbuf.with_buffers [ 1920; 16; n ] (fun bufs ->
+        match bufs with
+        | [ rkb; ivb; mb ] ->
+            Nmbuf.blit_in rkb ~dst_off:0 ~src:rk ~src_off:0 ~len:1920;
+            Nmbuf.blit_in ivb ~dst_off:0
+              ~src:(Bytes.of_string (nonce ^ "\000\000\000\001"))
+              ~src_off:0 ~len:16;
+            Nmbuf.blit_in mb ~dst_off:0 ~src:(Bytes.unsafe_of_string data)
+              ~src_off:0 ~len:n;
+            Nmsimd.ctr_xor_buf ~rk:rkb ~iv:ivb ~src:mb ~dst:mb
+              ~first_block:2l ~len:n;
+            Nmbuf.blit_out mb ~src_off:0 ~dst:out ~dst_off:0 ~len:n
+        | _ -> assert false);
+  Bytes.to_string out
+
+let arena_ghash h aad ct =
+  let la = String.length aad and lc = String.length ct in
+  let out = Bytes.create 16 in
+  Nmbuf.with_buffers [ 16; la; lc; 16 ] (fun bufs ->
+      match bufs with
+      | [ hb; ab; cb; ob ] ->
+          Nmbuf.blit_in hb ~dst_off:0 ~src:(Bytes.of_string h) ~src_off:0
+            ~len:16;
+          if la > 0 then
+            Nmbuf.blit_in ab ~dst_off:0 ~src:(Bytes.unsafe_of_string aad)
+              ~src_off:0 ~len:la;
+          if lc > 0 then
+            Nmbuf.blit_in cb ~dst_off:0 ~src:(Bytes.unsafe_of_string ct)
+              ~src_off:0 ~len:lc;
+          Nmsimd.ghash_buf ~h:hb ~aad:ab ~ct:cb ~out:ob;
+          Nmbuf.blit_out ob ~src_off:0 ~dst:out ~dst_off:0 ~len:16
+      | _ -> assert false);
+  Bytes.to_string out
+
+let arena_kernel_diff () =
+  let key = mk 32 (fun i -> ((i * 37) + 11)) in
+  let nonce = mk 12 (fun i -> ((i * 7) + 3)) in
+  List.iter
+    (fun n ->
+      let direct = direct_ctr key nonce n in
+      check (Printf.sprintf "arena-ctr-bytes-%d" n) (bulk_ctr key nonce n)
+        direct;
+      check (Printf.sprintf "arena-ctr-%d" n) (arena_ctr key nonce n) direct)
+    [ 0; 1; 15; 16; 17; 31; 32; 33; 127; 128; 129; 1024; 65536;
+      (1 lsl 20) + 1 ];
+  let h = hex "66e94bd4ef8a2c3b884cfa59ca342b2e" in
+  List.iter
+    (fun (la, lc) ->
+      let aad = mk la (fun i -> ((i * 5) + 1)) in
+      let ct = mk lc (fun i -> ((i * 11) + 2)) in
+      let want = Gcm.ghash_bytes ~ghash:Gcm.Table ~h ~aad ~ct () in
+      check
+        (Printf.sprintf "arena-ghash-bytes-%d-%d" la lc)
+        (Gcm.ghash_bytes ~h ~aad ~ct ())
+        want;
+      check
+        (Printf.sprintf "arena-ghash-%d-%d" la lc)
+        (arena_ghash h aad ct) want)
+    [ (0, 0); (0, 1); (13, 0); (16, 16); (17, 31); (64, 200); (1000, 1000);
+      (31, 4096) ];
+  arena_stats_clean "arena-kernels"
+
+(* ---- 7. payload sizes: seal/open and bulk CTR vs the direct bitslice ---- *)
 let payload_sizes () =
   let key = mk 32 (fun i -> ((i * 37) + 11)) in
   let nonce = mk 12 (fun i -> ((i * 7) + 3)) in
@@ -388,11 +554,26 @@ let payload_sizes () =
       | Error `Auth ->
           incr fails;
           Printf.printf "FAIL size-%d-open (auth)\n" n);
+      (* the same vector through the arena kernels *)
+      let sealed_a = Gcm.seal ~arena:Gcm.Force ~key ~nonce ~aad pt in
+      check (Printf.sprintf "size-%d-arena" n) sealed_a sealed;
+      (match Gcm.open_ ~arena:Gcm.Force ~key ~nonce ~aad sealed_a with
+      | Ok got -> check (Printf.sprintf "size-%d-open-arena" n) got pt
+      | Error `Auth ->
+          incr fails;
+          Printf.printf "FAIL size-%d-open-arena (auth)\n" n);
+      (* direct OCaml bitslice vs the `$bytes` kernel vs the arena kernel *)
       check (Printf.sprintf "size-%d-ctr" n) (bulk_ctr key nonce n)
         (direct_ctr key nonce n);
-      if n > 0 then
+      check (Printf.sprintf "size-%d-ctr-arena" n) (arena_ctr key nonce n)
+        (direct_ctr key nonce n);
+      if n > 0 then begin
         check_auth (Printf.sprintf "size-%d-tagflip" n)
-          (Gcm.open_ ~key ~nonce ~aad (flip sealed (String.length sealed - 1))))
+          (Gcm.open_ ~key ~nonce ~aad (flip sealed (String.length sealed - 1)));
+        check_auth (Printf.sprintf "size-%d-tagflip-arena" n)
+          (Gcm.open_ ~arena:Gcm.Force ~key ~nonce ~aad
+             (flip sealed (String.length sealed - 1)))
+      end)
     [ 0; 1; 15; 16; 17; 32; 64; 257; 1 lsl 20; (1 lsl 20) + 1 ]
 
 (* ---- 9. bulk strict GHASH against the independent table path ---- *)
@@ -410,6 +591,25 @@ module Det = struct
   include Nmproto.Crypto.Default
 
   let random n = mk n (fun i -> ((0x37 + (i * 0x2B)) + i))
+
+  (* Route the NMC3 round trip's AEAD through the arena kernels too, so the
+     integration flow exercises the P16 path (the native flow asserts clean
+     stats; this is the wasm one). *)
+  let aead_seal ~suite ~key ~nonce ~aad pt =
+    match suite with
+    | Nmcore.Aead.Aes256_gcm ->
+        Nmcore.Aes_gcm.seal ~arena:Nmcore.Aes_gcm.Force ~key ~nonce ~aad pt
+    | _ -> Nmproto.Crypto.Default.aead_seal ~suite ~key ~nonce ~aad pt
+
+  let aead_open ~suite ~key ~nonce ~aad ct =
+    match suite with
+    | Nmcore.Aead.Aes256_gcm -> (
+        match
+          Nmcore.Aes_gcm.open_ ~arena:Nmcore.Aes_gcm.Force ~key ~nonce ~aad ct
+        with
+        | Ok pt -> Ok pt
+        | Error `Auth -> Error `Auth)
+    | _ -> Nmproto.Crypto.Default.aead_open ~suite ~key ~nonce ~aad ct
 end
 
 module N = Nmproto.Nmc3
@@ -493,6 +693,8 @@ let () =
   sbox_test ();
   fips197_c3 ();
   sp800_38a_ctr ();
+  arena_buffer_basics ();
+  arena_kernel_diff ();
   gcm_spec ();
   wycheproof ();
   gcm_tamper ();
@@ -502,7 +704,16 @@ let () =
     [ ("", ""); ("", mk 1 Fun.id); (mk 13 Fun.id, mk 16 (fun i -> i + 1));
       (mk 64 (fun i -> i * 3), mk 200 (fun i -> (i * 37) + 11)) ];
   nmc3_roundtrip ();
-  if !fails = 0 then print_string "P15-CHECK-OK\n"
+  arena_stats_clean "suite-end";
+  (try
+     Nmbuf.check_leaks ();
+     let s = Nmbuf.stats () in
+     Printf.printf "OK nmbuf clean: %d alloc(s), %d free(s), high-water %d\n%!"
+       s.Nmbuf.allocs s.frees s.high_water
+   with Failure msg ->
+     incr fails;
+     Printf.printf "FAIL %s\n" msg);
+  if !fails = 0 then print_string "P16-CHECK-OK\n"
   else begin
     Printf.printf "P15-CHECK-FAILED (%d failures)\n" !fails;
     exit 1

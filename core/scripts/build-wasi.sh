@@ -38,7 +38,11 @@ PROFILE="${DUNE_PROFILE:-release}"
 STAGE="$BUILD/wasi-dist"
 WAT="$ROOT/wasi/nmsimd/nmsimd.wat"
 NMSIMD_BACKEND="${NMSIMD_BACKEND:-v128}"
+# P16: nmbuf's linear-memory store binds to the caml_nmbuf_* exports of the
+# same runtime module, so the two backend variables must agree.
+NMBUF_BACKEND="${NMBUF_BACKEND:-v128}"
 export NMSIMD_BACKEND
+export NMBUF_BACKEND
 
 mkdir -p "$DIST"
 

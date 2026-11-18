@@ -42,6 +42,13 @@ let bulk_available = B.bulk_available
 let ctr_xor = B.ctr_xor
 let ghash = B.ghash
 
+(* The arena variants.  [Nmbuf] is the linear-memory buffer type; the v128
+   backend is the only one whose store is addressable, so the other backends
+   report [false] and raise (callers branch on [buf_available]). *)
+let buf_available = B.buf_available
+let ctr_xor_buf = B.ctr_xor_buf
+let ghash_buf = B.ghash_buf
+
 let of_bits = B.of_bits
 
 let to_bits = B.to_bits

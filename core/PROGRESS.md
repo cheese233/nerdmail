@@ -21,6 +21,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it, `bench_aead` + a `bench` command in both wasm artifacts that also reports the profile's own seal path, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6. GHASH: table-free `Strict` is the **default** everywhere (the table variant indexes with the secret GHASH state — corrected in a follow-up commit), and only the seal-only profile opts into the fast table path. Seal 0.68 → 11.5 MiB/s wasm on the Worker path (17x), 5.4 MiB/s on the client's constant-time path (8x), 21.3/36.2 MiB/s native (strict/table). Gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
 | P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (12 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite; round 2 closed the lane-level and bitslice formalisation (no deferred statement) and added `Aes_bs.encrypt_blocks_simd` over the API (byte-equal, 13 055x slower with the only linkable backend, so not the default); round 3 added a native `Nmsimd.Fast` backend (`NMSIMD_BACKEND=fast`, pure-OCaml `int64` pairs, byte-checked against the model; ~100x faster than the proved backend but still ~65–150x vs the direct kernels, so the shipped path stays direct) and proved `v_extract_add8`, closing the last unstated lane equation; round 4 expressed the `Table` GHASH's 128-bit entries over `Nmsimd.Int64x2` too (`Aes_gcm.Table_simd` / `ghash_table_simd`, byte-equal for both table shapes; 5x/11x on the fast backend because the per-call table build dominates, so the shipped table path stays direct), fixed the stale `aes_gcm.mli` claim that `Table` was the default, and re-measured the shipped artifacts A/B (185,899 B `aa4a663a…`; `profile seal` medians 8.20/8.24 vs 8.29/8.25 MiB/s for round 3, i.e. within the ~1 % noise band). Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
 | P15 — hand-written SIMD glue, logic back in OCaml | done | `wasi/nmsimd/nmsimd.wat` rewritten **by hand** (1,406 lines, 9.6 KB wasm) in the canonical Käsper–Schwabe layout — 8 blocks per batch, 8 v128 slice registers; SubBytes is the 115-gate Boyar–Peralta network written **once**, ShiftRows one `i8x16.shuffle` per slice, MixColumns the xor/xtime network, AddRoundKey 8 xors, the 14 rounds a `loop`; `wasi/nmsimd/gen_nmsimd.py` deleted and `scripts/build-nmsimd-wat.sh` now only assembles/inspects/link+runs (no Python); the AES-256 key schedule and the bitslicing of its 15 round keys are back in OCaml (`Aes_bs.v128_round_keys`, 1920-byte blob over `Int64`) and `Nmsimd.ctr_xor` takes `round_keys/iv/src/dst/first/len`, one call per seal/open including the tail; wasm coverage now the whole AEAD set (S-box sweep, FIPS 197 C.3, SP 800-38A F.5.5, GCM 13–16, 66 Wycheproof cases, 155 derived tamper cases, payload sizes 0..1 MiB+1, strict GHASH vs table) plus an NMC3 seal→group/wrap→open round trip (which exposed and fixed a 31-bit-host `Bytes_util.u32_be` bound bug); `in-container.sh check` runs `check-nmsimd-v128.sh` + `wasi-smoke.sh` by default (`--no-wasm` escape hatch). Same-host A/B vs the P14 artifact: CTR 69.2→89.9 MiB/s (1 MiB), 69.1→92.1 (8 MiB), seal 21.4–21.8→22.3–23.0, open +5 %, `profile seal` 21.1→23.2, GHASH flat; the AES-blocks column is unchanged by construction (it benchmarks the direct OCaml bitslice, not the wasm kernel) and no column regresses > 5 %; artifacts deterministic (`188,650 B` `9ca893ab…` / `201,729 B` `d97ce8ac…`); gate green (`nerdmail-work` + pristine `nerdmail-work-p15`) |
+| P16 — `nmbuf` + arena kernels | done | `lib/nmbuf` (package `nmbuf`): a bigstringaf-style handle `{base; off; len; gen; view}` on a byte range; one allocator over two stores — `Bytes.t` natively, the shared linear-memory arena in the `NMBUF_BACKEND=v128` build — first fit, two-way coalescing, 16-byte header (magic/size/generation/state) checked on release, segment tracking because `memory.grow` is not contiguous (probe 13 measures it), `stats`/`check_leaks`, `with_buffer(s)` in `Fun.protect`; `wasi/nmsimd/nmsimd.wat` imports the artifact's memory, gains six `caml_nmbuf_*` glue exports (tiny, one loop each) and arena variants `caml_nmsimd_ctr_xor_buf`/`_ghash_buf` that read/write with `v128.load`/`v128.store` (round keys one load per slice, GHASH block load + reverse shuffle, ciphertext slices → per-block registers through a 4-level shuffle tree, tail in a 16-byte scratch); the `$bytes` exports stay as the oracle/small path; `Aes_gcm` selects the arena when available and `len ≥ 4096` (measured crossover), one message-sized `blit_in` + `blit_out` per seal/open, `Table` untouched; `test/unit/test_nmbuf.ml` (11 groups incl. 10 000-op churn → zero live), the whole AEAD/Wycheproof/tamper/payload/NMC3 set through the arena kernels in the artifact, byte-identical arena vs `$bytes` vs direct; same-host A/B vs P15: seal 23.05→24.19 (+5.0 %), open 22.5→23.5, `profile seal` 22.55→24.62 (+9.2 %), CTR/GHASH flat; 8 MiB seal +6.0 %; staging 4.3 ms/MiB (461 MiB/s); artifacts `226,065 B` `411fe949…` / `239,166 B` `ee51c702…`; seal-only audit PASS (export-table hash `af05460d…`); `docs/NMBUF.md` |
 | P14 — v128 backend: real SIMD in the artifact | done | `wasi/nmsimd/nmsimd.wat` rewritten to 35 `(ref eq)` exports (the `(ref eq)` typing *was* the P13 blocker; no upstream fix was needed), generated by `wasi/nmsimd/gen_nmsimd.py` from the same Boyar-Peralta gate list as `aes_bs.ml`; AES-256 key schedule + 16-block bitsliced AES + strict GHASH + the `caml_nmsimd_ctr_xor`/`caml_nmsimd_ghash` bulk entry points in v128, with strings read in place (no linear memory, no staging copy); `Nmsimd.V128` is real and exposes `bulk_available`/`ctr_xor`/`ghash`; both artifacts are built with NMSIMD_BACKEND=v128 and the AEAD path dispatches at run time; `build-nmsimd-wat.sh` now fails if the module does not link and run; `check-nmsimd-v128.sh` runs the shared 13-group selftest and a v128 kernel harness under wasmtime; measured 1 MiB P13->P14: CTR 10.8->70.6, strict GHASH 3.1->32.9, seal 1.6->22.0, open 2.1->21.7 MiB/s, Worker `profile seal` 6.79->12.98 (1.89x, capped by the seal-only profile still selecting the table GHASH); `NmSimd.v` §13 (8x8 transpose identity + CTR counter/rejection lemmas); artifacts deterministic (`6aefb19e...`/`1b0f680e...`, 208,657/221,663 B); gate green (`nerdmail-work` + pristine `nerdmail-work-p14`) |
 
 ## Independent final verification (lead agent, 2026-11-16)
@@ -48,38 +49,43 @@ trailer, and no commit touched a path outside `core/`.
 
 ## Final state
 
-All phases P0–P13 are done.  The deliverable is:
+All phases P0–P16 are done.  The deliverable is:
 
-* **Libraries**: `nmverified`, `nmsimd`, `nmcbor`, `nmcore`, `nmproto`, `nmabi`
-  (all pure OCaml, no C stubs/FFI, no `Unix` inside the libraries).  `nmsimd`
-  ships the proved scalar backend by default; the native `fast` and the
-  unlinkable `v128` backends are selected with `NMSIMD_BACKEND`.
+* **Libraries**: `nmverified`, `nmsimd`, `nmbuf`, `nmcbor`, `nmcore`,
+  `nmproto`, `nmabi` (all pure OCaml, no C stubs/FFI, no `Unix` inside the
+  libraries).  `nmsimd` ships the proved scalar backend by default; the
+  native `fast` and the `v128` backends are selected with `NMSIMD_BACKEND`,
+  and `nmbuf`'s matching store with `NMBUF_BACKEND` (`v128` in the shipped
+  artifacts, `Bytes` natively).
 * **Verified core**: Coq proofs + checked-in extraction for time, permissions,
   certificates, Padmé, the NMC3 nonce schedule, mKEM grouping, log invariants
   and the 128-bit SIMD primitives; `scripts/check-coq.sh` enforces
   determinism/freshness and no `Admitted`.
-* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only, 185,899 B,
-  sha256 `aa4a663a450bbe72df3ce41bbbdc3774b98ba0e13fa810aea36d4a998dcb5de3`) and
-  `dist/nmkem.wasm` (full, 198,756 B, sha256
-  `8218410418ed898becbaee4271764c66bb1ca4ae133f5390247d6f974d0b0855`).
+* **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only,
+  226,065 B, sha256
+  `411fe949b0b8ceabc8243fae17e0d48f6e606073007f89e8c8f7cd8da50e057e`) and
+  `dist/nmkem.wasm` (full, 239,166 B, sha256
+  `ee51c7027f3e43fcff533e060816918a0889248a8692bfaaced357c90838e8cd`).
   Imports: the ten `wasi_snapshot_preview1` functions listed in docs/WASI.md §3
-  (`clock_time_get` is the P12 `bench` clock).
+  (`clock_time_get` is the P12 `bench` clock); the arena imports the
+  artifact's own memory, which the merge resolves (no new import).
   Exports: exactly `_start` and `memory`.  `dist/nmcore.exports.sha256` holds the
-  §4 export-table hash.
+  §4 export-table hash (`af05460d…` in P16).
 * **Gates**: `scripts/in-container.sh check` (Coq + extraction + build + the
-  alcotest suites incl. the `nmsimd` selftest + the integration flow + seal-only
-  audit), `in-container.sh wasi`, `scripts/check-seal-only.sh`,
+  alcotest suites incl. `test_nmbuf`, the `nmsimd` selftest + the integration
+  flow + seal-only audit + the wasm `check-nmsimd-v128.sh`/`wasi-smoke.sh`),
+  `in-container.sh wasi`, `scripts/check-seal-only.sh`,
   `scripts/wasi-smoke.sh` (wasmtime + cross-process mKEM + Node Worker-shim),
   plus `scripts/check-nmsimd-fast.sh` and `scripts/build-nmsimd-wat.sh` for the
   other two backends.  Green twice, including from a pristine
-  `nerdmail-work-p13` volume (P13's run is in the round log).
+  `nerdmail-work-p16` volume (P16's run is in the round log).
 * **Docs**: README (status/artifacts/gates/limitations), `docs/ABI.md`,
-  `docs/WASI.md`, `docs/NMSIMD.md`, `docs/SIMD.md`, `docs/SPEC-MAP.md`,
-  `docs/ARCHITECTURE.md`, plus the P3–P10 documents.
+  `docs/WASI.md`, `docs/NMSIMD.md`, `docs/NMBUF.md`, `docs/SIMD.md`,
+  `docs/SPEC-MAP.md`, `docs/ARCHITECTURE.md`, plus the P3–P10 documents.
 
 Known limitations are listed in README and docs/WASI.md / docs/SPEC-MAP.md
-§19–§21: AES-GCM 33.7 MiB/s native / 9.2 MiB/s in `nmcore.wasm` (was 0.68),
-ChaCha deferred, RSA/ECDSA deferred, WASI backend
+§19–§21: AES-GCM 44–46 MiB/s native / 23.7–24.7 MiB/s in `nmcore.wasm` (was
+0.68), ChaCha deferred, RSA/ECDSA deferred, WASI backend
 prototype (incl. the wasm32 31-bit integer ceiling for ABI-decoded CBOR), no
 standard mKEM vectors, dudect/browser/release-pipeline work not run.
 
@@ -87,6 +93,64 @@ standard mKEM vectors, dudect/browser/release-pipeline work not run.
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P16 (`nmbuf`: a linear-memory buffer type, and kernels that take off/len)
+- **Round 1.** `lib/nmbuf` is a new public library (`Bytes` natively, an arena
+  in the shared linear memory in the v128 build).  The type is a handle —
+  `{base; off; len; gen; view}` — and the bytes live outside the GC.  One
+  allocator serves both stores: first fit over a sorted block list, two-way
+  coalescing on release, split with a minimum remainder, growth in 64 KiB
+  pages, and a 16-byte header (`magic, size, gen, state`) that `release`
+  validates together with the OCaml table, so a double release or a stale
+  handle returns `Released`/`Unknown_handle` instead of corrupting the free
+  list.  Segments are tracked because linear memory does not grow contiguously
+  — probe 13 measures the runtime growing it between our two grows — while the
+  `Bytes` store always extends and the segment merger hides that.  `stats`
+  (live bytes/blocks, allocs/frees, segments, grown pages, high-water) and
+  `check_leaks` are asserted by every suite and by the NMC3 integration flow;
+  `with_buffer`/`with_buffers` release in `Fun.protect`.  `test/unit/
+  test_nmbuf.ml` adds 11 native groups, including a 10 000-operation mixed
+  churn that ends at zero live bytes.
+- **Round 1.** The wasm module imports the artifact's **single** memory (no
+  multi-memory; Workers support unverified), grows pages and exports six tiny
+  `caml_nmbuf_*` glue functions (one loop each: grow, get8, set8, fill,
+  blit_in, blit_out) plus arena variants of both bulk kernels.  The probes were
+  corrected on the way: OCaml `int`s cross as i31, not boxed int32 (probe 13's
+  original `Int32_val` trapped), and every export needs a `(ref eq)`
+  parameter.  The CTR kernel keeps the P15 8-block canonical batch and changes
+  the I/O: one `v128.load` per round-key slice, and after the byte transpose a
+  four-level two-source shuffle tree turns the column words into eight
+  per-block 16-byte registers, so each full block is one load + xor + store; a
+  partial tail goes through a 16-byte arena scratch.  GHASH reads a full block
+  with one `v128.load` plus a constant byte-reversal shuffle and writes the
+  result with one store.  The `$bytes` exports stay, byte for byte, for the
+  small path and as the comparison oracle.
+- **Round 1.** `Aes_gcm` gets `?arena:` (`Auto`/`Force`/`Never`) and
+  `arena_threshold = 4096`, measured: the arena is at parity at 1 KiB
+  (0.98–1.02x), wins 1.04x at 4 KiB and 1.04–1.10x from 16 KiB to 8 MiB.  Seal
+  and open stage the round keys, J0, H and AAD once and do exactly one
+  **message-sized** `blit_in` and one `blit_out`; the arena body is the same
+  buffer for CTR and GHASH and the tag lands at `n`.  `Table` GHASH has no
+  arena variant and `default_ghash` stays `Strict`.  Raw `ctr_xor`/
+  `ghash_bytes` default to `Never` so their benchmark columns stay comparable.
+- **Round 1.** Measured same-host A/B against the P15 artifact built from its
+  commit (`188,650 B`, `9ca893ab…`), four interleaved 1 MiB `bench` runs:
+  CTR 89.0→87.7 and GHASH 32.7→31.9 (both flat within noise; the kernels did
+  not change), **seal 23.05→24.19 MiB/s (+5.0 %)**, open 22.48→23.49
+  (+4.5 %), **`profile seal` 22.55→24.62 (+9.2 %)**; at 8 MiB seal
+  23.18→24.57 (+6.0 %).  Inside the P16 artifact the arena pays 4.30–4.35 ms
+  per 1 MiB of in+out staging (458–465 MiB/s) and the arena seal is 25.35 vs
+  23.40 for `$bytes`; the arena GHASH is ~7 % faster (34.9 vs 32.2 with
+  staging), the standalone arena CTR is slower because it pays staging around
+  a kernel that is not the bottleneck.  The honest verdict: the arena is worth
+  a measured ~5 % on seal / ~9 % on the ABI entry point, not a step change —
+  GHASH is still ~73 % of a seal — and it ships as the default only above the
+  measured 4 KiB crossover.  Artifacts are deterministic (`226,065 B`
+  `411fe949…` / `239,166 B` `ee51c702…`), the seal-only audit passes with the
+  refreshed export-table hash `af05460d…`, and `scripts/build-nmsimd-wat.sh`
+  requires the new exports.  Deferred: the four-block-aggregated v128 GHASH
+  (still the real next step), and streaming on top of `nmbuf` (the stable
+  address is now there; no caller uses it yet).
 
 ### P15 (hand-written SIMD glue: canonical bitslice, logic back in OCaml)
 - **Round 1.** Deleted `wasi/nmsimd/gen_nmsimd.py` and rewrote

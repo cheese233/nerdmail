@@ -81,12 +81,25 @@
   (type $i8a (array (mut i8)))
   (type $v128a (array (mut v128)))
 
+  ;; P16 — the linear-memory arena (docs/NMBUF.md).  The module imports the
+  ;; runtime's *single* memory (no multi-memory: Workers support is
+  ;; unverified), grows pages with memory.grow and owns them for the life of
+  ;; the instance.  Offsets exchanged with OCaml are absolute addresses into
+  ;; it.  Growing here is safe because the runtime's own heap (the WasmGC
+  ;; heap) is not in this memory and the OCaml allocator tracks every region
+  ;; it was handed (probe 13 measures that a second grow is not necessarily
+  ;; adjacent to the first).
+  (import "env" "memory" (memory $mem 1))
+
   (import "env" "Int32_val" (func $Int32_val (param (ref eq)) (result i32)))
   (import "env" "caml_copy_int32"
     (func $caml_copy_int32 (param i32) (result (ref eq))))
   (import "env" "Int64_val" (func $Int64_val (param (ref eq)) (result i64)))
   (import "env" "caml_copy_int64"
     (func $caml_copy_int64 (param i64) (result (ref eq))))
+
+  (global $arena_base (mut i32) (i32.const 0))
+  (global $arena_end (mut i32) (i32.const 0))
 
   ;; an OCaml int argument (an i31)
   (func $i31 (param $x (ref eq)) (result i32)
@@ -1403,4 +1416,608 @@
     (local.set $z (call $gmul (v128.xor (local.get $z) (local.get $lblk))
                               (local.get $hv)))
     (call $store16_be (local.get $oa) (i32.const 0) (local.get $z))
+    (call $v31 (i32.const 0)))
+
+  ;; ======================================================================
+  ;; P16 — the nmbuf arena and its kernels
+  ;; ======================================================================
+  ;; The glue below is deliberately tiny: one loop per function, no
+  ;; unrolling, no generator (docs/NMBUF.md).  It moves bytes between an
+  ;; OCaml (array i8) and the linear-memory arena the OCaml allocator owns,
+  ;; and reports a refusal (-1) instead of trapping when an offset is out of
+  ;; range (the OCaml side has already bounds-checked every call).
+
+  ;; current memory size in bytes
+  (func $mem_bytes (result i32)
+    (i32.mul (memory.size $mem) (i32.const 65536)))
+
+  ;; [off, off+len) lies inside the current memory?
+  (func $in_mem (param $off i32) (param $len i32) (result i32)
+    (i32.le_u (i32.add (local.get $off) (local.get $len))
+              (call $mem_bytes)))
+
+  ;; ---- caml_nmbuf_grow : pages -> new segment base (or -1) --------------
+  ;; The returned base is the start of the pages we just obtained.  A second
+  ;; grow is not necessarily adjacent (the runtime may have grown memory in
+  ;; between), so the OCaml allocator treats every return as a new segment.
+  (func (export "caml_nmbuf_grow") (param $pages (ref eq)) (result (ref eq))
+    (local $p i32) (local $b i32) (local $r i32)
+    (local.set $p (call $i31 (local.get $pages)))
+    (if (i32.le_s (local.get $p) (i32.const 0))
+      (then (return (call $v31 (i32.const -1)))))
+    (local.set $b (call $mem_bytes))
+    (local.set $r (memory.grow $mem (local.get $p)))
+    (if (i32.eq (local.get $r) (i32.const -1))
+      (then (return (call $v31 (i32.const -1)))))
+    (if (i32.eq (global.get $arena_base) (i32.const 0))
+      (then (global.set $arena_base (local.get $b))))
+    (global.set $arena_end
+      (i32.add (local.get $b)
+               (i32.mul (local.get $p) (i32.const 65536))))
+    (call $v31 (local.get $b)))
+
+  ;; the current memory size (diagnostic; the dummy parameter is required)
+  (func (export "caml_nmbuf_memory_bytes") (param $dummy (ref eq))
+        (result (ref eq))
+    (call $v31 (call $mem_bytes)))
+
+  ;; ---- one-byte access -------------------------------------------------
+  (func (export "caml_nmbuf_get8") (param $off (ref eq)) (result (ref eq))
+    (local $o i32)
+    (local.set $o (call $i31 (local.get $off)))
+    (if (i32.ge_u (local.get $o) (call $mem_bytes))
+      (then (return (call $v31 (i32.const -1)))))
+    (call $v31 (i32.load8_u (local.get $o))))
+
+  (func (export "caml_nmbuf_set8") (param $off (ref eq)) (param $v (ref eq))
+        (result (ref eq))
+    (local $o i32) (local $b i32)
+    (local.set $o (call $i31 (local.get $off)))
+    (local.set $b (call $i31 (local.get $v)))
+    (if (i32.ge_u (local.get $o) (call $mem_bytes))
+      (then (return (call $v31 (i32.const -1)))))
+    (i32.store8 (local.get $o) (local.get $b))
+    (call $v31 (i32.const 0)))
+
+  ;; ---- fill off len byte ----------------------------------------------
+  (func (export "caml_nmbuf_fill") (param $off (ref eq)) (param $len (ref eq))
+        (param $v (ref eq)) (result (ref eq))
+    (local $o i32) (local $n i32) (local $b i32) (local $i i32)
+    (local.set $o (call $i31 (local.get $off)))
+    (local.set $n (call $i31 (local.get $len)))
+    (local.set $b (call $i31 (local.get $v)))
+    (if (i32.eqz (call $in_mem (local.get $o) (local.get $n)))
+      (then (return (call $v31 (i32.const -1)))))
+    (block $d (loop $l
+      (br_if $d (i32.ge_u (local.get $i) (local.get $n)))
+      (i32.store8 (i32.add (local.get $o) (local.get $i)) (local.get $b))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (call $v31 (i32.const 0)))
+
+  ;; ---- blit_in : bytes src_off dst_off len -----------------------------
+  (func (export "caml_nmbuf_blit_in") (param $a (ref eq))
+        (param $src_off (ref eq)) (param $dst_off (ref eq))
+        (param $len (ref eq)) (result (ref eq))
+    (local $arr (ref $bytes)) (local $s i32) (local $d i32) (local $n i32)
+    (local $i i32)
+    (local.set $arr (ref.cast (ref $bytes) (local.get $a)))
+    (local.set $s (call $i31 (local.get $src_off)))
+    (local.set $d (call $i31 (local.get $dst_off)))
+    (local.set $n (call $i31 (local.get $len)))
+    (if (i32.or (i32.gt_u (local.get $n) (array.len (local.get $arr)))
+                (i32.or
+                  (i32.gt_u (i32.add (local.get $s) (local.get $n))
+                            (array.len (local.get $arr)))
+                  (i32.eqz (call $in_mem (local.get $d) (local.get $n)))))
+      (then (return (call $v31 (i32.const -1)))))
+    (block $dd (loop $ll
+      (br_if $dd (i32.ge_u (local.get $i) (local.get $n)))
+      (i32.store8 (i32.add (local.get $d) (local.get $i))
+        (array.get_u $bytes (local.get $arr)
+          (i32.add (local.get $s) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $ll)))
+    (call $v31 (i32.const 0)))
+
+  ;; ---- blit_out : src_off bytes dst_off len ----------------------------
+  (func (export "caml_nmbuf_blit_out") (param $src_off (ref eq))
+        (param $a (ref eq)) (param $dst_off (ref eq)) (param $len (ref eq))
+        (result (ref eq))
+    (local $arr (ref $bytes)) (local $s i32) (local $d i32) (local $n i32)
+    (local $i i32)
+    (local.set $arr (ref.cast (ref $bytes) (local.get $a)))
+    (local.set $s (call $i31 (local.get $src_off)))
+    (local.set $d (call $i31 (local.get $dst_off)))
+    (local.set $n (call $i31 (local.get $len)))
+    (if (i32.or (i32.gt_u (local.get $n) (array.len (local.get $arr)))
+                (i32.or
+                  (i32.gt_u (i32.add (local.get $d) (local.get $n))
+                            (array.len (local.get $arr)))
+                  (i32.eqz (call $in_mem (local.get $s) (local.get $n)))))
+      (then (return (call $v31 (i32.const -1)))))
+    (block $dd (loop $ll
+      (br_if $dd (i32.ge_u (local.get $i) (local.get $n)))
+      (array.set $bytes (local.get $arr)
+        (i32.add (local.get $d) (local.get $i))
+        (i32.load8_u (i32.add (local.get $s) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $ll)))
+    (call $v31 (i32.const 0)))
+
+  ;; ---- 128-bit byte reversal -------------------------------------------
+  ;; GHASH's value convention is [load16_be]: lane 1 is bytes 0..7 as a
+  ;; big-endian word.  A v128.load gives memory order, so one constant
+  ;; shuffle turns it into the accumulator's convention.
+  (func $reverse16 (param $v v128) (result v128)
+    (i8x16.shuffle 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0
+      (local.get $v) (local.get $v)))
+
+  ;; 16 bytes at off + 16*block (zero-padded past len) in GHASH byte order.
+  ;; A full block is one v128.load + the reverse shuffle; only a partial tail
+  ;; block falls back to byte reads, and it never reads past len.
+  (func $load16_be_buf (param $off i32) (param $block i32) (param $len i32)
+        (result v128)
+    (local $a i32) (local $end i32) (local $p i32) (local $j i32)
+    (local $c i32) (local $lo i64) (local $hi i64)
+    (local.set $a (i32.add (local.get $off)
+                           (i32.mul (local.get $block) (i32.const 16))))
+    (local.set $end (i32.add (local.get $off) (local.get $len)))
+    (if (i32.le_u (i32.add (local.get $a) (i32.const 16)) (local.get $end))
+      (then (return (call $reverse16 (v128.load align=1 (local.get $a))))))
+    (block $d0 (loop $l0
+      (br_if $d0 (i32.ge_u (local.get $j) (i32.const 8)))
+      (local.set $p (i32.add (local.get $a) (local.get $j)))
+      (local.set $c (if (result i32) (i32.lt_u (local.get $p) (local.get $end))
+        (then (i32.load8_u (local.get $p))) (else (i32.const 0))))
+      (local.set $hi (i64.or (i64.shl (local.get $hi) (i64.const 8))
+                             (i64.extend_i32_u (local.get $c))))
+      (local.set $j (i32.add (local.get $j) (i32.const 1)))
+      (br $l0)))
+    (local.set $j (i32.const 8))
+    (block $d1 (loop $l1
+      (br_if $d1 (i32.ge_u (local.get $j) (i32.const 16)))
+      (local.set $p (i32.add (local.get $a) (local.get $j)))
+      (local.set $c (if (result i32) (i32.lt_u (local.get $p) (local.get $end))
+        (then (i32.load8_u (local.get $p))) (else (i32.const 0))))
+      (local.set $lo (i64.or (i64.shl (local.get $lo) (i64.const 8))
+                             (i64.extend_i32_u (local.get $c))))
+      (local.set $j (i32.add (local.get $j) (i32.const 1)))
+      (br $l1)))
+    (call $mk (local.get $lo) (local.get $hi)))
+
+  (func $store16_be_buf (param $off i32) (param $z v128)
+    (v128.store align=1 (local.get $off) (call $reverse16 (local.get $z))))
+
+  ;; ---- round keys as 120 v128 slices -----------------------------------
+  ;; The blob is 15 rounds x 8 slices x 16 bytes, so each slice is one
+  ;; contiguous v128: one load per slice instead of 1920 array.get_u's.
+  (func $load_round_keys_buf (param $off i32) (result (ref $v128a))
+    (local $rk (ref $v128a)) (local $i i32)
+    (local.set $rk (array.new_default $v128a (i32.const 120)))
+    (block $d (loop $l
+      (br_if $d (i32.ge_u (local.get $i) (i32.const 120)))
+      (array.set $v128a (local.get $rk) (local.get $i)
+        (v128.load align=1
+          (i32.add (local.get $off)
+                   (i32.mul (local.get $i) (i32.const 16)))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $l)))
+    (local.get $rk))
+
+  ;; ---- nonce bases from the arena --------------------------------------
+  ;; Same expansion as $nonce_bases, with the 12 constant bytes read from the
+  ;; arena (tiny, done once per call).
+  (func $nonce_bases_buf (param $off i32) (result (ref $v128a))
+    (local $bases (ref $v128a)) (local $j i32)
+    (local $nlo i64) (local $nhi i64)
+    (local.set $bases (array.new_default $v128a (i32.const 8)))
+    (local.set $nlo (i64.const 0))
+    (local.set $nhi (i64.const 0))
+    (local.set $j (i32.const 0))
+    (block $dn (loop $ln
+      (br_if $dn (i32.ge_u (local.get $j) (i32.const 8)))
+      (local.set $nlo (i64.or (local.get $nlo)
+        (i64.shl
+          (i64.extend_i32_u
+            (i32.load8_u (i32.add (local.get $off) (local.get $j))))
+          (i64.mul (i64.extend_i32_u (local.get $j)) (i64.const 8)))))
+      (if (i32.lt_u (local.get $j) (i32.const 4))
+        (then (local.set $nhi (i64.or (local.get $nhi)
+          (i64.shl
+            (i64.extend_i32_u
+              (i32.load8_u
+                (i32.add (local.get $off) (i32.add (local.get $j) (i32.const 8)))))
+            (i64.mul (i64.extend_i32_u (local.get $j)) (i64.const 8)))))))
+      (local.set $j (i32.add (local.get $j) (i32.const 1)))
+      (br $ln)))
+    (array.set $v128a (local.get $bases) (i32.const 0) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 0))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 0))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (array.set $v128a (local.get $bases) (i32.const 1) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 1))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 1))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (array.set $v128a (local.get $bases) (i32.const 2) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 2))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 2))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (array.set $v128a (local.get $bases) (i32.const 3) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 3))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 3))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (array.set $v128a (local.get $bases) (i32.const 4) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 4))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 4))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (array.set $v128a (local.get $bases) (i32.const 5) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 5))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 5))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (array.set $v128a (local.get $bases) (i32.const 6) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 6))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 6))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (array.set $v128a (local.get $bases) (i32.const 7) (call $mk
+      (i64.mul (i64.and (i64.shr_u (local.get $nlo) (i64.const 7))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))
+      (i64.mul (i64.and (i64.shr_u (local.get $nhi) (i64.const 7))
+        (i64.const 0x0101010101010101)) (i64.const 0xFF))))
+    (local.get $bases))
+
+  ;; ---- one 8x8 byte transpose over 8 v128 registers --------------------
+  ;; This is the 24-shuffle network of $store_slices, factored out because
+  ;; the arena store walks it in both directions: slices -> column words and
+  ;; column words -> per-block registers.  o[k] low half = column k,
+  ;; o[k] high half = column k+1 of the 8x16 byte matrix a.
+  (func $byte_transpose (param $a (ref $v128a)) (param $o (ref $v128a))
+    (local $t (ref $v128a))
+    (local.set $t (array.new_default $v128a (i32.const 16)))
+    (array.set $v128a (local.get $t) (i32.const 0)
+      (i8x16.shuffle 0 16 1 17 2 18 3 19 4 20 5 21 6 22 7 23
+        (array.get $v128a (local.get $a) (i32.const 0))
+        (array.get $v128a (local.get $a) (i32.const 1))))
+    (array.set $v128a (local.get $t) (i32.const 1)
+      (i8x16.shuffle 0 16 1 17 2 18 3 19 4 20 5 21 6 22 7 23
+        (array.get $v128a (local.get $a) (i32.const 2))
+        (array.get $v128a (local.get $a) (i32.const 3))))
+    (array.set $v128a (local.get $t) (i32.const 2)
+      (i8x16.shuffle 0 16 1 17 2 18 3 19 4 20 5 21 6 22 7 23
+        (array.get $v128a (local.get $a) (i32.const 4))
+        (array.get $v128a (local.get $a) (i32.const 5))))
+    (array.set $v128a (local.get $t) (i32.const 3)
+      (i8x16.shuffle 0 16 1 17 2 18 3 19 4 20 5 21 6 22 7 23
+        (array.get $v128a (local.get $a) (i32.const 6))
+        (array.get $v128a (local.get $a) (i32.const 7))))
+    (array.set $v128a (local.get $t) (i32.const 4)
+      (i8x16.shuffle 8 24 9 25 10 26 11 27 12 28 13 29 14 30 15 31
+        (array.get $v128a (local.get $a) (i32.const 0))
+        (array.get $v128a (local.get $a) (i32.const 1))))
+    (array.set $v128a (local.get $t) (i32.const 5)
+      (i8x16.shuffle 8 24 9 25 10 26 11 27 12 28 13 29 14 30 15 31
+        (array.get $v128a (local.get $a) (i32.const 2))
+        (array.get $v128a (local.get $a) (i32.const 3))))
+    (array.set $v128a (local.get $t) (i32.const 6)
+      (i8x16.shuffle 8 24 9 25 10 26 11 27 12 28 13 29 14 30 15 31
+        (array.get $v128a (local.get $a) (i32.const 4))
+        (array.get $v128a (local.get $a) (i32.const 5))))
+    (array.set $v128a (local.get $t) (i32.const 7)
+      (i8x16.shuffle 8 24 9 25 10 26 11 27 12 28 13 29 14 30 15 31
+        (array.get $v128a (local.get $a) (i32.const 6))
+        (array.get $v128a (local.get $a) (i32.const 7))))
+    (array.set $v128a (local.get $t) (i32.const 8)
+      (i8x16.shuffle 0 1 16 17 2 3 18 19 4 5 20 21 6 7 22 23
+        (array.get $v128a (local.get $t) (i32.const 0))
+        (array.get $v128a (local.get $t) (i32.const 1))))
+    (array.set $v128a (local.get $t) (i32.const 9)
+      (i8x16.shuffle 8 9 24 25 10 11 26 27 12 13 28 29 14 15 30 31
+        (array.get $v128a (local.get $t) (i32.const 0))
+        (array.get $v128a (local.get $t) (i32.const 1))))
+    (array.set $v128a (local.get $t) (i32.const 10)
+      (i8x16.shuffle 0 1 16 17 2 3 18 19 4 5 20 21 6 7 22 23
+        (array.get $v128a (local.get $t) (i32.const 2))
+        (array.get $v128a (local.get $t) (i32.const 3))))
+    (array.set $v128a (local.get $t) (i32.const 11)
+      (i8x16.shuffle 8 9 24 25 10 11 26 27 12 13 28 29 14 15 30 31
+        (array.get $v128a (local.get $t) (i32.const 2))
+        (array.get $v128a (local.get $t) (i32.const 3))))
+    (array.set $v128a (local.get $t) (i32.const 12)
+      (i8x16.shuffle 0 1 16 17 2 3 18 19 4 5 20 21 6 7 22 23
+        (array.get $v128a (local.get $t) (i32.const 4))
+        (array.get $v128a (local.get $t) (i32.const 5))))
+    (array.set $v128a (local.get $t) (i32.const 13)
+      (i8x16.shuffle 8 9 24 25 10 11 26 27 12 13 28 29 14 15 30 31
+        (array.get $v128a (local.get $t) (i32.const 4))
+        (array.get $v128a (local.get $t) (i32.const 5))))
+    (array.set $v128a (local.get $t) (i32.const 14)
+      (i8x16.shuffle 0 1 16 17 2 3 18 19 4 5 20 21 6 7 22 23
+        (array.get $v128a (local.get $t) (i32.const 6))
+        (array.get $v128a (local.get $t) (i32.const 7))))
+    (array.set $v128a (local.get $t) (i32.const 15)
+      (i8x16.shuffle 8 9 24 25 10 11 26 27 12 13 28 29 14 15 30 31
+        (array.get $v128a (local.get $t) (i32.const 6))
+        (array.get $v128a (local.get $t) (i32.const 7))))
+    (array.set $v128a (local.get $o) (i32.const 0)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $t) (i32.const 8))
+        (array.get $v128a (local.get $t) (i32.const 10))))
+    (array.set $v128a (local.get $o) (i32.const 1)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $t) (i32.const 8))
+        (array.get $v128a (local.get $t) (i32.const 10))))
+    (array.set $v128a (local.get $o) (i32.const 2)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $t) (i32.const 9))
+        (array.get $v128a (local.get $t) (i32.const 11))))
+    (array.set $v128a (local.get $o) (i32.const 3)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $t) (i32.const 9))
+        (array.get $v128a (local.get $t) (i32.const 11))))
+    (array.set $v128a (local.get $o) (i32.const 4)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $t) (i32.const 12))
+        (array.get $v128a (local.get $t) (i32.const 14))))
+    (array.set $v128a (local.get $o) (i32.const 5)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $t) (i32.const 12))
+        (array.get $v128a (local.get $t) (i32.const 14))))
+    (array.set $v128a (local.get $o) (i32.const 6)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $t) (i32.const 13))
+        (array.get $v128a (local.get $t) (i32.const 15))))
+    (array.set $v128a (local.get $o) (i32.const 7)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $t) (i32.const 13))
+        (array.get $v128a (local.get $t) (i32.const 15)))))
+
+  ;; ---- ciphertext slices -> eight 16-byte block registers --------------
+  ;; Step 1: byte transpose (columns), step 2: transpose8 per column word
+  ;; (the bit transpose), step 3: a four-level 2-source shuffle tree that
+  ;; reassembles the per-block bytes.  After step 2 register m holds, in its
+  ;; low/high halves, byte 2m / byte 2m+1 of every block; the tree then
+  ;; interleaves at 2, 4, 8 and 16 bytes until byte j of register b is byte
+  ;; j of block b.
+  (func $slices_to_blocks (param $st (ref $v128a)) (param $out (ref $v128a))
+    (local $u (ref $v128a)) (local $z (ref $v128a))
+    (local $w (ref $v128a)) (local $x (ref $v128a))
+    (local $i i32) (local $p i32) (local $q i32)
+    (local.set $u (array.new_default $v128a (i32.const 8)))
+    (call $byte_transpose (local.get $st) (local.get $u))
+    (local.set $i (i32.const 0))
+    (block $dt (loop $lt
+      (br_if $dt (i32.ge_u (local.get $i) (i32.const 8)))
+      (array.set $v128a (local.get $u) (local.get $i)
+        (call $transpose8 (array.get $v128a (local.get $u) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $lt)))
+    ;; level 1: interleave the two byte halves of each u register
+    (local.set $z (array.new_default $v128a (i32.const 8)))
+    (local.set $i (i32.const 0))
+    (block $dz (loop $lz
+      (br_if $dz (i32.ge_u (local.get $i) (i32.const 8)))
+      (array.set $v128a (local.get $z) (local.get $i)
+        (i8x16.shuffle 0 8 1 9 2 10 3 11 4 12 5 13 6 14 7 15
+          (array.get $v128a (local.get $u) (local.get $i))
+          (array.get $v128a (local.get $u) (local.get $i))))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br $lz)))
+    ;; level 2: (z0,z1),(z2,z3),(z4,z5),(z6,z7) at 2-byte granulation
+    (local.set $w (array.new_default $v128a (i32.const 8)))
+    (local.set $p (i32.const 0))
+    (block $dw (loop $lw
+      (br_if $dw (i32.ge_u (local.get $p) (i32.const 4)))
+      (local.set $q (i32.mul (local.get $p) (i32.const 2)))
+      (array.set $v128a (local.get $w) (local.get $q)
+        (i8x16.shuffle 0 1 16 17 2 3 18 19 4 5 20 21 6 7 22 23
+          (array.get $v128a (local.get $z) (local.get $q))
+          (array.get $v128a (local.get $z)
+            (i32.add (local.get $q) (i32.const 1)))))
+      (array.set $v128a (local.get $w)
+        (i32.add (local.get $q) (i32.const 1))
+        (i8x16.shuffle 8 9 24 25 10 11 26 27 12 13 28 29 14 15 30 31
+          (array.get $v128a (local.get $z) (local.get $q))
+          (array.get $v128a (local.get $z)
+            (i32.add (local.get $q) (i32.const 1)))))
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br $lw)))
+    ;; level 3: (w0,w2)->x0,x1 ; (w1,w3)->x2,x3 ; (w4,w6)->x4,x5 ;
+    ;;          (w5,w7)->x6,x7  at 4-byte granulation
+    (local.set $x (array.new_default $v128a (i32.const 8)))
+    (array.set $v128a (local.get $x) (i32.const 0)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $w) (i32.const 0))
+        (array.get $v128a (local.get $w) (i32.const 2))))
+    (array.set $v128a (local.get $x) (i32.const 1)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $w) (i32.const 0))
+        (array.get $v128a (local.get $w) (i32.const 2))))
+    (array.set $v128a (local.get $x) (i32.const 2)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $w) (i32.const 1))
+        (array.get $v128a (local.get $w) (i32.const 3))))
+    (array.set $v128a (local.get $x) (i32.const 3)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $w) (i32.const 1))
+        (array.get $v128a (local.get $w) (i32.const 3))))
+    (array.set $v128a (local.get $x) (i32.const 4)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $w) (i32.const 4))
+        (array.get $v128a (local.get $w) (i32.const 6))))
+    (array.set $v128a (local.get $x) (i32.const 5)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $w) (i32.const 4))
+        (array.get $v128a (local.get $w) (i32.const 6))))
+    (array.set $v128a (local.get $x) (i32.const 6)
+      (i8x16.shuffle 0 1 2 3 16 17 18 19 4 5 6 7 20 21 22 23
+        (array.get $v128a (local.get $w) (i32.const 5))
+        (array.get $v128a (local.get $w) (i32.const 7))))
+    (array.set $v128a (local.get $x) (i32.const 7)
+      (i8x16.shuffle 8 9 10 11 24 25 26 27 12 13 14 15 28 29 30 31
+        (array.get $v128a (local.get $w) (i32.const 5))
+        (array.get $v128a (local.get $w) (i32.const 7))))
+    ;; level 4: (x0,x4),(x1,x5),(x2,x6),(x3,x7) at 8-byte granulation
+    (local.set $p (i32.const 0))
+    (block $do (loop $lo
+      (br_if $do (i32.ge_u (local.get $p) (i32.const 4)))
+      (local.set $q (i32.mul (local.get $p) (i32.const 2)))
+      (array.set $v128a (local.get $out) (local.get $q)
+        (i8x16.shuffle 0 1 2 3 4 5 6 7 16 17 18 19 20 21 22 23
+          (array.get $v128a (local.get $x) (local.get $p))
+          (array.get $v128a (local.get $x)
+            (i32.add (local.get $p) (i32.const 4)))))
+      (array.set $v128a (local.get $out)
+        (i32.add (local.get $q) (i32.const 1))
+        (i8x16.shuffle 8 9 10 11 12 13 14 15 24 25 26 27 28 29 30 31
+          (array.get $v128a (local.get $x) (local.get $p))
+          (array.get $v128a (local.get $x)
+            (i32.add (local.get $p) (i32.const 4)))))
+      (local.set $p (i32.add (local.get $p) (i32.const 1)))
+      (br $lo))))
+
+  ;; ---- store one group of <= 8 blocks, XORing the source in place -------
+  ;; Full blocks are one v128.load, one xor and one v128.store; only a
+  ;; partial tail block (rem < 16 bytes) goes through the 16-byte scratch.
+  (func $xor_tail (param $src i32) (param $dst i32) (param $scratch i32)
+        (param $m i32)
+    (local $k i32)
+    (block $d (loop $l
+      (br_if $d (i32.ge_u (local.get $k) (local.get $m)))
+      (i32.store8 (i32.add (local.get $dst) (local.get $k))
+        (i32.xor
+          (i32.load8_u (i32.add (local.get $src) (local.get $k)))
+          (i32.load8_u (i32.add (local.get $scratch) (local.get $k)))))
+      (local.set $k (i32.add (local.get $k) (i32.const 1)))
+      (br $l))))
+
+  (func $store_blocks (param $st (ref $v128a)) (param $src_off i32)
+        (param $dst_off i32) (param $n i32) (param $valid i32)
+        (param $scratch i32)
+    (local $blk (ref $v128a)) (local $j i32) (local $p i32) (local $rem i32)
+    (local.set $blk (array.new_default $v128a (i32.const 8)))
+    (call $slices_to_blocks (local.get $st) (local.get $blk))
+    (block $d (loop $l
+      (br_if $d (i32.ge_u (local.get $j) (local.get $valid)))
+      (local.set $p (i32.mul (local.get $j) (i32.const 16)))
+      (if (i32.le_u (i32.add (local.get $p) (i32.const 16)) (local.get $n))
+        (then
+          (v128.store align=1
+            (i32.add (local.get $dst_off) (local.get $p))
+            (v128.xor
+              (v128.load align=1 (i32.add (local.get $src_off) (local.get $p)))
+              (array.get $v128a (local.get $blk) (local.get $j)))))
+        (else
+          (local.set $rem (i32.sub (local.get $n) (local.get $p)))
+          (v128.store align=1 (local.get $scratch)
+            (array.get $v128a (local.get $blk) (local.get $j)))
+          (call $xor_tail
+            (i32.add (local.get $src_off) (local.get $p))
+            (i32.add (local.get $dst_off) (local.get $p))
+            (local.get $scratch) (local.get $rem))))
+      (local.set $j (i32.add (local.get $j) (i32.const 1)))
+      (br $l))))
+
+  ;; ---- caml_nmsimd_ctr_xor_buf -----------------------------------------
+  ;; rk_off iv_off src_off dst_off scratch_off first len -> unit.
+  ;; Same schedule as caml_nmsimd_ctr_xor (8 blocks per batch, tail truncated
+  ;; inside the module) but every byte comes from / goes to the arena.
+  (func (export "caml_nmsimd_ctr_xor_buf") (param $rk (ref eq))
+        (param $iv (ref eq)) (param $src (ref eq)) (param $dst (ref eq))
+        (param $scratch (ref eq)) (param $first (ref eq))
+        (param $len (ref eq)) (result (ref eq))
+    (local $n i32) (local $blocks i32) (local $g i32) (local $valid i32)
+    (local $c0 i32) (local $so i32) (local $do i32) (local $scr i32)
+    (local $rkarr (ref $v128a)) (local $st (ref $v128a))
+    (local $sout (ref $v128a)) (local $bases (ref $v128a))
+    (local.set $rkarr
+      (call $load_round_keys_buf (call $i31 (local.get $rk))))
+    (local.set $bases
+      (call $nonce_bases_buf (call $i31 (local.get $iv))))
+    (local.set $so (call $i31 (local.get $src)))
+    (local.set $do (call $i31 (local.get $dst)))
+    (local.set $scr (call $i31 (local.get $scratch)))
+    (local.set $n (call $i31 (local.get $len)))
+    (local.set $st (array.new_default $v128a (i32.const 8)))
+    (local.set $sout (array.new_default $v128a (i32.const 8)))
+    (local.set $blocks
+      (i32.shr_u (i32.add (local.get $n) (i32.const 15)) (i32.const 4)))
+    (block $done (loop $groups
+      (br_if $done
+        (i32.ge_u (i32.mul (local.get $g) (i32.const 8)) (local.get $blocks)))
+      (local.set $valid
+        (i32.sub (local.get $blocks)
+                 (i32.mul (local.get $g) (i32.const 8))))
+      (if (i32.gt_u (local.get $valid) (i32.const 8))
+        (then (local.set $valid (i32.const 8))))
+      (local.set $c0
+        (i32.add (call $Int32_val (local.get $first))
+                 (i32.mul (local.get $g) (i32.const 8))))
+      (call $counter_group (local.get $bases) (local.get $c0)
+        (local.get $st))
+      (call $aes_batch (local.get $rkarr) (local.get $st)
+        (local.get $sout))
+      (call $store_blocks (local.get $st)
+        (i32.add (local.get $so) (i32.mul (local.get $g) (i32.const 128)))
+        (i32.add (local.get $do) (i32.mul (local.get $g) (i32.const 128)))
+        (i32.sub (local.get $n) (i32.mul (local.get $g) (i32.const 128)))
+        (local.get $valid) (local.get $scr))
+      (local.set $g (i32.add (local.get $g) (i32.const 1)))
+      (br $groups)))
+    (call $v31 (i32.const 0)))
+
+  ;; ---- caml_nmsimd_ghash_buf -------------------------------------------
+  ;; h_off aad_off aad_len ct_off ct_len out_off -> unit.  The block read is
+  ;; one v128.load + the reverse shuffle; only the tail block pads by hand.
+  (func $ghash_feed_buf (param $off i32) (param $len i32) (param $z v128)
+        (param $h v128) (result v128)
+    (local $blocks i32) (local $k i32)
+    (local.set $blocks
+      (i32.div_u (i32.add (local.get $len) (i32.const 15)) (i32.const 16)))
+    (block $d (loop $l
+      (br_if $d (i32.ge_u (local.get $k) (local.get $blocks)))
+      (local.set $z (call $gmul
+        (v128.xor (local.get $z)
+          (call $load16_be_buf (local.get $off) (local.get $k)
+            (local.get $len)))
+        (local.get $h)))
+      (local.set $k (i32.add (local.get $k) (i32.const 1)))
+      (br $l)))
+    (local.get $z))
+
+  (func (export "caml_nmsimd_ghash_buf") (param $h (ref eq))
+        (param $aad (ref eq)) (param $aadlen (ref eq))
+        (param $ct (ref eq)) (param $ctlen (ref eq)) (param $out (ref eq))
+        (result (ref eq))
+    (local $ho i32) (local $ao i32) (local $co i32) (local $oo i32)
+    (local $la i32) (local $lc i32)
+    (local $hv v128) (local $z v128) (local $lblk v128)
+    (local.set $ho (call $i31 (local.get $h)))
+    (local.set $ao (call $i31 (local.get $aad)))
+    (local.set $la (call $i31 (local.get $aadlen)))
+    (local.set $co (call $i31 (local.get $ct)))
+    (local.set $lc (call $i31 (local.get $ctlen)))
+    (local.set $oo (call $i31 (local.get $out)))
+    (local.set $hv
+      (call $load16_be_buf (local.get $ho) (i32.const 0) (i32.const 16)))
+    (local.set $z
+      (call $ghash_feed_buf (local.get $ao) (local.get $la)
+        (i64x2.splat (i64.const 0)) (local.get $hv)))
+    (local.set $z
+      (call $ghash_feed_buf (local.get $co) (local.get $lc)
+        (local.get $z) (local.get $hv)))
+    (local.set $lblk
+      (call $mk
+        (i64.mul (i64.extend_i32_u (local.get $lc)) (i64.const 8))
+        (i64.mul (i64.extend_i32_u (local.get $la)) (i64.const 8))))
+    (local.set $z
+      (call $gmul (v128.xor (local.get $z) (local.get $lblk))
+        (local.get $hv)))
+    (call $store16_be_buf (local.get $oo) (local.get $z))
     (call $v31 (i32.const 0))))

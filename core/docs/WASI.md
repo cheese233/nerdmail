@@ -51,16 +51,16 @@ fallback was not exercised; `dist/*.flags` records the actual choice.
 byte-identical wasm (verified in P11 and on the final gate: same SHA-256 for
 `nmcore.wasm` and `nmkem.wasm`).  The script is idempotent.
 
-**Measured artifacts** (P14, this machine):
+**Measured artifacts** (P16, this machine):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` | 208,657 B (~204 KiB) | `6aefb19e12800ffd2b7d8ca4c2b5dfa70d1c01241ff2164df0a96dea3e1b8374` |
-| `dist/nmkem.wasm` | 221,663 B (~217 KiB) | `1b0f680e200331b41a1fd6f14dfc64173bb29c97fb3a6e5c1985be902629ec43` |
+| `dist/nmcore.wasm` | 226,065 B (~221 KiB) | `411fe949b0b8ceabc8243fae17e0d48f6e606073007f89e8c8f7cd8da50e057e` |
+| `dist/nmkem.wasm` | 239,166 B (~234 KiB) | `ee51c7027f3e43fcff533e060816918a0889248a8692bfaaced357c90838e8cd` |
 
-Two consecutive builds give both values again (the P14 gate builds twice and
-compares). The growth over P13 (185,899 / 198,756 B) is the linked `nmsimd`
-module and the `v128` code the AEAD path now calls.
+Two consecutive builds give both values again (the gate builds twice and
+compares). The growth over P15 (188,650 / 201,729 B) is the arena glue and the
+two arena kernels in the linked `nmsimd` module.
 
 The exact values are written to `dist/nmcore.wasm.sha256`,
 `dist/nmkem.wasm.sha256`, `dist/nmcore.exports.txt` and
@@ -151,15 +151,16 @@ below is what proves the seal/full split.
 **exports** — exactly `_start` and `memory`, for both artifacts.  There is no
 custom entry point, no name containing `open`, `decap`, `kem_from`, `ed_from`,
 `rsa`, `ecdsa` or `full`.  The normalized export section is written to
-`dist/nmcore.exports.txt` and its SHA-256 is printed and stored.  P11 measured
-`19f61aa6939c204a24e29923ac2f11742c5a471ee5f18db12d307436e88c5df0`; P14's gate
-re-measures it at `f45b99b9a960179f5fb0a93c6a68b75ab585fe043ca66cabd36d2aee3b778754`
-(same table, new line joins: the artifact is 208,657 B, so the hash covers a
-larger module).
+`dist/nmcore.exports.txt` and its SHA-256 is printed and stored.  P16's gate
+measures it at
+`af05460dc545f7af64b3cb0c1ea5473e5ff773d3b6012ef370cd9db7f85ebd7d` (P14:
+`f45b99b9…`; the table is the same two names, the hash covers the larger
+module).
 
 ### 3.1 The `nmsimd` v128 runtime module (P14)
 
-`scripts/build-wasi.sh` builds the OCaml side with `NMSIMD_BACKEND=v128` and
+`scripts/build-wasi.sh` builds the OCaml side with `NMSIMD_BACKEND=v128`
+(and, since P16, `NMBUF_BACKEND=v128` for the matching arena store) and
 passes `wasi/nmsimd/nmsimd.wat` to `wasm_of_ocaml` as a **runtime file**, so its
 exports become internal functions of the artifact (they are not exported from
 it: the table above is unchanged).  Three things are needed for that merge:
@@ -172,11 +173,13 @@ it: the table above is unchanged).  Three things are needed for that merge:
    `(param (ref eq)) (result (ref eq))`; that is the documented
    wasm_of_ocaml primitive ABI, and raw `i32`/`i64` exports are what failed to
    link before P14 ([`NMSIMD.md`](NMSIMD.md) §4.1).
-3. **No new memory, no new WASI import.** The module reads and writes OCaml
+3. **One memory, no new WASI import.** The module reads and writes OCaml
    `string`/`bytes` in place (they are `(array (mut i8))` in the WasmGC heap)
-   and declares no linear memory, so the artifact keeps its single `memory`
-   export. Its only imports are the runtime's own `env` conversions
-   (`Int32_val`, `Int64_val`, `caml_copy_int32`, `caml_copy_int64`), which the
+   and, since P16, imports the artifact's existing linear memory for the
+   `nmbuf` arena. It imports no new WASI function and declares no second
+   memory, so the artifact keeps its single `memory` export. Its imports are
+   the runtime's own `env` conversions (`Int32_val`, `Int64_val`,
+   `caml_copy_int32`, `caml_copy_int64`), which the
    wasm_of_ocaml runtime already provides.
 
 The build asserts the result on every run: `wasm-dis dist/*.wasm | grep -c` of
@@ -191,6 +194,32 @@ same GCM bytes and that CTR/GHASH stay above a throughput floor.
 consecutive builds give both values again.
 
 ---
+
+### 3.2 The arena and its exports (P16)
+
+P16's `lib/nmbuf` needs pages in the shared linear memory, so the runtime
+module now **imports the artifact's memory**:
+
+```wat
+(import "env" "memory" (memory $mem 1))
+```
+
+`wasm-merge` resolves this against the runtime's own memory, so the artifact
+still has **one** memory and the audit's export table is unchanged
+(`_start`, `memory`) — no new WASI import and no multi-memory (Workers support
+for the multi-memory proposal is unverified, so it is deliberately not used).
+The module owns the pages it grows (`memory.grow`), and `lib/nmbuf`'s allocator
+tracks every segment; the wasm side exposes six `caml_nmbuf_*` glue functions
+plus the two arena kernels (`caml_nmsimd_ctr_xor_buf`, `caml_nmsimd_ghash_buf`)
+as internal functions of the artifact, exactly like the P14/P15 nmsimd
+exports. `scripts/build-nmsimd-wat.sh` asserts all of them are present;
+[`NMBUF.md`](NMBUF.md) documents the arena and [`NMSIMD.md`](NMSIMD.md) §4.5
+the kernels.
+
+The `$bytes`-based exports stay, so the artifact can still seal small messages
+without the arena and the wasm harness can compare the two representations byte
+for byte. `Aes_gcm` picks the arena above a measured 4 KiB threshold
+([`AEAD.md`](AEAD.md) §5.5).
 
 ## 4. The seal-only audit and why the export table alone is not enough
 
@@ -290,6 +319,16 @@ module is merged in and the AEAD hot path calls its bulk exports (§3.1). The
 passes with it; `workerd` is not in the dev image, so the Workers-specific
 engine is still not exercised in CI, and that remains the one environmental
 risk for the SIMD path (V8 in Workers supports SIMD; the shim is unchanged).
+
+**The arena on Workers (P16).** `nmbuf` grows the artifact's single linear
+memory and owns those pages; for a 1 MiB object the arena uses a few MiB (the
+message plus its scratch) and releases them before the call returns, so the
+128 MB/isolate limit is not approached differently from the pre-P16 copy
+budget. The arena does **not** use the multi-memory proposal, precisely because
+Workers support for it has not been verified — the module imports the memory
+the artifact already exports. P16's `bench` reports the allocator's
+`grown_pages` and high-water mark, so the Worker's staging cost is measured, not
+assumed.
 
 Background: Cloudflare, *Announcing WASI on Workers*,
 <https://blog.cloudflare.com/announcing-wasi-on-workers/> — the WASI preview1

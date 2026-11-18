@@ -3,4 +3,4 @@
 (test
  (name test_flow)
  (modules test_flow)
- (libraries nmproto nmcore nmcbor nmverified))
+ (libraries nmproto nmcore nmcbor nmverified nmbuf))

@@ -86,9 +86,9 @@ with `unrecognized instruction`. `scripts/build-wasi.sh` puts
 `--enable-simd` flag is thus still needed, but it is a build detail, not a
 blocker. `scripts/build-nmsimd-wat.sh` runs the same wrapper pattern.
 
-**(b) There is no staging bridge, and none is needed.** OCaml `string` and
-`Bytes.t` are `(array (mut i8))` in the WasmGC heap, and the module reads and
-writes them **in place**:
+**(b) No staging bridge was needed through P15; P16 adds an optional arena.**
+OCaml `string` and `Bytes.t` are `(array (mut i8))` in the WasmGC heap, and the
+module reads and writes them **in place**:
 
 ```wat
 (type $bytes (array (mut i8)))
@@ -97,10 +97,11 @@ writes them **in place**:
 ```
 
 A `v128` is rebuilt from 16 `array.get_u`s (and written back with 16
-`array.set`s) once per 16-byte block, which is ~1–2 % of a full AES batch. The
-module declares **no linear memory**, so the merged artifact keeps the single
-memory the Worker build requires. P13's "GC array → linear memory → kernel →
-back" bridge is not part of this design.
+`array.set`s) once per 16-byte block, which is ~1–2 % of a full AES batch. P16
+adds the optional `nmbuf` arena for messages above 4 KiB: the module imports
+the artifact's existing linear memory and the kernels take `off/len` (§4). The
+`$bytes` path remains, is still the small-message path, and is the oracle the
+arena is compared against.
 
 **(c) A JS `//Provides:` host is still not a route.** JavaScript cannot see our
 `v128` values at all, and a byte-by-byte JS SIMD emulation would lose to the
@@ -152,8 +153,9 @@ misdiagnosis and item 3 does not exist:
 2. **The SIMD flag.** `wasm-merge`/`wasm-opt`/`wasm-as` wrappers appending
    `--enable-simd`, put on `PATH` for the `wasm_of_ocaml` invocation in
    `scripts/build-wasi.sh` (§1.3a).
-3. **No staging bridge.** The operands are read and written in place as
-   `(array (mut i8))` (§1.3b). The artifact keeps a single memory.
+3. **No staging bridge in the `$bytes` path.** The operands are read and written
+   in place (§1.3b); P16 adds the optional `nmbuf` arena, which imports the
+   artifact's existing memory (no multi-memory).
 4. **The kernels.** `wasi/nmsimd/nmsimd.wat`. P14 shipped a *generated*
    module (`wasi/nmsimd/gen_nmsimd.py` parsed the gate list and unrolled a
    16-block x 4-row x 8-plane layout, 282 KB). **P15 removed the generator**:
@@ -171,20 +173,23 @@ misdiagnosis and item 3 does not exist:
 5. **Measured, not estimated.** `nmcore.wasm`, 1 MiB, same host, before/after
    (`bench` inside the artifact):
 
-| operation | P13 artifact | P14 artifact | P15 artifact |
-|---|---|---|---|
-| AES-blocks (direct OCaml path, unchanged) | 8.6–9.0 MiB/s | 8.3–9.1 | 8.6–9.0 |
-| CTR | 10.4–10.8 | 69.2–69.4 | **87–91** |
-| GHASH (strict, the only client path) | 3.0–3.5 | 31.2–32.8 | 32.0–32.6 |
-| `seal` (strict) | 1.5–1.7 | 21.4–21.8 | **22.3–23.0** |
-| `open` | 2.0–2.2 | 21.5–22.2 | **22.4–23.5** |
+| operation | P13 artifact | P14 artifact | P15 artifact | P16 artifact |
+|---|---|---|---|---|
+| AES-blocks (direct OCaml path, unchanged) | 8.6–9.0 MiB/s | 8.3–9.1 | 8.6–9.0 | 8.4–8.8 |
+| CTR | 10.4–10.8 | 69.2–69.4 | **87–91** | 87.4–88.1 |
+| GHASH (strict, the only client path) | 3.0–3.5 | 31.2–32.8 | 32.0–32.6 | 29.5–32.6 |
+| `seal` (strict) | 1.5–1.7 | 21.4–21.8 | **22.3–23.0** | **23.7–24.7** |
+| `open` | 2.0–2.2 | 21.5–22.2 | **22.4–23.5** | **23.2–24.3** |
 
 The AES-blocks column does not move because it is the direct OCaml bitslice on
 every artifact (§2 item 4); P15's canonical layout shows up in CTR (+29 %),
 seal (+5.6 %) and open (+5 %), with GHASH flat and nothing regressing more than
-5 %. The estimate in P13 was "2–4x on AES, 1.5–2.5x on GHASH"; the measured GHASH
-gain is ~10x, because the whole loop leaves the boxed-`Int64` world for
-registers.
+5 %.  P16's arena buffer (above 4 KiB) adds +5.0 % to seal and +9.2 % to the
+Worker ABI entry point, with CTR/GHASH flat ([`AEAD.md`](AEAD.md) §6.6); the
+CTR figure is the `$bytes` kernel because the raw entry point stays on it, so
+it is directly comparable with P15.  The estimate in P13 was "2–4x on AES,
+1.5–2.5x on GHASH"; the measured GHASH gain is ~10x, because the whole loop
+leaves the boxed-`Int64` world for registers.
 
 ## 3. The P13 answer, updated by P14
 
@@ -224,36 +229,53 @@ is unchanged at ~20 MiB/s ([`BUDGET.md`](BUDGET.md) §2/§4). The full vector se
 — FIPS 197 C.3, SP 800-38A F.5.5, GCM spec 13-16, the Wycheproof AES-256
 subset, the derived tamper matrix, payload sizes through 1 MiB+1 and an NMC3
 round trip — runs inside the wasm artifact from `in-container.sh check`.
-## 4. Probe 13: a bigstring-style buffer in linear memory — possible, but not the bottleneck
+## 4. Probe 13: a bigstring-style buffer in linear memory — implemented, measured
 
 A custom buffer whose bytes live in the shared linear memory (`v128.load`/
 `v128.store` reachable directly, an `off/len` handle in the OCaml heap instead
-of a GC array) was probed, because it is the natural way to remove the last
-per-byte work from the kernels (`scripts/probes/13-linear-arena.sh`,
-`13b-linear-arena-stages.sh`):
+of a GC array) was probed in P16-prep, because it is the natural way to remove
+the last per-byte work from the kernels
+(`scripts/probes/13-linear-arena.sh`, `13b-linear-arena-stages.sh`). **P16
+implemented it** as `lib/nmbuf` and the arena kernels, so this section now
+records what the probe established, what the implementation measured, and
+which part of the original estimate was wrong.
 
 * **The arena works.** `(import "env" "memory" (memory $mem 1))` resolves
   against the runtime's memory in the merged artifact, the module instantiates,
   and `memory.grow` + `v128.store`/`v128.load` on the grown pages is the
   expected shape for an arena. (Two caveats found on the way: a second
-  `(memory)` would need multi-memory, which Workers support is unverified;
-  and an export with *zero* parameters trips the same `(ref (exact $func.N))`
-  mismatch as raw `i32` exports, so every export needs at least one `(ref eq)`
-  parameter. The runtime does not export `caml_string_get`-style accessors, so
-  reading `$bytes` keeps using the `$bytes` cast — which works.)
-* **It would buy single-digit percent, not a step change.** The kernels are
-  not load-bound. Per 16-byte GHASH block the work is ~16 `array.get_u` loads
-  against 128 chain iterations x ~5 v128 ops (~640): loads are **2.4 %**. For
-  AES-CTR, 8 blocks per batch cost ~128 loads + ~128 stores against ~2 200
-  round ops: ~**10 %**. So a zero-copy arena would move `seal` from 22.3 to
-  roughly 24-25 MiB/s, and it would add a GC-invisible manual-memory type to
-  the API surface.
-* **The bottleneck is GHASH's dependency chain**, which is what the column
-  decomposition shows: `1/seal = 1/CTR + 1/GHASH` gives
-  `1/87.5 + 1/32.8 -> 23.9 MiB/s` against a measured 22.3-23.5, i.e. GHASH is
-  ~73 % of the seal time. Fixing that is worth ~30-50 % on `seal`; changing the
-  buffer representation is worth ~10 %.
+  `(memory)` would need multi-memory, which Workers support is unverified, so
+  the arena uses the one memory the artifact already exports; and an export
+  with *zero* parameters trips the same `(ref exact $func.N)` mismatch as raw
+  `i32` exports, so every export needs at least one `(ref eq)` parameter. The
+  runtime does not export `caml_string_get`-style accessors, so a GC array can
+  only be read through the `$bytes` cast — which is why `blit_in`/`blit_out`
+  are byte loops inside WAT. Probe 13 as first committed also passed OCaml
+  `int`s through `Int32_val` and trapped; it is corrected to i31 in this phase,
+  and the same i31 discipline is what `lib/nmbuf` uses.)
+* **A second grow is not necessarily adjacent.** Probe 13 now measures it:
+  the OCaml runtime grew linear memory between two of our grows, so
+  `arena_init 16` followed by `grow_more 16` returns bases 262,144 and
+  1,441,792. The allocator therefore tracks *segments* (one per grow) instead
+  of assuming one contiguous region; the `Bytes` store always grows
+  contiguously and the segment merger makes that transparent.
+* **Staging cost.** One 1 MiB `blit_in` + `blit_out` measured **4.25-4.37 ms
+  (458-470 MiB/s)** inside `dist/nmcore.wasm` — not the 5.7 ms the raw probe
+  reported, but the same order. For a seal that is ~2.2 µs/KiB, against a
+  kernel saving that scales with the message.
+* **What the probe got right and wrong.** Right: the kernels are not load-bound
+  in *op count*, so the change is single-digit percent, and GHASH's dependency
+  chain is the bottleneck. Wrong: it concluded the arena would not pay. The
+  measured result is **+5.0 % on the seal column and +9.2 % on the Worker ABI
+  entry point** at 1 MiB (+6 % at 8 MiB), because the vector store removed more
+  of the CTR loop than the op count suggested and the staging is amortised over
+  CTR + GHASH. The arena ships as the default above a measured 4 KiB
+  (`Aes_gcm.arena_threshold`), as an opt-in below it, and the `$bytes` design
+  stays as the oracle and small-message path.
 
-Conclusion: keep the `$bytes`-in-place design. The next performance work is a
-four-block-aggregated (or 4-bit-table) v128 GHASH, then nothing structural is
-left without carry-less multiply or AES-NI, neither of which wasm 2.0 offers.
+Conclusion, updated: the `$bytes`-in-place design is no longer the only one;
+the arena is the right representation for messages above 4 KiB and the basis
+for streaming. The next performance work is still a four-block-aggregated (or
+4-bit-table) v128 GHASH — worth ~30-50 % on seal, far more than the ~5 % the
+buffer representation bought — then nothing structural is left without
+carry-less multiply or AES-NI, neither of which wasm 2.0 offers.

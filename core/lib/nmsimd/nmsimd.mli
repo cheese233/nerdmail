@@ -85,6 +85,44 @@ val ghash : h:string -> aad:string -> ct:string -> out:bytes -> unit
     direct OCaml code so that this module never indexes memory with a
     secret-derived value (docs/AEAD.md §4.3). *)
 
+(** {2 Arena entry points}
+
+    The same two kernels over {!Nmbuf} buffers: they take a handle (an
+    absolute linear-memory offset plus a length) instead of a GC
+    `(array i8)`, so the wasm side reads and writes the bytes with
+    [v128.load]/[v128.store] — one 16-byte access per block instead of
+    sixteen `array.get_u`s (docs/NMSIMD.md §4.5, docs/NMBUF.md).
+
+    They exist only in the v128 build whose [Nmbuf] is the linear-memory
+    arena; {!buf_available} is the runtime probe and is [false] on the
+    [scalar]/[fast] backends and on a `Bytes`-backed `Nmbuf`.  Callers must
+    keep the `$bytes` path for those builds (the two are byte-identical; the
+    wasm harness checks it). *)
+
+val buf_available : bool
+
+val ctr_xor_buf :
+  rk:Nmbuf.t ->
+  iv:Nmbuf.t ->
+  src:Nmbuf.t ->
+  dst:Nmbuf.t ->
+  first_block:int32 ->
+  len:int ->
+  unit
+(** [ctr_xor_buf ~rk ~iv ~src ~dst ~first_block ~len] is {!ctr_xor} over
+    arena buffers: [rk] holds the 1920-byte round-key blob, [iv] the 16-byte
+    J0 block, [src]/[dst] the message (they may be the same buffer: every
+    byte is loaded before it is stored), [len] bytes starting at offset 0.
+    The partial last block is written through a temporary 16-byte arena
+    scratch allocated here and released in a [Fun.protect].
+    @raise Invalid_argument if a buffer is too short or [len] is negative. *)
+
+val ghash_buf :
+  h:Nmbuf.t -> aad:Nmbuf.t -> ct:Nmbuf.t -> out:Nmbuf.t -> unit
+(** [ghash_buf ~h ~aad ~ct ~out] is {!ghash} over arena buffers.  [h] and
+    [out] are 16 bytes; the aad/ct lengths are their handles' lengths, so a
+    view can be passed directly. *)
+
 (** [of_bits l] is the vector whose bit [i] is [l.(i)] (least significant
     first); [l] must have 128 elements.
     @raise Invalid_argument if [l] is not 128 bits long. *)

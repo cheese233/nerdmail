@@ -599,11 +599,12 @@ let ghash_table (h, l) aad ct =
   let rh, rl = mul tab (logxor !zh la, logxor !zl lc) in
   (rh, rl)
 
-(** Table-free GHASH, four-block aggregated.  When the wasm v128 backend is
-    compiled in this is one call into wasi/nmsimd/nmsimd.wat, whose whole-vector
-    bit-serial multiply is the same 128 fixed mask iterations; otherwise the
-    direct OCaml code below runs.  Both are byte-identical (selftest). *)
-let ghash_strict (h, l) aad ct =
+(** Table-free GHASH, four-block aggregated, on the `$bytes` kernel.  When the
+    wasm v128 backend is compiled in this is one call into
+    wasi/nmsimd/nmsimd.wat, whose whole-vector bit-serial multiply is the same
+    128 fixed mask iterations; otherwise the direct OCaml code below runs.
+    Both are byte-identical (selftest). *)
+let ghash_strict_bytes (h, l) aad ct =
   if Nmsimd.bulk_available then begin
     let out = Bytes.create 16 in
     Nmsimd.ghash ~h:(Bytes_util.u64_be h ^ Bytes_util.u64_be l) ~aad ~ct ~out;
@@ -665,8 +666,64 @@ let ghash_strict (h, l) aad ct =
   end
 
 (** GHASH according to the selected mode. *)
-let ghash_of mode h aad ct =
-  match mode with Table -> ghash_table h aad ct | Strict -> ghash_strict h aad ct
+
+(* ------------------------------------------------------------------ *)
+(* P16: the arena path                                                  *)
+(* ------------------------------------------------------------------ *)
+
+(** How a call decides between the `$bytes` kernels and the arena kernels. *)
+type arena_mode = Auto | Force | Never
+
+(** True only in a build whose [Nmbuf] is the linear-memory arena *and* whose
+    [nmsimd] backend exposes the arena entry points (the shipped wasm
+    artifacts).  Native builds stay on the `$bytes`/direct code. *)
+let arena_available = Nmsimd.buf_available && Nmbuf.arena_enabled
+
+(** Messages below this many bytes stay on the `$bytes` path even when the
+    arena is available.  Measured on the same host inside nmcore.wasm
+    (docs/NMBUF.md §7): the arena seal is 0.94x at 1 KiB and 1.11x at 4 KiB,
+    then 1.05-1.10x from 16 KiB to 8 MiB.  The break-even is between 1 and
+    4 KiB; 4 KiB is the first measured size where the arena wins, so that is
+    the threshold (the staging cost is ~2.2 us/KiB and the fixed per-seal
+    overhead — six arena allocations plus ~2 KB of prelude blits — is a few
+    microseconds). *)
+let arena_threshold = 4096
+
+let want_arena mode n =
+  match mode with
+  | Never -> false
+  | Force -> arena_available
+  | Auto -> arena_available && n >= arena_threshold
+
+(** The arena GHASH: one [blit_in] per input and one [blit_out] for the tag,
+    then the whole block loop runs inside wasm on linear memory. *)
+let ghash_strict_arena (h, l) aad ct =
+  let la = String.length aad and lc = String.length ct in
+  Nmbuf.with_buffers [ 16; la; lc; 16 ] (fun bufs ->
+      match bufs with
+      | [ hb; ab; cb; ob ] ->
+          Nmbuf.blit_in hb ~dst_off:0
+            ~src:(Bytes.of_string (Bytes_util.u64_be h ^ Bytes_util.u64_be l))
+            ~src_off:0 ~len:16;
+          if la > 0 then
+            Nmbuf.blit_in ab ~dst_off:0 ~src:(Bytes.unsafe_of_string aad)
+              ~src_off:0 ~len:la;
+          if lc > 0 then
+            Nmbuf.blit_in cb ~dst_off:0 ~src:(Bytes.unsafe_of_string ct)
+              ~src_off:0 ~len:lc;
+          Nmsimd.ghash_buf ~h:hb ~aad:ab ~ct:cb ~out:ob;
+          let s = Bytes.unsafe_to_string (Nmbuf.to_bytes ob) in
+          (Bytes_util.u64_be_at s 0, Bytes_util.u64_be_at s 8)
+      | _ -> assert false)
+
+let ghash_strict ~arena (h, l) aad ct =
+  if arena then ghash_strict_arena (h, l) aad ct
+  else ghash_strict_bytes (h, l) aad ct
+
+let ghash_of ~arena mode h aad ct =
+  match mode with
+  | Table -> ghash_table h aad ct
+  | Strict -> ghash_strict ~arena h aad ct
 
 let default_ghash = Strict
 
@@ -702,7 +759,7 @@ let inc32 (v : int32) =
     Otherwise this is the direct OCaml bitslice below — the two produce
     byte-identical output and both are exercised by the selftest
     (docs/NMSIMD.md §4.4, §6). *)
-let gctr (c : Aes_bs.ctx) nonce data =
+let gctr_bytes (c : Aes_bs.ctx) nonce data =
   let n = String.length data in
   if n = 0 then ""
   else if Nmsimd.bulk_available then begin
@@ -757,6 +814,34 @@ let gctr (c : Aes_bs.ctx) nonce data =
     Bytes.unsafe_to_string out
   end
 
+(** The same GCTR over the arena: the round keys, J0 and the message are
+    staged once, the whole stream (tail included) runs in wasm on linear
+    memory, and the result is blitted out once. *)
+let gctr_arena (c : Aes_bs.ctx) nonce data =
+  let n = String.length data in
+  if n = 0 then ""
+  else
+    Nmbuf.with_buffers [ 1920; 16; n ] (fun bufs ->
+        match bufs with
+        | [ rkb; ivb; mb ] ->
+            Nmbuf.blit_in rkb ~dst_off:0 ~src:(Aes_bs.v128_round_keys c)
+              ~src_off:0 ~len:1920;
+            Nmbuf.blit_in ivb ~dst_off:0
+              ~src:(Bytes.of_string (nonce ^ "\000\000\000\001"))
+              ~src_off:0 ~len:16;
+            Nmbuf.blit_in mb ~dst_off:0 ~src:(Bytes.unsafe_of_string data)
+              ~src_off:0 ~len:n;
+            Nmsimd.ctr_xor_buf ~rk:rkb ~iv:ivb ~src:mb ~dst:mb ~first_block:2l
+              ~len:n;
+            let out = Bytes.create n in
+            Nmbuf.blit_out mb ~src_off:0 ~dst:out ~dst_off:0 ~len:n;
+            Bytes.unsafe_to_string out
+        | _ -> assert false)
+
+let gctr ?(arena = Auto) (c : Aes_bs.ctx) nonce data =
+  if want_arena arena (String.length data) then gctr_arena c nonce data
+  else gctr_bytes c nonce data
+
 (* ------------------------------------------------------------------ *)
 (* Measurement / cross-check helpers                                   *)
 (* ------------------------------------------------------------------ *)
@@ -764,19 +849,24 @@ let gctr (c : Aes_bs.ctx) nonce data =
 (** Raw GCTR over the payload counter schedule.  This is the CTR stream that
     [seal]/[open_] use; it is exposed so the throughput harness can report it
     separately from GHASH (docs/AEAD.md §6).  Same length policy as [seal]. *)
-let ctr_xor ~key ~nonce data =
+let ctr_xor ?(arena = Never) ~key ~nonce data =
   check_key key;
   check_nonce nonce;
   check_len (String.length data);
-  gctr (Aes_bs.init ~key) nonce data
+  gctr ~arena (Aes_bs.init ~key) nonce data
 
 (** GHASH over `aad || pad || ct || pad || lengths` with an explicit 16-byte
     hash key [h].  Exposed for the benchmark and for cross-checking the two
-    implementations; [seal]/[open_] never take this path directly. *)
-let ghash_bytes ?(ghash = default_ghash) ~h ~aad ~ct () =
+    implementations; [seal]/[open_] never take this path directly.  The
+    default is the `$bytes` kernel so this raw-kernel measurement stays
+    comparable across phases; `~arena:Force` measures the arena variant,
+    which is what [seal]/[open_] use above {!arena_threshold}. *)
+let ghash_bytes ?(ghash = default_ghash) ?(arena = Never) ~h ~aad ~ct () =
   if String.length h <> 16 then invalid_arg "Aes_gcm.ghash_bytes: h must be 16 bytes";
   let hi = Bytes_util.u64_be_at h 0 and lo = Bytes_util.u64_be_at h 8 in
-  pack (ghash_of ghash (hi, lo) aad ct)
+  pack
+    (ghash_of ~arena:(want_arena arena (String.length aad + String.length ct))
+       ghash (hi, lo) aad ct)
 
 (** The same GHASH with the [Table] path expressed over {!Table_simd}: the
     128-bit entries are one [Nmsimd.Int64x2] each and the per-lookup XOR is one
@@ -795,30 +885,124 @@ let ghash_table_simd ~h ~aad ~ct ~byte_tables =
 (* Seal / open                                                         *)
 (* ------------------------------------------------------------------ *)
 
-(** [seal ~key ~nonce ~aad pt] = ciphertext || 16-byte tag.
-    [?ghash] selects the GHASH implementation ([Strict] by default). *)
-let seal ?(ghash = default_ghash) ~key ~nonce ~aad pt =
-  check_key key;
-  check_nonce nonce;
-  check_len (String.length pt);
-  let c = Aes_bs.init ~key in
-  let j0 = nonce ^ "\000\000\000\001" in
-  (* one batch gives both H = AES_K(0^16) and AES_K(J0) *)
+(** One batch gives both H = AES_K(0^16) and AES_K(J0); returns the pair and
+    the J0 mask. *)
+let prep_j0 (c : Aes_bs.ctx) (j0 : string) =
   let prep = Bytes.make (16 * Aes_bs.blocks_per_batch) '\000' in
   Bytes.blit_string j0 0 prep 16 16;
   let pout = Bytes.create (16 * Aes_bs.blocks_per_batch) in
   Aes_bs.encrypt_blocks c ~blocks:Aes_bs.blocks_per_batch
     ~src:(Bytes.unsafe_to_string prep) ~src_off:0 ~dst:pout ~dst_off:0;
   let pout_s = Bytes.unsafe_to_string pout in
-  let h = (Bytes_util.u64_be_at pout_s 0, Bytes_util.u64_be_at pout_s 8) in
-  let j0_mask = String.sub pout_s 16 16 in
-  let ct = gctr c nonce pt in
-  let tag = xor_bytes j0_mask (pack (ghash_of ghash h aad ct)) in
-  ct ^ tag
+  ( (Bytes_util.u64_be_at pout_s 0, Bytes_util.u64_be_at pout_s 8),
+    String.sub pout_s 16 16 )
+
+(** The whole seal on the arena.  One message-sized [blit_in] (the plaintext)
+    and one message-sized [blit_out] (ciphertext || tag); the round keys, J0,
+    H and AAD are staged once as small constants.  The message is hashed and
+    encrypted in the *same* arena buffer, so a 1 MiB object is copied once in
+    and once out, never per chunk. *)
+let seal_arena (c : Aes_bs.ctx) ~j0 ~h ~j0_mask aad pt =
+  let n = String.length pt and la = String.length aad in
+  Nmbuf.with_buffers [ 1920; 16; 16; la; n + 16 ] (fun bufs ->
+      match bufs with
+      | [ rkb; ivb; hb; ab; msg ] ->
+          Nmbuf.blit_in rkb ~dst_off:0 ~src:(Aes_bs.v128_round_keys c)
+            ~src_off:0 ~len:1920;
+          Nmbuf.blit_in ivb ~dst_off:0 ~src:(Bytes.of_string j0) ~src_off:0
+            ~len:16;
+          Nmbuf.blit_in hb ~dst_off:0
+            ~src:(Bytes.of_string (Bytes_util.u64_be (fst h) ^ Bytes_util.u64_be (snd h)))
+            ~src_off:0 ~len:16;
+          if la > 0 then
+            Nmbuf.blit_in ab ~dst_off:0 ~src:(Bytes.unsafe_of_string aad)
+              ~src_off:0 ~len:la;
+          if n > 0 then
+            Nmbuf.blit_in msg ~dst_off:0 ~src:(Bytes.unsafe_of_string pt)
+              ~src_off:0 ~len:n;
+          let ct = Nmbuf.sub msg ~off:0 ~len:n in
+          let tag = Nmbuf.sub msg ~off:n ~len:16 in
+          Nmsimd.ctr_xor_buf ~rk:rkb ~iv:ivb ~src:ct ~dst:ct ~first_block:2l
+            ~len:n;
+          Nmsimd.ghash_buf ~h:hb ~aad:ab ~ct ~out:tag;
+          let out = Bytes.create (n + 16) in
+          Nmbuf.blit_out msg ~src_off:0 ~dst:out ~dst_off:0 ~len:(n + 16);
+          for i = 0 to 15 do
+            Bytes.unsafe_set out (n + i)
+              (Char.unsafe_chr
+                 (Char.code (Bytes.unsafe_get out (n + i))
+                 lxor Char.code (String.unsafe_get j0_mask i)))
+          done;
+          Bytes.unsafe_to_string out
+      | _ -> assert false)
+
+(** Authenticated decryption on the arena: verify the tag first (the arena
+    body is not decrypted until it does), then GCTR in place and one
+    [blit_out].  One message-sized transfer each way. *)
+let open_arena (c : Aes_bs.ctx) ~j0 ~h ~j0_mask aad body tag =
+  let n = String.length body and la = String.length aad in
+  Nmbuf.with_buffers [ 1920; 16; 16; la; n; 16 ] (fun bufs ->
+      match bufs with
+      | [ rkb; ivb; hb; ab; mb; tb ] ->
+          Nmbuf.blit_in rkb ~dst_off:0 ~src:(Aes_bs.v128_round_keys c)
+            ~src_off:0 ~len:1920;
+          Nmbuf.blit_in ivb ~dst_off:0 ~src:(Bytes.of_string j0) ~src_off:0
+            ~len:16;
+          Nmbuf.blit_in hb ~dst_off:0
+            ~src:
+              (Bytes.of_string
+                 (Bytes_util.u64_be (fst h) ^ Bytes_util.u64_be (snd h)))
+            ~src_off:0 ~len:16;
+          if la > 0 then
+            Nmbuf.blit_in ab ~dst_off:0 ~src:(Bytes.unsafe_of_string aad)
+              ~src_off:0 ~len:la;
+          if n > 0 then
+            Nmbuf.blit_in mb ~dst_off:0 ~src:(Bytes.unsafe_of_string body)
+              ~src_off:0 ~len:n;
+          Nmsimd.ghash_buf ~h:hb ~aad:ab ~ct:mb ~out:tb;
+          let got = Bytes.unsafe_to_string (Nmbuf.to_bytes tb) in
+          let expect = Bytes.create 16 in
+          for i = 0 to 15 do
+            Bytes.unsafe_set expect i
+              (Char.unsafe_chr
+                 (Char.code (String.unsafe_get got i)
+                 lxor Char.code (String.unsafe_get j0_mask i)))
+          done;
+          if Bytes_util.equal_ct (Bytes.unsafe_to_string expect) tag then begin
+            if n > 0 then
+              Nmsimd.ctr_xor_buf ~rk:rkb ~iv:ivb ~src:mb ~dst:mb
+                ~first_block:2l ~len:n;
+            let plain = Bytes.create n in
+            if n > 0 then
+              Nmbuf.blit_out mb ~src_off:0 ~dst:plain ~dst_off:0 ~len:n;
+            Ok (Bytes.unsafe_to_string plain)
+          end
+          else Error `Auth
+      | _ -> assert false)
+
+(** [seal ~key ~nonce ~aad pt] = ciphertext || 16-byte tag.
+    [?ghash] selects the GHASH implementation ([Strict] by default); [?arena]
+    selects the buffer representation ([Auto] by default: the arena only at
+    or above {!arena_threshold}).  [Table] has no arena variant and always
+    takes the direct path. *)
+let seal ?(ghash = default_ghash) ?(arena = Auto) ~key ~nonce ~aad pt =
+  check_key key;
+  check_nonce nonce;
+  check_len (String.length pt);
+  let c = Aes_bs.init ~key in
+  let j0 = nonce ^ "\000\000\000\001" in
+  let h, j0_mask = prep_j0 c j0 in
+  if want_arena arena (String.length pt) && ghash = Strict then
+    seal_arena c ~j0 ~h ~j0_mask aad pt
+  else begin
+    let ct = gctr_bytes c nonce pt in
+    let tag = xor_bytes j0_mask (pack (ghash_of ~arena:false ghash h aad ct)) in
+    ct ^ tag
+  end
 
 (** Authenticated decryption.  `Ok pt` only when the tag verifies; otherwise
     `Error `Auth` and no plaintext. *)
-let open_ ?(ghash = default_ghash) ~key ~nonce ~aad ct =
+let open_ ?(ghash = default_ghash) ?(arena = Auto) ~key ~nonce ~aad ct =
   check_key key;
   check_nonce nonce;
   let n = String.length ct in
@@ -829,17 +1013,13 @@ let open_ ?(ghash = default_ghash) ~key ~nonce ~aad ct =
     check_len (String.length body);
     let c = Aes_bs.init ~key in
     let j0 = nonce ^ "\000\000\000\001" in
-    let prep = Bytes.make (16 * Aes_bs.blocks_per_batch) '\000' in
-    Bytes.blit_string j0 0 prep 16 16;
-    let pout = Bytes.create (16 * Aes_bs.blocks_per_batch) in
-    Aes_bs.encrypt_blocks c ~blocks:Aes_bs.blocks_per_batch
-      ~src:(Bytes.unsafe_to_string prep) ~src_off:0 ~dst:pout ~dst_off:0;
-    let pout_s = Bytes.unsafe_to_string pout in
-    let h = (Bytes_util.u64_be_at pout_s 0, Bytes_util.u64_be_at pout_s 8) in
-    let j0_mask = String.sub pout_s 16 16 in
-    let expect =
-      xor_bytes j0_mask (pack (ghash_of ghash h aad body))
-    in
-    if Bytes_util.equal_ct expect tag then Ok (gctr c nonce body)
-    else Error `Auth
+    let h, j0_mask = prep_j0 c j0 in
+    if want_arena arena (String.length body) && ghash = Strict then
+      open_arena c ~j0 ~h ~j0_mask aad body tag
+    else
+      let expect =
+        xor_bytes j0_mask (pack (ghash_of ~arena:false ghash h aad body))
+      in
+      if Bytes_util.equal_ct expect tag then Ok (gctr_bytes c nonce body)
+      else Error `Auth
   end

@@ -313,9 +313,46 @@ Constant time does not regress: the wasm module has no array indexed by a
 secret (the S-box is the same boolean circuit, the counter lanes are built with
 `i8x16.bitmask`, the GHASH reduction is `-(bit)` masks), its control flow is
 fixed by the message length alone, and the `Table` path it never uses remains
-opt-in. What *does* change is that the Worker's seal-only profile now runs its
-CTR in SIMD while still selecting the table GHASH — which is why the Worker
-rate is capped at the table's ~18 MiB/s (§6.4, and the P13 note below).
+opt-in. The P14 follow-up moved the Worker's seal-only profile from `Table` to
+`Strict` too, so no shipped profile indexes a table with the secret GHASH
+state any more (the rate effect is in §6.4/§6.5).
+
+### 5.5 P16: the arena path, and one payload copy each way
+
+P16 makes the message buffer's representation selectable. `lib/nmbuf` is a
+bigstringaf-style handle whose bytes live either in a `Bytes.t` (native) or in
+the shared linear memory (the `NMBUF_BACKEND=v128` artifact); the arena
+variants of the two kernels take `off/len` and read/write with
+`v128.load`/`v128.store` ([`NMBUF.md`](NMBUF.md), [`NMSIMD.md`](NMSIMD.md)
+§4.5). `Aes_gcm` uses them when `arena_available` **and**
+`len >= arena_threshold` (4096 bytes, measured — [`NMBUF.md`](NMBUF.md) §7);
+`?arena:` selects `Auto` (default), `Force` (measurement/testing) or `Never`.
+
+The seal path is deliberately arranged so the **message** crosses the boundary
+once in each direction, never per chunk:
+
+```
+seal_arena:  allocate  rk(1920) | J0(16) | H(16) | aad | msg(n+16)
+             blit_in   rk, J0, H, aad   (small, constant-size staging)
+             blit_in   pt  -> msg
+             ctr_xor_buf   msg -> msg   (one call, tail included)
+             ghash_buf     aad, msg[0..n) -> msg[n..n+16]
+             blit_out  msg -> ct || tag (one call)
+```
+
+`open_arena` is the mirror image and verifies the arena tag before it decrypts
+anything; on `Error `Auth` the plaintext buffer is never written. The arena
+buffers are released by `Nmbuf.with_buffers` in a `Fun.protect`, and both
+paths are byte-identical (the wasm harness runs every vector through both).
+The `Table` GHASH has no arena variant and always takes the direct path, so the
+opt-in path is unchanged; `default_ghash` stays `Strict`.
+
+Why a threshold rather than "always": the arena pays a message-sized
+`blit_in`+`blit_out` at ~460 MiB/s, which is only worth it when the kernel
+saving (a few percent of a GHASH-bound seal) grows with the message. At 1 KiB
+the arena is at parity (0.98-1.02x); at 4 KiB it wins (~1.04x) and from 16 KiB
+to 8 MiB it wins 1.04-1.10x. 4 KiB is the first measured winning size, so that
+is where the default switches.
 
 ## 6. Measured throughput
 
@@ -333,7 +370,11 @@ dune exec test/bench/bench_aead.exe        # native, same table
 ~50 ms run; 3 runs, best reported. Sizes 9 B, 16 B, 1 KiB, 64 KiB, 1 MiB,
 8 MiB. Columns: bitsliced AES-256 blocks, raw CTR stream, GHASH only, GCM
 seal, GCM open — MiB/s. A final line measures both GHASH modes on the same
-1 MiB input (see below).
+1 MiB input (see below). In the wasm artifact the harness then prints the
+**arena** block (P16): the 1 MiB staging cost, CTR/GHASH/seal through the
+`$bytes` and arena kernels, the 8 MiB bytes-vs-arena seal, the 1 KiB-256 KiB
+crossover table, and the allocator's stats — so the threshold in §5.5 is a
+measured number produced by the shipped binary.
 
 **Native x86-64** (`nerdmail/core-dev:latest`, OCaml 5.4, default = `Strict`):
 
@@ -461,6 +502,45 @@ The `1/(1/CTR + 1/GHASH)` arithmetic now gives `1/(1/89 + 1/32.3) = 23.8` at
 1 MiB, which matches the measured 22.3–23.0 seal: GHASH is again the binding
 constraint, as it has been since P14. A four-block GHASH aggregation inside the
 wasm module remains the obvious next step (it would need `H^2..H^4` in wasm).
+
+### 6.6 P16: the arena buffer, same host
+
+P16 added `lib/nmbuf` and the arena variants of both kernels, and `Aes_gcm`
+now uses them for messages ≥ 4 KiB ([`NMBUF.md`](NMBUF.md) §7). The comparison
+below is two artifacts built on the **same host**: the P15 artifact from its
+commit (`188,650 B`, `9ca893ab…`) and the P16 artifact (`226,065 B`,
+`411fe949…`), four **interleaved** 1 MiB `bench` runs:
+
+| metric (1 MiB) | P15 | P16 | change |
+|---|---|---|---|
+| CTR | 85.4–90.7 (median 89.0) | 87.4–88.1 (87.7) | flat |
+| GHASH | 32.2–33.1 (32.7) | 29.5–32.6 (31.9) | flat (noise) |
+| seal | 22.9–23.2 (23.05) | 23.7–24.7 (24.19) | **+5.0 %** |
+| open | 22.0–23.1 (22.48) | 23.2–24.3 (23.49) | **+4.5 %** |
+| `profile seal` | 22.1–22.8 (22.55) | 24.0–25.0 (24.62) | **+9.2 %** |
+
+At 8 MiB, seal moves **23.00–23.35 → 24.45–24.69 MiB/s** (+6.0 %) and
+`profile seal` **22.7–22.8 → 24.3** (+6.8 %). The CTR/GHASH columns are
+expected to be flat: their kernels did not change (the arena variants are used
+only through the seal/open orchestration; `Aes_gcm.ctr_xor`/`ghash_bytes`
+default to the `$bytes` kernels so the raw numbers stay comparable).
+
+Inside the P16 artifact the two representations can be compared directly
+(`bench` prints both): at 1 MiB `seal` is **23.40 (`$bytes`) vs 25.35 (arena)**
+MiB/s, and the arena pays a message-sized `blit_in`+`blit_out` of
+**4.30–4.35 ms (458–465 MiB/s for in+out)**. The arena GHASH block read is
+~7 % faster (34.9 vs 32.2 MiB/s standalone, staging included) because it is one
+`v128.load`+shuffle per block instead of 16 `array.get_u`s. The standalone
+arena CTR is *slower* (79–83 vs 91–94) because it pays the staging around a
+kernel that is not the bottleneck — which is exactly why the threshold exists
+and why seal (where the staging is amortised over CTR + GHASH) is the only
+default arena client.
+
+The honest verdict: +5 % on the seal column and +9 % on the Worker's ABI entry
+point, at 1 and 8 MiB, with the same GHASH and the same constant-time path.
+That is the same order as the P16-prep estimate ("~10 % on seal") once the
+staging is included, and it is not a step change: GHASH is still ~73 % of a
+seal, and nothing here touches it.
 
 ## 7. Deferred: ChaCha20-Poly1305 (`0x0002`)
 

@@ -89,6 +89,8 @@ core/
 │   ├── nmverified_ocaml/          extracted OCaml (generated; checked in)
  │   ├── nmsimd/                    128-bit SIMD primitives (OxCaml-shaped API; proved
  │   │                              scalar backend + native `fast` backend + v128 symbol ABI; docs/NMSIMD.md)
+│   ├── nmbuf/                      bigstringaf-style buffers: Bytes-backed natively, a
+│   │                              linear-memory arena in the v128 build (docs/NMBUF.md)
 │   ├── nmcore/                    pure-OCaml primitives (SHA-2/3, HKDF, AES-GCM,
 │   │                              X25519, Ed25519, ML-KEM-768, mKEM)
 │   ├── nmcbor/                    deterministic CBOR (RFC 8949 §4.2.1)
@@ -107,13 +109,15 @@ core/
 │   ├── ARCHITECTURE.md            module map + dataflow
 │   ├── SPEC-MAP.md                § of CRYPTO-CORE.md → module / test
 │   ├── VERIFICATION.md            Coq statements, proof inventory, extraction map
+│   ├── NMBUF.md                    the linear-memory buffer, the arena allocator,
+│   │                              the measured staging cost and the crossover
 │   └── WASI.md                    wasm_of_ocaml→WASI, imports/exports, Workers
 ├── PLAN.md                        this file
 ├── PROGRESS.md                    phase checkboxes (updated by every phase)
 └── dune-project
 ```
 
-Package split (dune public libraries): `nmverified`, `nmsimd`, `nmcbor`, `nmcore`,
+Package split (dune public libraries): `nmverified`, `nmsimd`, `nmbuf`, `nmcbor`, `nmcore`,
 `nmproto`, `nmabi`.
 Tests are private libraries/executables. Nothing depends on `Unix` inside the
 libraries; `Unix` is allowed only in test drivers (`test/`) and the dev CLI.
@@ -260,6 +264,7 @@ check` green, updates `PROGRESS.md`, and is committed.
 | P13 | `nmsimd` | provable 128-bit SIMD primitives (`NmSimd.v` -> `Nmsimd_ref`), OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), scalar + fast backends, hand-written `wasi/nmsimd/nmsimd.wat` v128 ABI and the honest link blocker, AES/GHASH kernels expressed once over the API | gate (Coq no-`Admitted`, extraction determinism/freshness); selftest byte-identical to direct code and to the model; abstraction cost measured, direct paths kept if > 10 %; docs/NMSIMD.md |
 | P14 | v128 in the artifact | the `(ref eq)` ABI that was the actual P13 blocker, `wasi/nmsimd/nmsimd.wat` rewritten and generated from the OCaml gate list, AES-256 key schedule + 16-block bitsliced AES + strict GHASH + two bulk entry points (`caml_nmsimd_ctr_xor`, `caml_nmsimd_ghash`) in v128; `Nmsimd.V128` real; both artifacts built with `NMSIMD_BACKEND=v128` and the AEAD hot path dispatching on `Nmsimd.bulk_available` | gate twice (standard + pristine); link+run smoke (`build-nmsimd-wat.sh`), v128 selftest (`check-nmsimd-v128.sh`); every existing vector through the bulk path in the artifact; measured: CTR 10.8 -> 70.6 MiB/s, strict GHASH 3.1 -> 32.9, seal 1.6 -> 22.0; Worker `profile seal` 1.89x (table-GHASH cap, documented); deterministic artifacts; seal-only audit; docs |
 | P15 | hand-written SIMD glue, logic back in OCaml | `wasi/nmsimd/nmsimd.wat` rewritten **by hand** in the canonical Käsper–Schwabe layout (8 blocks, 8 v128 slice registers; SubBytes = the 115-gate network once, ShiftRows = one shuffle per slice, MixColumns = the xor/xtime network, 14 rounds = a loop), `gen_nmsimd.py` deleted (no Python in the build), the AES-256 key schedule and the bitslicing of its 15 round keys back in OCaml (`Aes_bs.v128_round_keys`, a 1920-byte blob), one bulk CTR call per seal/open including the tail, and the full AEAD/Wycheproof/NMC3 vector set run inside the wasm artifact | `in-container.sh check` runs `check-nmsimd-v128.sh` + `wasi-smoke.sh` by default; `build-nmsimd-wat.sh` green with no Python; same-host A/B: CTR +29 %, seal +5.6 %, `profile seal` +10 %, GHASH flat, no column > 5 % down; artifacts deterministic; seal-only audit; gate twice (standard + pristine) |
+| P16 | `nmbuf`: a linear-memory buffer type, and kernels that take off/len | `lib/nmbuf` (package `nmbuf`): a bigstringaf-style handle on a byte range, `Bytes`-backed natively and an arena in linear memory in the v128 build, one first-fit/coalescing allocator with magic+generation headers; `wasi/nmsimd/nmsimd.wat` gains the `caml_nmbuf_*` glue and arena variants of both bulk kernels (`ctr_xor_buf`, `ghash_buf`) that read/write with `v128.load`/`v128.store` including the 8-block slice transposes; `Aes_gcm` selects the arena above a measured threshold, one payload blit each way per seal/open; `docs/NMBUF.md` | `test/unit/test_nmbuf.ml` (native allocator semantics, 10 000-op churn ending at zero live bytes), the whole AEAD/Wycheproof/tamper/payload/NMC3 set through the arena kernels under wasmtime, byte-identical arena vs `$bytes` vs direct, `Nmbuf` stats clean; `build-nmsimd-wat.sh` requires the new exports; seal-only audit; gate twice; honest measured A/B (arena ships as the default only if it wins, otherwise opt-in) |
 
 ---
 

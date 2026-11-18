@@ -49,12 +49,40 @@ val default_ghash : ghash
 (** {!Strict}: the constant-time choice (P12 follow-up made it the default;
     docs/AEAD.md §4.2). *)
 
+(** {2 Buffer representation}
+
+    [Strict] has two interchangeable kernels: the `$bytes`-in-place one (the
+    strings/bytes are GC arrays, read and written in place) and the **arena**
+    one (the bytes are [Nmbuf] handles in linear memory, and the wasm side
+    uses `v128.load`/`v128.store`).  They are byte-identical; the wasm
+    harness runs every vector through both (docs/NMBUF.md). *)
+
+type arena_mode = Auto | Force | Never
+
+val arena_available : bool
+(** True only in a build whose `Nmbuf` is the linear-memory arena and whose
+    `nmsimd` backend exposes the arena kernels (the shipped artifacts). *)
+
+val arena_threshold : int
+(** Measured crossover for {!Auto}: messages smaller than this stay on the
+    `$bytes` path.  docs/NMBUF.md §7 records the staging rate and the
+    decision. *)
+
 val seal :
-  ?ghash:ghash -> key:string -> nonce:string -> aad:string -> string -> string
-(** [seal ~key ~nonce ~aad pt] is [ct || tag16].  Deterministic. *)
+  ?ghash:ghash ->
+  ?arena:arena_mode ->
+  key:string ->
+  nonce:string ->
+  aad:string ->
+  string ->
+  string
+(** [seal ~key ~nonce ~aad pt] is [ct || tag16].  Deterministic.
+    [?arena] defaults to [Auto]; [Table] has no arena variant and always uses
+    the direct table path. *)
 
 val open_ :
   ?ghash:ghash ->
+  ?arena:arena_mode ->
   key:string ->
   nonce:string ->
   aad:string ->
@@ -64,15 +92,25 @@ val open_ :
     the plaintext only on success; any mismatch (tag, ciphertext, AAD, key
     or nonce) is `Error `Auth`. *)
 
-val ctr_xor : key:string -> nonce:string -> string -> string
+val ctr_xor :
+  ?arena:arena_mode -> key:string -> nonce:string -> string -> string
 (** Raw GCTR over the payload counter schedule (the CTR stream `seal` uses),
-    exposed for the throughput harness.  Same length policy as [seal]. *)
+    exposed for the throughput harness.  Same length policy as [seal].
+    [?arena] defaults to [Never] so this raw-kernel measurement stays
+    comparable across phases; [seal]/[open_] are the arena clients. *)
 
 val ghash_bytes :
-  ?ghash:ghash -> h:string -> aad:string -> ct:string -> unit -> string
+  ?ghash:ghash ->
+  ?arena:arena_mode ->
+  h:string ->
+  aad:string ->
+  ct:string ->
+  unit ->
+  string
 (** [ghash_bytes ~h ~aad ~ct ()] is the 16-byte GHASH with hash key [h]
     (16 bytes).  A measurement / cross-check helper; [seal] and [open_] do
-    not use this entry point. *)
+    not use this entry point.  [?arena] defaults to [Never] (the `$bytes`
+    kernel); [Force] measures the arena variant. *)
 val ghash_table_simd :
   h:string -> aad:string -> ct:string -> byte_tables:bool -> string
 (** [ghash_table_simd ~h ~aad ~ct ~byte_tables] is the {!Table} GHASH with
