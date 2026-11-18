@@ -20,6 +20,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P11 — ABI + WASI | done | `nmabi` (seal/full profiles, handle table, RHO registry, audit canaries), `nmcore.wasm`/`nmkem.wasm` via wasm_of_ocaml WASI, static seal-only canary audit, wasmtime smoke incl. cross-process mKEM, Cloudflare shim, end-to-end flow test, ABI/WASI/SPEC-MAP docs; gate green from `nerdmail-work` and pristine `nerdmail-work-p11` |
 | P12 — bitsliced AES-256 + fast GHASH | done | `aes_bs` (16-block bitsliced AES-256, Boyar–Peralta S-box, 115 gates, inline), `aes_gcm` rewritten around it, `bench_aead` + a `bench` command in both wasm artifacts that also reports the profile's own seal path, `docs/BUDGET.md`/`docs/SIMD.md`, AEAD §4–§6. GHASH: table-free `Strict` is the **default** everywhere (the table variant indexes with the secret GHASH state — corrected in a follow-up commit), and only the seal-only profile opts into the fast table path. Seal 0.68 → 11.5 MiB/s wasm on the Worker path (17x), 5.4 MiB/s on the client's constant-time path (8x), 21.3/36.2 MiB/s native (strict/table). Gate green (`nerdmail-work` + pristine `nerdmail-work-p12`) |
 | P13 — `nmsimd`: proved SIMD primitives | done | `lib/nmverified/theories/NmSimd.v` (128-bit vector: `Vec128 := list bool`, boolean laws, De Morgan, xor self-inverse, whole-vector shift laws with zero-fill, bit and lane views with round trips, lane primitives) extracted as `Nmsimd_ref`; new library `lib/nmsimd` with the OxCaml-shaped API (`Int64x2`/`Int32x4`/`Int8x16`), a `Nmsimd.Scalar` backend that *is* the extracted model, and `Nmsimd.V128` over `caml_nmsimd_v128_*` selected only by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` (30 exports, 75 v128 instructions) plus `scripts/build-nmsimd-wat.sh`, which assembles it and reports the upstream link blocker verbatim; `test/unit/test_nmsimd.ml` compares the library against direct code and against the extraction (12 groups); `Aes_gcm.gmul_nmsimd` expresses the GHASH lane pair in the API (byte-equal to the direct multiplier, 24.7 ms vs 1.55 µs, so the direct bitsliced path stays the shipped one); `docs/NMSIMD.md` + `docs/SIMD.md` rewrite; round 2 closed the lane-level and bitslice formalisation (no deferred statement) and added `Aes_bs.encrypt_blocks_simd` over the API (byte-equal, 13 055x slower with the only linkable backend, so not the default); round 3 added a native `Nmsimd.Fast` backend (`NMSIMD_BACKEND=fast`, pure-OCaml `int64` pairs, byte-checked against the model; ~100x faster than the proved backend but still ~65–150x vs the direct kernels, so the shipped path stays direct) and proved `v_extract_add8`, closing the last unstated lane equation; round 4 expressed the `Table` GHASH's 128-bit entries over `Nmsimd.Int64x2` too (`Aes_gcm.Table_simd` / `ghash_table_simd`, byte-equal for both table shapes; 5x/11x on the fast backend because the per-call table build dominates, so the shipped table path stays direct), fixed the stale `aes_gcm.mli` claim that `Table` was the default, and re-measured the shipped artifacts A/B (185,899 B `aa4a663a…`; `profile seal` medians 8.20/8.24 vs 8.29/8.25 MiB/s for round 3, i.e. within the ~1 % noise band). Gate green (`nerdmail-work` + pristine `nerdmail-work-p13`) |
+| P15 — hand-written SIMD glue, logic back in OCaml | done | `wasi/nmsimd/nmsimd.wat` rewritten **by hand** (1,406 lines, 9.6 KB wasm) in the canonical Käsper–Schwabe layout — 8 blocks per batch, 8 v128 slice registers; SubBytes is the 115-gate Boyar–Peralta network written **once**, ShiftRows one `i8x16.shuffle` per slice, MixColumns the xor/xtime network, AddRoundKey 8 xors, the 14 rounds a `loop`; `wasi/nmsimd/gen_nmsimd.py` deleted and `scripts/build-nmsimd-wat.sh` now only assembles/inspects/link+runs (no Python); the AES-256 key schedule and the bitslicing of its 15 round keys are back in OCaml (`Aes_bs.v128_round_keys`, 1920-byte blob over `Int64`) and `Nmsimd.ctr_xor` takes `round_keys/iv/src/dst/first/len`, one call per seal/open including the tail; wasm coverage now the whole AEAD set (S-box sweep, FIPS 197 C.3, SP 800-38A F.5.5, GCM 13–16, 66 Wycheproof cases, 155 derived tamper cases, payload sizes 0..1 MiB+1, strict GHASH vs table) plus an NMC3 seal→group/wrap→open round trip (which exposed and fixed a 31-bit-host `Bytes_util.u32_be` bound bug); `in-container.sh check` runs `check-nmsimd-v128.sh` + `wasi-smoke.sh` by default (`--no-wasm` escape hatch). Same-host A/B vs the P14 artifact: CTR 69.2→89.9 MiB/s (1 MiB), 69.1→92.1 (8 MiB), seal 21.4–21.8→22.3–23.0, open +5 %, `profile seal` 21.1→23.2, GHASH flat; the AES-blocks column is unchanged by construction (it benchmarks the direct OCaml bitslice, not the wasm kernel) and no column regresses > 5 %; artifacts deterministic (`188,650 B` `9ca893ab…` / `201,729 B` `d97ce8ac…`); gate green (`nerdmail-work` + pristine `nerdmail-work-p15`) |
 | P14 — v128 backend: real SIMD in the artifact | done | `wasi/nmsimd/nmsimd.wat` rewritten to 35 `(ref eq)` exports (the `(ref eq)` typing *was* the P13 blocker; no upstream fix was needed), generated by `wasi/nmsimd/gen_nmsimd.py` from the same Boyar-Peralta gate list as `aes_bs.ml`; AES-256 key schedule + 16-block bitsliced AES + strict GHASH + the `caml_nmsimd_ctr_xor`/`caml_nmsimd_ghash` bulk entry points in v128, with strings read in place (no linear memory, no staging copy); `Nmsimd.V128` is real and exposes `bulk_available`/`ctr_xor`/`ghash`; both artifacts are built with NMSIMD_BACKEND=v128 and the AEAD path dispatches at run time; `build-nmsimd-wat.sh` now fails if the module does not link and run; `check-nmsimd-v128.sh` runs the shared 13-group selftest and a v128 kernel harness under wasmtime; measured 1 MiB P13->P14: CTR 10.8->70.6, strict GHASH 3.1->32.9, seal 1.6->22.0, open 2.1->21.7 MiB/s, Worker `profile seal` 6.79->12.98 (1.89x, capped by the seal-only profile still selecting the table GHASH); `NmSimd.v` §13 (8x8 transpose identity + CTR counter/rejection lemmas); artifacts deterministic (`6aefb19e...`/`1b0f680e...`, 208,657/221,663 B); gate green (`nerdmail-work` + pristine `nerdmail-work-p14`) |
 
 ## Independent final verification (lead agent, 2026-11-16)
@@ -86,6 +87,45 @@ standard mKEM vectors, dudect/browser/release-pipeline work not run.
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P15 (hand-written SIMD glue: canonical bitslice, logic back in OCaml)
+- **Round 1.** Deleted `wasi/nmsimd/gen_nmsimd.py` and rewrote
+  `wasi/nmsimd/nmsimd.wat` by hand (1,406 lines, 9.6 KB wasm vs 282 KB
+  generated) in the canonical Käsper–Schwabe layout: 8 blocks per batch and 8
+  v128 slice registers (slice `b` = bit `b` of all 128 bytes, bit `8k+blk` =
+  bit `b` of byte `k` of block `blk`). That layout makes the whole cipher
+  loop-structured: SubBytes is one 115-gate Boyar–Peralta network, ShiftRows
+  one `i8x16.shuffle` per slice, MixColumns the xor/xtime network over the
+  slices, AddRoundKey 8 xors, the 14 rounds a `loop`. The counter bytes of a
+  group are built with one shuffle + `transpose8` per byte pair, and the
+  ciphertext is turned back into bytes by a 24-shuffle byte transpose plus one
+  bit transpose per column word.
+- **Round 1.** The OCaml/WAT split is the deliverable: OCaml keeps the AES-256
+  key schedule (`Aes.round_key`), the bitslicing of its 15 round keys into the
+  canonical layout over `Int64` (`Aes_bs.v128_round_keys`, a 1920-byte blob,
+  pinned by the wasm vector run), the J0 block, the byte length and the
+  dispatch. `Nmsimd.ctr_xor` is now
+  `round_keys/iv/src/dst/first/len`, and `Aes_gcm.gctr` makes **one** call per
+  seal/open: the tail block is truncated inside wasm, so there is no second
+  call and no per-batch boundary crossing. Native builds are unchanged.
+- **Round 1.** Coverage: `scripts/build-nmsimd-wat.sh` no longer regenerates
+  anything (no Python anywhere), and `scripts/in-container.sh check` now runs
+  `check-nmsimd-v128.sh` + `wasi-smoke.sh` after `check-seal-only.sh` (with a
+  `--no-wasm` escape hatch). The wasm harness runs the full AEAD set inside
+  the artifact — S-box sweep, FIPS 197 C.3, SP 800-38A F.5.5, GCM 13–16, all
+  66 Wycheproof AES-256 cases, 155 derived tamper cases, payload sizes
+  0/1/15/16/17/32/64/257/1 MiB/1 MiB+1 — plus an NMC3 seal→group/wrap→open
+  round trip, which no wasm test had exercised before. It immediately caught
+  `Bytes_util.u32_be`'s `v > 0xFFFFFFFF` bound wrapping to `-1` on the 31-bit
+  wasm build (fixed to compare through `Int64`).
+- **Round 1.** Measured same-host A/B against the P14 artifact
+  (`208,657 B`, built from the P14 commit): CTR 69.2→89.9 MiB/s at 1 MiB and
+  69.1→92.1 at 8 MiB, seal 21.4–21.8→22.3–23.0, open 21.5–22.2→22.4–23.5,
+  `profile seal` 21.1→23.2, GHASH flat (32); the AES-blocks column is flat by
+  construction because it benchmarks the direct OCaml bitslice, not the wasm
+  kernel (recorded in `NMSIMD.md` §6 and `AEAD.md` §6.5). No column regresses
+  more than 5 %. New artifact: `188,650 B`, `9ca893ab…` (`nmkem` `201,729 B`,
+  `d97ce8ac…`), deterministic across two builds; seal-only audit PASS.
 
 ### P14 (v128 backend: real SIMD in the Worker artifact)
 - **Round 1.** The P13 "upstream blocker" was our own export typing. The

@@ -101,13 +101,16 @@ previously-unexercised v128 source (the `k >= 64` left-shift branch had the
 two words swapped); the whole-vector shift tests in the selftest now run that
 path for the first time.
 
-## 4. The working `(ref eq)` ABI
+## 4. The hand-written v128 module (P15)
 
-`wasi/nmsimd/nmsimd.wat` is the runtime module. It is **generated** by
-`wasi/nmsimd/gen_nmsimd.py` (which parses the Boyar-Peralta gate list out of
-`lib/nmcore/aes_bs.ml`, so the hardware circuit and the OCaml bitslice cannot
-drift); the `.wat` is checked in and `scripts/build-nmsimd-wat.sh` fails if it
-is stale.
+`wasi/nmsimd/nmsimd.wat` is the runtime module. P14 *generated* it from
+`wasi/nmsimd/gen_nmsimd.py`: the script parsed the Boyar-Peralta gate list out
+of `lib/nmcore/aes_bs.ml` and unrolled a 16-block x 4-row x 8-plane layout,
+producing a 282,791-byte artifact (4,026 lines). **P15 deleted the generator and
+rewrote the module by hand.** There is no Python anywhere in the build:
+`scripts/build-nmsimd-wat.sh` only assembles (`wasm-as --enable-simd`),
+inspects (export surface, v128 instruction count) and link+runs the five-shape
+ABI smoke; the whole file is 1,406 lines and assembles to 9.6 KB.
 
 ### 4.1 Why `(ref eq)`, and why P13's attempts failed
 
@@ -135,10 +138,10 @@ and runs — `scripts/probes/12-refeq-abi.sh` was the first proof (`ident 7 = 7`
 and `scripts/build-nmsimd-wat.sh` is the permanent one: it links the module into
 a bytecode program, runs it under wasmtime and asserts five lines, one per ABI
 shape (identity, i31 add, `$bytes` length/byte read, `int64` -> `v128` -> `int64`
-round trip, `int32` -> S-box -> `int32`). P13's remaining `--enable-simd`
-wrapper requirement is real and stays: binaryen rejects `v128` unless the
-proposal is enabled, so `scripts/build-wasi.sh` puts
-`wasm-merge`/`wasm-opt`/`wasm-as` wrappers on `PATH` for the wasm_of_ocaml call.
+round trip, `int32` -> S-box -> `int32`). The `--enable-simd` wrapper requirement
+is real and stays: binaryen rejects `v128` unless the proposal is enabled, so
+`scripts/build-wasi.sh` puts `wasm-merge`/`wasm-opt`/`wasm-as` wrappers on
+`PATH` for the wasm_of_ocaml call.
 
 ### 4.2 Data representation, and why there is no staging copy
 
@@ -151,11 +154,10 @@ proposal is enabled, so `scripts/build-wasi.sh` puts
 | 128 bits | two `int64` halves, one per result half | — |
 
 `string`/`Bytes.t` are read and written **in place**: a `v128` is built from 16
-`array.get_u` (and stored with 16 `array.set`) once per 16-byte block, about
-1-2 % of a full AES batch. The module declares **no linear memory**, so the
-merged artifact keeps the single memory the Worker build requires. P13's
-"staging bridge from the GC heap to linear memory" is not needed and does not
-exist.
+`array.get_u` (and stored with 16 `array.set`) once per 16-byte block. The
+module declares **no linear memory**, so the merged artifact keeps the single
+memory the Worker build requires. P13's "staging bridge from the GC heap to
+linear memory" is not needed and does not exist.
 
 One boundary is worth stating: a 32-bit lane cannot cross an OCaml `int` under
 wasm_of_ocaml (it is a 31-bit i31), so `Int32x4.splat`/`extract_lane`/
@@ -184,37 +186,109 @@ with a runtime index vector), 6 per-lane 32-bit shift/extract, and:
 plus the two bulk entry points and five `caml_nmsimd_abi_*` exports that exist
 only so the link+run smoke test keeps exercising every ABI shape.
 
-### 4.4 The bulk entry points
+### 4.4 The canonical layout, and where the OCaml/WAT boundary is
 
-A per-operation ABI is useless for a kernel: each call boxes an `int64` and pays
-a call. The two entry points on the hot path take whole buffers instead, and do
-the whole loop inside wasm:
+P15 switched the state layout to the canonical Käsper-Schwabe one, and *that* is
+what removed the need for a generator. A batch is **8 blocks** held in **8 v128
+slice registers**: slice `b` holds bit `b` of all 128 bytes, and inside a slice
+bit `8*k + blk` is bit `b` of byte `k` of block `blk`. In other words v128 byte
+`k` is the 8 blocks' bits for state byte position `k = 4*c + r` (row `r`, column
+`c`), one bit per block:
+
+```text
+slice b:   byte 0    byte 1   ...  byte 15
+           ^^^^^^    ^^^^^^        ^^^^^^^
+           bit b of state bytes 0..15, each byte = 8 block bits
+```
+
+With this layout every construct is written **once**, whatever the number of
+blocks:
+
+* **SubBytes** — the 115-gate Boyar-Peralta network over the 8 slices
+  (`$sbox`). It is a function, not four unrolled rows: the old layout had to
+  write the circuit once per row pair.
+* **ShiftRows** — byte `4*c+r` of the output is byte `4*((c+r) mod 4)+r` of the
+  input, so it is one `i8x16.shuffle` with a constant index vector per slice.
+* **MixColumns** — the three per-column rotations are `i8x16.shuffle`s, the
+  shared term is `t = a0^a1^a2^a3`, and `xtime` is the bit-plane identity
+  `w0=u7, w1=u0^u7, w2=u1, w3=u2^u7, w4=u3^u7, w5=u4, w6=u5, w7=u6` (no
+  per-byte carry: slices are bit planes).
+* **AddRoundKey** — 8 xors against the round-key blob.
+* **the 14 rounds** — one `loop`.
+
+The old generated module could not do that: its 16-block x 4-row x 8-plane
+layout had no dynamically indexable form in WAT, so the rows were written four
+times and all rounds unrolled.
+
+**The ownership split.** wasm_of_ocaml compiles OCaml bytecode, which has no
+`v128`; each OCaml->wasm primitive call crosses a `(ref eq)` boundary, and the
+P13 measurement of per-operation SIMD expressed in OCaml was 0.38-0.83 ms per
+256-byte AES batch against 5-7 µs for the in-place kernel (§6). So the vector
+inner loops must live in WAT, and everything else must not:
+
+| owned by OCaml (`Nmcore`/`Nmsimd`) | owned by WAT |
+|---|---|
+| the AES-256 key schedule (`Nmcore.Aes.round_key`) | the 14-round block loop |
+| bitslicing all 15 round keys into the canonical 8-slice layout, over `Int64`, as one 1920-byte blob (`Aes_bs.v128_round_keys`) | loading that blob into 120 v128 slices |
+| the J0 counter block, `first`, the byte length | building 8 consecutive counters per group (one `i8x16.shuffle` + one `transpose8` per byte pair) |
+| batch/tail scheduling, buffer offsets, length policy, error paths | in-place `src` read, XOR and `dst` write with tail truncation |
+| the choice of kernel (`Nmsimd.bulk_available`) | the table-free GHASH 128-iteration multiply |
+
+The round-key packing is the one new piece of OCaml bit-plumbing. It is
+`Int64`-based (one lane per slice, then little-endian bytes) and it is
+**pinned**, not assumed: the wasm test runs the S-box sweep, FIPS 197 C.3,
+SP 800-38A F.5.5 CTR, GCM spec 13-16, the Wycheproof subset and payload sizes
+0..1 MiB+1 through this exact blob, against `Aes_bs`/`Aes` and the published
+vectors. The `(ref eq)`-shuffling of strings/bytes is unchanged (§4.2).
+
+The bulk entry points are therefore:
 
 ```
-caml_nmsimd_ctr_xor : string(key32) -> string(nonce12) -> string(src)
-                    -> bytes(dst) -> int32(first) -> int(nblocks) -> int32(next)
+caml_nmsimd_ctr_xor : round_keys(bytes, 1920) -> iv(bytes, J0) -> src -> dst
+                    -> first(int32) -> len(int) -> unit
 
-caml_nmsimd_ghash   : string(h16) -> string(aad) -> string(ct) -> bytes(out16)
-                    -> unit
+caml_nmsimd_ghash   : h(bytes16) -> aad -> ct -> out(bytes16) -> unit
 ```
 
-`ctr_xor` builds the AES-256 key schedule and the 240 bitsliced round-key words
-once per call, builds the bitsliced counter blocks for each 16-block group (the
-12 nonce bytes are constant across a call - only the four counter bytes move,
-and they are gathered with `i8x16.bitmask`), encrypts, unpacks the ciphertext
-planes back to bytes with the 8x8 `transpose8`, XORs the source and writes the
-destination. `src` and `dst` may be the same buffer (each byte is read before it
-is written). `ghash` is the *strict* table-free multiply only: 128 fixed
-iterations, `mask = i64x2.splat` of the sign-extended multiplier bit, the
-reflected shift-and-fold of `NmSimd.v` §5. The `Table` GHASH stays on the direct
-OCaml code (`docs/AEAD.md` §4.3), so this module never indexes an array with a
-secret-derived value.
+`ctr_xor` does **one call per seal/open** for a contiguous buffer: the last
+group writes only its valid bytes, and `len` truncates the final block, so the
+tail is no longer a second call. `Aes_gcm.gctr` is exactly that call;
+`Aes_gcm.seal`/`open_`/`ghash_strict` keep their `if Nmsimd.bulk_available`
+dispatch, and a native build (or a target without SIMD) runs the direct
+kernels unchanged.
 
-On the OCaml side these are `Nmsimd.ctr_xor` and `Nmsimd.ghash`, and
-`Nmsimd.bulk_available` is the runtime probe; `Aes_gcm.gctr` and
-`Aes_gcm.ghash_strict` branch on it once per call, so a native build (or a
-future target without SIMD) keeps the direct kernels with no change to the
-public API.
+The `Table` GHASH stays on the direct OCaml code (`docs/AEAD.md` §4.3), so this
+module never indexes an array with a secret-derived value.
+
+### 4.5 Size and auditability
+
+| | P14 (generated) | P15 (hand-written) |
+|---|---|---|
+| `nmsimd.wat` | 4,026 lines / 282,791 B (generated by an 881-line Python script) | 1,406 lines (115 of them the S-box gate list) |
+| `nmsimd.wasm` | 190,756 B | **9,625 B** |
+| build | `python3 gen_nmsimd.py --check` + assemble | assemble only |
+
+The ~900-line target was not met exactly, and the reason is structural rather
+than accidental: WAT cannot index **locals**, so with the state in the 8 slice
+registers the eight `local.set` statements of ShiftRows/MixColumns/AddRoundKey
+must each be written out. The alternative — an array of slices and a `loop` over
+it — was measured and rejected: it adds `array.get`/`array.set` traffic in the
+hot path (the same reason the OCaml bitslice keeps its state in locals). What
+the layout *does* remove, and what made the file auditable, is the per-row
+duplication and the round unrolling: the S-box is one function, ShiftRows is one
+shuffle template per slice, MixColumns is one network, and the 14 rounds are a
+loop. There is no repeated near-identical block in the file.
+
+The drift control is no longer "the two are generated from one gate list". It
+is behavioural: the wasm artifact runs the full native vector set
+(`scripts/check-nmsimd-v128.sh`): the 256-value S-box sweep, FIPS 197 C.3,
+SP 800-38A F.5.5, GCM spec 13-16, the whole Wycheproof AES-256 subset (39 valid
++ 27 invalid), the >= 112 derived tamper cases, payload sizes
+0/1/15/16/17/32/64/257/1 MiB/1 MiB+1, the bulk CTR against the direct bitslice,
+the strict GHASH against the table path, and an NMC3 seal -> group/wrap -> open
+round trip (which no wasm test covered before and which immediately caught a
+32-bit-host `u32_be` bound bug, now fixed). `scripts/in-container.sh check` runs
+all of it by default.
 
 ## 5. Coq inventory, extraction map, trusted base
 
@@ -281,8 +355,10 @@ same packing. What is **not** proved is that the three-mask SWAR sequence in
 64-bit word-level identity whose proof is a 2^64-case simulation, and stating it
 would not strengthen the trusted base, which is already the `nat -> int`
 extraction. The artifact checks that sequence instead: all 256 S-box values
-(`test/unit/test_nmsimd_v128.ml`) and the SP 800-38A CTR-AES256 vector
-(`scripts/check-nmsimd-v128.sh`).
+(`test/unit/test_nmsimd_v128.ml`), the FIPS 197 C.3 block, SP 800-38A F.5.5
+CTR-AES256, GCM spec 13-16, the Wycheproof AES-256 subset and every payload
+size through 1 MiB+1 (`scripts/check-nmsimd-v128.sh`), in both transpose
+directions (counter bytes -> slices and slices -> ciphertext bytes).
 
 The counter lemmas are the CTR kernel's schedule rule: `inc32` counts the low 32
 bits and **rejects** `ctr_max = 0xffffffff` instead of wrapping (SP 800-38D
@@ -322,18 +398,28 @@ the hot path: it puts the whole loop inside the wasm module (§4.4).
 **The measured image-level numbers.** The artifacts are built with
 `NMSIMD_BACKEND=v128`; the same-host A/B is the P13 artifact
 (`185,899 B`, `aa4a663a...`) against the P14 artifact
-(`208,657 B`, `6aefb19e...`) on 1 MiB of input, `bench` inside the artifact:
+(`208,657 B`, `6aefb19e...`) against the P15 artifact (`188,650 B`,
+`9ca893ab...`), `bench` inside `dist/nmcore.wasm`. The P14 and P15 columns are
+two builds on the same host, best-of-3 runs:
 
-| measurement | P13 | P14 | factor |
+| measurement | P13 | P14 | P15 |
 |---|---|---|---|
-| `nmcore.wasm` 1 MiB: AES-blocks (direct path) | 8.6–9.0 MiB/s | 8.7–11.6 | — |
-| `nmcore.wasm` 1 MiB: CTR | 10.4–10.8 | **69–72** | ~6.5x |
-| `nmcore.wasm` 1 MiB: GHASH (strict) | 3.0–3.5 | **32.7–33.3** | ~10x |
-| `nmcore.wasm` 1 MiB: `seal` (strict) | 1.5–1.7 | **21.9–22.5** | ~13x |
-| `nmcore.wasm` 1 MiB: `open` | 2.0–2.2 | **22.0–22.1** | ~10x |
-| `nmcore.wasm` 1 MiB: GHASH table vs strict | 13.1–14.6 / 3.0–3.5 | 15.9–18.4 / 32.7–33.3 | table code unchanged |
-| `nmcore.wasm`: `profile seal (1 MiB, ABI path)` | 6.78 (median of 16 pairs) | 12.78 (same 16 pairs) | 1.89x |
-| native (scalar backend, unchanged): seal / GHASH | 20.3 / 39.5 | 20.3 / 39.5 | — |
+| `nmcore.wasm` 1 MiB: AES-blocks (direct path) | 8.6–9.0 MiB/s | 8.3–9.1 | 8.6–9.0 |
+| `nmcore.wasm` 1 MiB: CTR | 10.4–10.8 | 69.2–69.4 | **87–91** |
+| `nmcore.wasm` 1 MiB: GHASH (strict) | 3.0–3.5 | 31.2–32.8 | 32.0–32.6 |
+| `nmcore.wasm` 1 MiB: `seal` (strict) | 1.5–1.7 | 21.4–21.8 | **22.3–23.0** |
+| `nmcore.wasm` 1 MiB: `open` | 2.0–2.2 | 21.5–22.2 | **22.4–23.5** |
+| `nmcore.wasm` 8 MiB: CTR / GHASH / seal | — | 69.0 / 31.6 / 21.3 | **92.1 / 32.0 / 23.1** |
+| `profile seal (1 MiB, ABI path)` | 6.78 (median) | 21.1 (same host) | **23.2** |
+
+The AES-blocks column does **not** move because it does not run through the
+wasm module at all: `bench_aead` measures `Aes_bs.encrypt_blocks`, the direct
+OCaml bitslice, on every artifact (P14's table says "direct path" too). The
+canonical-layout improvement shows up where the kernel is actually used: CTR
+is +29 % at 1 MiB and +33 % at 8 MiB, seal +5.6 %/+8 %, `profile seal` +10 %,
+GHASH is flat (within noise), and no column regresses by more than 5 %. The
+1 MiB→8 MiB spread is host/tier-up noise; the acceptance comparison used two
+builds on the same host, repeated.
 
 The `profile seal` line is the Worker's own `aead_seal`, which selects the
 **table** GHASH (§4.3 of `docs/AEAD.md`); the v128 GHASH is deliberately the
@@ -366,11 +452,14 @@ non-problem:
 2. **`--enable-simd` wrappers** — real, and kept (§4.1).
 3. **The staging bridge** — unnecessary: the module reads `(array (mut i8))` in
    place (§4.2).
-4. **The kernels** — written, generated from the same gate list as the OCaml
-   bitslice, and shipped (§4.3, §4.4).
+4. **The kernels** — written, then (P15) rewritten by hand in the canonical
+   8-slice layout with the key schedule moved back into OCaml (§4.4-§4.5).
 
 Left over, in order of value:
 
+* ~~**The generated module.**~~ **Done (P15):** `gen_nmsimd.py` is gone, the
+  module is hand-written, the S-box network is one function, the rounds are a
+  loop, and the layout is the canonical 8-slice one (§4).
 * ~~**The Worker `profile seal` ceiling.**~~ **Done (P14 follow-up):**
   `lib/nmabi/seal.ml` now seals with `Strict`, so the Worker runs the same
   constant-time v128 GHASH as every other profile. Measured effect: `profile

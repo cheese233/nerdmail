@@ -56,7 +56,11 @@ let hex_decode s =
 (* Big-endian integer encodings.  `u32_be` takes an `int` that must be in
    [0, 2^32); `u64_be` takes an `Int64.t` interpreted as unsigned. *)
 let u32_be v =
-  if v < 0 || v > 0xFFFFFFFF then invalid_arg "Bytes_util.u32_be: out of range";
+  (* [0xFFFFFFFF] does not fit a 32-bit OCaml [int] (wasm): the literal wraps
+     to -1 there, which made every call raise on the wasm build.  Compare
+     through Int64 so the bound is correct on both word sizes. *)
+  if v < 0 || Int64.compare (Int64.of_int v) 0xFFFFFFFFL > 0 then
+    invalid_arg "Bytes_util.u32_be: out of range";
   String.init 4 (fun i -> Char.chr ((v lsr ((3 - i) * 8)) land 0xFF))
 
 let u32_be_at s off =

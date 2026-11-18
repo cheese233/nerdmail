@@ -21,7 +21,7 @@ let name = "scalar"
    them unavailable and the AEAD path keeps its direct code. *)
 let bulk_available = false
 
-let ctr_xor ~key:_ ~nonce:_ ~src:_ ~dst:_ ~first:_ ~nblocks:_ =
+let ctr_xor ~round_keys:_ ~iv:_ ~src:_ ~dst:_ ~first:_ ~len:_ =
   invalid_arg "Nmsimd.ctr_xor: the v128 backend is not compiled in"
 
 let ghash ~h:_ ~aad:_ ~ct:_ ~out:_ =

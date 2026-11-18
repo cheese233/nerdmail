@@ -1,27 +1,23 @@
 #!/usr/bin/env bash
 # Assemble wasi/nmsimd/nmsimd.wat, link it into a real wasm_of_ocaml artifact,
-# and prove the result *runs* — the P14 gate.
+# and prove the result *runs* — the P14/P15 gate.
 #
-# What this script does:
-#   1. regenerates nmsimd.wat from wasi/nmsimd/gen_nmsimd.py and fails if the
-#      checked-in file is stale (the kernel is generated from the same
-#      Boyar-Peralta gate list as lib/nmcore/aes_bs.ml);
-#   2. assembles it with `wasm-as --enable-simd ...` (binaryen rejects v128
-#      without the proposal) and checks the export surface and the v128
-#      instruction count, so the ABI cannot silently rot;
-#   3. links a bytecode program that calls the ABI-shape exports into an
+# The module is HAND-WRITTEN (P15): there is no generator and no Python in this
+# build.  What this script does is only:
+#   1. assemble with `wasm-as --enable-simd ...` (binaryen rejects v128 without
+#      the proposal) and report the size, export surface and v128 instruction
+#      count, so the ABI cannot silently rot;
+#   2. link a bytecode program that calls the ABI-shape exports into an
 #      artifact with `wasm_of_ocaml nmsimd.wat prog.bc`, with `wasm-merge` /
 #      `wasm-opt` / `wasm-as` wrappers that append `--enable-simd` (without
 #      them binaryen reports "unrecognized instruction");
-#   4. runs that artifact under wasmtime and asserts the expected five lines,
+#   3. run that artifact under wasmtime and assert the expected five lines,
 #      one per ABI shape: identity over `(ref eq)`, an i31 add, a `$bytes`
 #      length/byte read, an Int64_val -> v128 -> caml_copy_int64 round trip,
 #      and an int32 -> S-box -> int32 round trip.
 #
-# Until P14 step 3 exited 0 *because* the link was expected to fail (the
-# upstream uploader typed the imports with an exact heap type).  That blocker
-# was our export typing, not wasm_of_ocaml: every export here is `(ref eq)`
-# and the module links, so a failed link is now a hard failure.
+# The full coverage (all 256 S-box values, the FIPS/SP 800-38A/GCM/Wycheproof
+# vector set, payload sizes, NMC3) is scripts/check-nmsimd-v128.sh.
 #
 # Usage: bash scripts/build-nmsimd-wat.sh
 set -euo pipefail
@@ -33,16 +29,13 @@ OUT="$OUTDIR/nmsimd.wasm"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-for t in wasm-as wasm-dis wasmtime python3; do
+for t in wasm-as wasm-dis wasmtime; do
   command -v "$t" >/dev/null || {
     echo "build-nmsimd-wat: missing $t" >&2
     exit 1
   }
 done
 mkdir -p "$OUTDIR"
-
-echo "== generate"
-python3 "$ROOT/wasi/nmsimd/gen_nmsimd.py" --check
 
 echo "== assemble"
 wasm-as --enable-simd --enable-gc --enable-multivalue --enable-reference-types \
@@ -52,7 +45,8 @@ wasm-dis "$OUT" -o "$WORK/nm.dis"
 exports=$(grep -c '(export "caml_' "$WORK/nm.dis")
 v128=$(grep -oE 'i8x16\.[a-z_]+|i64x2\.[a-z_]+|i32x4\.[a-z_]+|v128\.[a-z]+' \
   "$WORK/nm.dis" | wc -l)
-echo "nmsimd.wasm $size bytes, $exports exports, $v128 SIMD instructions"
+lines=$(grep -c '' "$SRC")
+echo "nmsimd.wat $lines lines -> nmsimd.wasm $size bytes, $exports exports, $v128 SIMD instructions"
 
 echo "== ABI surface (docs/NMSIMD.md §4)"
 grep -o '(export "caml_[a-z0-9_]*"' "$WORK/nm.dis" | sed 's/(export "//; s/"//' | sort
@@ -113,8 +107,7 @@ if ! PATH="$WORK/bin:$PATH" wasm_of_ocaml --enable wasi "$OUT" \
 fi
 echo "LINKED"
 
-wasm_dis_artifact() { wasm-dis "$WORK/probe.assets/code.wasm" -o "$WORK/art.dis"; }
-wasm_dis_artifact
+wasm-dis "$WORK/probe.assets/code.wasm" -o "$WORK/art.dis"
 imports=$(grep -c '(import "env" "caml_nmsimd' "$WORK/art.dis" || true)
 artifact_v128=$(grep -oE 'i8x16\.[a-z_]+|i64x2\.[a-z_]+|v128\.[a-z]+' \
   "$WORK/art.dis" | wc -l)
@@ -137,4 +130,4 @@ if [ "$got" != "$want" ]; then
   exit 1
 fi
 printf '%s\n' "$got" | sed 's/^/  /'
-echo "build-nmsimd-wat: OK (linked, $exports exports, SIMD inside, all five ABI shapes run)"
+echo "build-nmsimd-wat: OK (hand-written, $lines lines, $exports exports, SIMD inside, all five ABI shapes run)"

@@ -690,40 +690,26 @@ let inc32 (v : int32) =
   else Int32.add v 1l
 
 (** GCTR over [data] starting at counter 2: the payload keystream.
-    The 12-byte nonce prefix is written once into all 16 counter slots and
-    only the four counter bytes are rewritten per batch (constant work).
+    The 12-byte nonce prefix is written once into the J0 counter block and only
+    the four counter bytes move per block (constant work).
 
     When the wasm v128 backend is compiled in ([Nmsimd.bulk_available]) the
-    whole stream is one call into wasi/nmsimd/nmsimd.wat, which keeps the
-    counter blocks in registers, runs the 16-block bitsliced AES there and
-    reads/writes the [string]/[bytes] buffer in place.  Otherwise this is the
-    direct OCaml bitslice below — the two produce byte-identical output and
-    both are exercised by the selftest (docs/NMSIMD.md §7). *)
-let gctr ~(key : string) (c : Aes_bs.ctx) nonce data =
+    whole stream - tail block included - is **one** call into
+    wasi/nmsimd/nmsimd.wat: the round keys travel as the 1920-byte bitsliced
+    blob of {!Aes_bs.v128_round_keys}, the counter blocks are built inside the
+    module, and it reads/writes the [string]/[bytes] buffer in place.  There is
+    no per-batch boundary crossing and no second call for the tail.
+    Otherwise this is the direct OCaml bitslice below — the two produce
+    byte-identical output and both are exercised by the selftest
+    (docs/NMSIMD.md §4.4, §6). *)
+let gctr (c : Aes_bs.ctx) nonce data =
   let n = String.length data in
   if n = 0 then ""
   else if Nmsimd.bulk_available then begin
     let out = Bytes.create n in
-    let full = n / 16 in
-    let rem = n - (full * 16) in
-    let next = ref 2l in
-    if full > 0 then
-      next :=
-        Nmsimd.ctr_xor ~key ~nonce ~src:data ~dst:out ~first:2l ~nblocks:full;
-    if rem > 0 then begin
-      (* one more counter block, masked down to the tail length *)
-      let tail = Bytes.create 16 in
-      ignore
-        (Nmsimd.ctr_xor ~key ~nonce ~src:(String.make 16 '\000') ~dst:tail
-           ~first:!next ~nblocks:1);
-      for k = 0 to rem - 1 do
-        let p = (full * 16) + k in
-        Bytes.unsafe_set out p
-          (Char.unsafe_chr
-             (Char.code (String.unsafe_get data p)
-             lxor Char.code (Bytes.unsafe_get tail k)))
-      done
-    end;
+    let iv = nonce ^ "\000\000\000\001" in
+    Nmsimd.ctr_xor ~round_keys:(Aes_bs.v128_round_keys c) ~iv ~src:data
+      ~dst:out ~first:2l ~len:n;
     Bytes.unsafe_to_string out
   end
   else begin
@@ -782,7 +768,7 @@ let ctr_xor ~key ~nonce data =
   check_key key;
   check_nonce nonce;
   check_len (String.length data);
-  gctr ~key (Aes_bs.init ~key) nonce data
+  gctr (Aes_bs.init ~key) nonce data
 
 (** GHASH over `aad || pad || ct || pad || lengths` with an explicit 16-byte
     hash key [h].  Exposed for the benchmark and for cross-checking the two
@@ -826,7 +812,7 @@ let seal ?(ghash = default_ghash) ~key ~nonce ~aad pt =
   let pout_s = Bytes.unsafe_to_string pout in
   let h = (Bytes_util.u64_be_at pout_s 0, Bytes_util.u64_be_at pout_s 8) in
   let j0_mask = String.sub pout_s 16 16 in
-  let ct = gctr ~key c nonce pt in
+  let ct = gctr c nonce pt in
   let tag = xor_bytes j0_mask (pack (ghash_of ghash h aad ct)) in
   ct ^ tag
 
@@ -854,6 +840,6 @@ let open_ ?(ghash = default_ghash) ~key ~nonce ~aad ct =
     let expect =
       xor_bytes j0_mask (pack (ghash_of ghash h aad body))
     in
-    if Bytes_util.equal_ct expect tag then Ok (gctr ~key c nonce body)
+    if Bytes_util.equal_ct expect tag then Ok (gctr c nonce body)
     else Error `Auth
   end

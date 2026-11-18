@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # Rebuild lib/nmsimd and nmcore with the wasm v128 backend, link the selftests
-# against wasi/nmsimd/nmsimd.wat and run them under wasmtime — the P14 gate for
-# the SIMD backend itself.
+# against wasi/nmsimd/nmsimd.wat and run them under wasmtime — the P14/P15 gate
+# for the SIMD backend and for the hand-written module.
 #
-#   * the shared selftest (test/unit/test_nmsimd.ml) runs its twelve operation
+#   * the shared selftest (test/unit/test_nmsimd.ml) runs its thirteen operation
 #     groups on the v128 backend, where every operation is one hardware
 #     instruction in the linked module, and compares each result byte-for-byte
-#     against Nmsimd_ref *and* the independent direct implementation, exactly
-#     as it does for scalar/fast;
-#   * test/unit/test_nmsimd_v128.ml adds what the shared suite cannot reach:
-#     the AES S-box sweep through the int32 ABI, the SP 800-38A CTR-AES256
-#     vector, the GCM-spec seal vector, the bulk CTR against the direct OCaml
-#     bitslice, and the bulk strict GHASH against the table implementation;
+#     against Nmsimd_ref *and* the independent direct implementation;
+#   * test/unit/test_nmsimd_v128.ml adds the full cryptographic coverage inside
+#     the wasm artifact: the S-box sweep through the int32 ABI, FIPS 197 C.3,
+#     SP 800-38A F.5.5 CTR-AES256, GCM spec cases 13..16, the whole Wycheproof
+#     AES-256-GCM subset (39 valid + 27 invalid), the >= 112 derived tamper
+#     cases, payload sizes 0..1 MiB+1 (seal/open and bulk CTR against the
+#     direct bitslice), the bulk strict GHASH against the table path, and an
+#     end-to-end NMC3 seal -> group/wrap -> open round trip;
 #   * with CHECK_NMSIMD_DETERMINISM=1 it also builds the two artifacts twice
 #     and asserts byte-identical SHA-256 values.
 #
@@ -45,21 +47,26 @@ for t in wasm-merge wasm-opt wasm-as; do
   chmod +x "$WORK/bin/$t"
 done
 
-echo "check-nmsimd-v128: assembling wasi/nmsimd/nmsimd.wat"
+echo "check-nmsimd-v128: assembling the hand-written wasi/nmsimd/nmsimd.wat"
 bash scripts/build-nmsimd-wat.sh >/dev/null
 
 echo "check-nmsimd-v128: building the v128 selftests"
 dune build test/unit/nmsimd_selftest_v128.bc test/unit/test_nmsimd_v128.bc
 
 run_via_wasm() {
-  local prog="$1" want="$2"
+  local prog="$1" want="$2" stdin_from="${3:-}"
   PATH="$WORK/bin:$PATH" wasm_of_ocaml --enable wasi \
     wasi/nmsimd/nmsimd.wat wasi/nmsimd/alcotest_stub.wat \
     "_build/default/test/unit/$prog.bc" -o "$WORK/$prog.js" \
     2>"$WORK/$prog.link.log"
   local out
-  out=$(wasmtime -W=all-proposals=y "$WORK/$prog.assets/code.wasm" 2>&1) || true
-  printf '%s\n' "$out" | tail -8
+  if [ -n "$stdin_from" ]; then
+    out=$(wasmtime -W=all-proposals=y "$WORK/$prog.assets/code.wasm" \
+      <"$stdin_from" 2>&1) || true
+  else
+    out=$(wasmtime -W=all-proposals=y "$WORK/$prog.assets/code.wasm" 2>&1) || true
+  fi
+  printf '%s\n' "$out" | tail -6
   if ! printf '%s\n' "$out" | grep -qx "$want"; then
     echo "check-nmsimd-v128: FAIL: $prog did not print '$want'" >&2
     exit 1
@@ -70,8 +77,11 @@ run_via_wasm() {
 echo "check-nmsimd-v128: running the shared 13-group selftest under wasmtime"
 run_via_wasm nmsimd_selftest_v128 SELFTEST-OK
 
-echo "check-nmsimd-v128: running the v128 kernel harness under wasmtime"
-run_via_wasm test_nmsimd_v128 P14-CHECK-OK
+# The full vector harness also needs the vendored Wycheproof table, which it
+# reads from stdin (the WASI build has no reliable filesystem view).
+echo "check-nmsimd-v128: running the full vector harness under wasmtime"
+run_via_wasm test_nmsimd_v128 P15-CHECK-OK \
+  test/vectors/wycheproof/aes_gcm_aes256.txt
 
 if [ "${CHECK_NMSIMD_DETERMINISM:-0}" = "1" ]; then
   echo "check-nmsimd-v128: building the artifacts twice"
@@ -88,4 +98,4 @@ if [ "${CHECK_NMSIMD_DETERMINISM:-0}" = "1" ]; then
   echo "check-nmsimd-v128: artifacts are deterministic"
 fi
 
-echo "check-nmsimd-v128: OK (backend = v128, SIMD linked and exercised)"
+echo "check-nmsimd-v128: OK (backend = v128, hand-written SIMD linked and exercised)"

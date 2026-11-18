@@ -276,15 +276,22 @@ implementations.
 - **`Strict` path closure.** The OCaml `ghash_strict` uses a small flush
   closure; it is the fallback now, not the shipped path (§5.4).
 
-### 5.4 P14: the shipped path is the v128 module
+### 5.4 P14/P15: the shipped path is the v128 module
 
 P14 fixed the one thing P12/P13 could not: the wasm runtime module now links
-(`(ref eq)` export typing, [`SIMD.md`](SIMD.md) §1.3). The two hot loops moved
-into it:
+(`(ref eq)` export typing, [`SIMD.md`](SIMD.md) §1.3). P15 made the module
+hand-written in the canonical 8-slice layout and moved the AES-256 key
+schedule back to OCaml ([`NMSIMD.md`](NMSIMD.md) §4). The two hot loops live in
+it:
 
 * **CTR**: `Aes_gcm.gctr` calls `Nmsimd.ctr_xor` when `Nmsimd.bulk_available`,
-  one call per message. The bitsliced 16-block AES, the counter schedule and the
-  byte packing all run inside wasm, on `v128` registers.
+  **one call per message** including the tail block. OCaml owns the AES-256
+  key schedule and bitslices its 15 round keys into the 1920-byte blob the
+  module reads; inside wasm the counter blocks are transposed into 8 slice
+  registers, the 8-block AES-256 runs (SubBytes = one 115-gate network,
+  ShiftRows = one shuffle per slice, MixColumns = the xor/xtime network,
+  AddRoundKey = 8 xors, 14 rounds = a loop), and the ciphertext slices are
+  transposed back, xored with `src` and written in place.
 * **GHASH**: `Aes_gcm.ghash_strict` calls `Nmsimd.ghash`, the **strict,
   table-free** multiply (128 fixed iterations, `i64x2.splat` masks). The
   `Table` GHASH is untouched and stays on the direct OCaml code, so the opt-in
@@ -294,11 +301,13 @@ The choice is made once per call from `Nmsimd.bulk_available`, which is `true`
 only in the artifacts (`scripts/build-wasi.sh` builds with
 `NMSIMD_BACKEND=v128`); a native build keeps the direct kernels and its numbers
 are unchanged. The two paths are byte-identical and both are exercised: the
-native test suite runs the direct code (FIPS 197, SP 800-38A, the GCM-spec
-vectors 13–16, the Wycheproof AES-256 subset, the tamper matrix, NMC3), and the
-artifacts run the bulk code in their `selftest`/`kat`
-(`scripts/wasi-smoke.sh` asserts `nmcore`'s table-GHASH `aead-gcm-14` and
-`nmkem`'s strict-GHASH `aead-ct` are the same 32-byte value).
+native test suite runs the direct code, the artifacts run the bulk code in
+`selftest`/`kat` (`scripts/wasi-smoke.sh` asserts `nmcore`'s table-GHASH
+`aead-gcm-14` and `nmkem`'s strict-GHASH `aead-ct` are the same 32-byte value),
+and since P15 `scripts/check-nmsimd-v128.sh` runs the *whole* AEAD vector set
+(FIPS 197 C.3, SP 800-38A F.5.5, GCM spec 13-16, all 66 Wycheproof AES-256
+cases, 155 derived tamper cases, payload sizes 0..1 MiB+1) plus an NMC3 seal →
+group/wrap → open round trip inside a wasm artifact.
 
 Constant time does not regress: the wasm module has no array indexed by a
 secret (the S-box is the same boolean circuit, the counter lanes are built with
@@ -426,6 +435,32 @@ the `strict` columns show. Moving the seal-only profile from `Table` to
 secret-indexed table from the Worker; it is one line in `lib/nmabi/seal.ml` and
 is deliberately left for a round that is allowed to change that policy
 ([`BUDGET.md`](BUDGET.md) §4, [`NMSIMD.md`](NMSIMD.md) §7).
+
+### 6.5 P15: hand-written module, canonical layout, same host
+
+P15 rewrote the wasm module by hand in the canonical 8-slice layout and moved
+the key schedule into OCaml ([`NMSIMD.md`](NMSIMD.md) §4). The comparison below
+is two artifacts built on the **same host**: the P14 artifact from the P14
+commit (`208,657 B`, `6aefb19e…`) and the P15 artifact (`188,650 B`,
+`9ca893ab…`), best of three `bench` runs each:
+
+| size | AES blocks | CTR | GHASH | seal | open |
+|---|---|---|---|---|---|
+| 1 MiB | 8.3–9.1 → 8.6–9.0 | 69.2–69.4 → **87–91** | 31.2–32.8 → 32.0–32.6 | 21.4–21.8 → **22.3–23.0** | 21.5–22.2 → **22.4–23.5** |
+| 8 MiB | 11.7–11.9 → 11.5–11.6 | 69.0–69.2 → **89–93** | 31.6–32.0 → 31.9–32.1 | 21.3–21.4 → **23.0–23.3** | 21.3–21.5 → **23.1–23.4** |
+
+and `profile seal (1 MiB, ABI path)`: **21.14–21.17 → 22.7–23.6 MiB/s**
+(+10 %). The AES-blocks column is flat by construction: `bench_aead` measures
+`Aes_bs.encrypt_blocks`, the direct OCaml bitslice, on every artifact (P14's
+table already labels it "direct path"), so the new layout cannot show there.
+The kernel improvement is CTR +29 %/+33 %, seal +5.6 %/+8 %, open +5 %/+8 %,
+with GHASH flat and no column down more than 5 %. Natively nothing changes
+(scalar backend, direct kernels).
+
+The `1/(1/CTR + 1/GHASH)` arithmetic now gives `1/(1/89 + 1/32.3) = 23.8` at
+1 MiB, which matches the measured 22.3–23.0 seal: GHASH is again the binding
+constraint, as it has been since P14. A four-block GHASH aggregation inside the
+wasm module remains the obvious next step (it would need `H^2..H^4` in wasm).
 
 ## 7. Deferred: ChaCha20-Poly1305 (`0x0002`)
 

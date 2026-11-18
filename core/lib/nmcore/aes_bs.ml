@@ -122,10 +122,17 @@ let transpose8 x =
 (* Context: bitsliced round keys                                       *)
 (* ------------------------------------------------------------------ *)
 
-(** `rk` holds 15 round keys x 32 words, laid out exactly like the state. *)
-type ctx = { rk : Int64.t array }
+(** `rk` holds 15 round keys x 32 words, laid out exactly like the state.
+    `v128_rk` is the same schedule in the canonical 8-slice layout the wasm
+    kernel consumes (15 x 8 x 16 bytes, docs/NMSIMD.md §4.4); it is empty in a
+    build without the v128 backend, so native code pays nothing for it. *)
+type ctx = { rk : Int64.t array; v128_rk : bytes }
 
 let ctx_size = (rounds + 1) * 32
+
+(** Bytes in the round-key blob the v128 kernel reads: 15 rounds x 8 slices x
+    16 bytes. *)
+let v128_round_keys_size = (rounds + 1) * 8 * 16
 
 let bitslice_round_key (rk_bytes : string) (out : Int64.t array) base =
   for r = 0 to 3 do
@@ -140,6 +147,42 @@ let bitslice_round_key (rk_bytes : string) (out : Int64.t array) base =
       done;
       out.(base + (8 * r) + p) <- !w
     done
+  done
+
+(** [bitslice_round_key_v128 rk_bytes out base] writes one round key into
+    [out] in the canonical Käsper-Schwabe slice layout the wasm kernel uses
+    (docs/NMSIMD.md §4.4): slice b (0 = least significant bit) holds bit b of
+    all 16 round-key bytes, each as a whole byte 0x00/0xFF because all 8 blocks
+    of a batch share the key.  [base + 16*b + k] is slice b, byte k.
+
+    The packing is Int64 work (one lane per slice, then little-endian bytes);
+    it is *pinned* by test/unit/test_nmsimd_v128.ml, which runs the FIPS 197 and
+    SP 800-38A vectors through the wasm kernel and the S-box sweep through the
+    same gate network, so a layout slip cannot pass. *)
+let write_u64_le (out : Bytes.t) off (w : Int64.t) =
+  for i = 0 to 7 do
+    Bytes.unsafe_set out (off + i)
+      (Char.unsafe_chr
+         (Int64.to_int
+            (Int64.logand (Int64.shift_right_logical w (8 * i)) 0xFFL)))
+  done
+
+let bitslice_round_key_v128 (rk_bytes : string) (out : Bytes.t) base =
+  for b = 0 to 7 do
+    let lane = ref 0L in
+    for k = 0 to 7 do
+      let byte = Char.code (String.unsafe_get rk_bytes k) in
+      let v = Int64.mul 0xFFL (Int64.of_int ((byte lsr b) land 1)) in
+      lane := Int64.logor !lane (Int64.shift_left v (8 * k))
+    done;
+    write_u64_le out (base + (16 * b)) !lane;
+    let lane = ref 0L in
+    for k = 0 to 7 do
+      let byte = Char.code (String.unsafe_get rk_bytes (8 + k)) in
+      let v = Int64.mul 0xFFL (Int64.of_int ((byte lsr b) land 1)) in
+      lane := Int64.logor !lane (Int64.shift_left v (8 * k))
+    done;
+    write_u64_le out (base + (16 * b) + 8) !lane
   done
 
 (** Build the bitsliced context for an AES-256 key.
@@ -157,7 +200,25 @@ let init ~key =
   for round = 0 to rounds do
     bitslice_round_key (Aes.round_key sched round) rk (round * 32)
   done;
-  { rk }
+  (* The canonical-slice blob is only needed by the v128 bulk kernel; with the
+     scalar/fast backends [Nmsimd.bulk_available] is false and this stays
+     empty, so a native build is byte-for-byte unchanged. *)
+  let v128_rk =
+    if Nmsimd.bulk_available then begin
+      let blob = Bytes.make v128_round_keys_size '\000' in
+      for round = 0 to rounds do
+        bitslice_round_key_v128 (Aes.round_key sched round) blob
+          (round * 8 * 16)
+      done;
+      blob
+    end
+    else Bytes.empty
+  in
+  { rk; v128_rk }
+
+(** The canonical-slice round-key blob, for {!Nmsimd.ctr_xor}.  Empty unless
+    the v128 backend is compiled in. *)
+let v128_round_keys (c : ctx) : bytes = c.v128_rk
 
 (* ------------------------------------------------------------------ *)
 (* Transposition: bytes <-> bitsliced planes                           *)

@@ -86,6 +86,15 @@ case "$cmd" in
         if [ -f "$WORK/scripts/check-seal-only.sh" ]; then
           bash "$WORK/scripts/check-seal-only.sh"
         fi
+        # P15: the wasm side is part of the default gate.  A v128 or artifact
+        # regression must fail `check`, so both run by default; --no-wasm is
+        # the explicit escape hatch (e.g. a host without wasmtime).
+        if [ "${2:-}" = "--no-wasm" ]; then
+          echo "in-container.sh: --no-wasm: skipping the wasm gates" >&2
+        else
+          bash "$WORK/scripts/check-nmsimd-v128.sh"
+          bash "$WORK/scripts/wasi-smoke.sh"
+        fi
         ;;
       *)
         echo "in-container.sh: unknown command: $cmd" >&2

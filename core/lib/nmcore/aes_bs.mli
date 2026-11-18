@@ -36,6 +36,12 @@ val init : key:string -> ctx
 (** [init ~key] expands [key] and bitslices all 15 round keys.
     @raise Invalid_argument if the key is not 32 bytes. *)
 
+val v128_round_keys : ctx -> bytes
+(** The same 15 round keys in the canonical 8-slice layout that
+    {!Nmsimd.ctr_xor} hands to the wasm kernel: 15 x 8 slices x 16 bytes
+    (docs/NMSIMD.md §4.4).  Empty when the v128 backend is not compiled in
+    (the blob costs nothing on a native build). *)
+
 val encrypt_blocks :
   ctx ->
   blocks:int ->

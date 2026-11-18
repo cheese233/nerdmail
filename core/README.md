@@ -2,7 +2,7 @@
 
 A from-scratch OCaml implementation of the **NerdMail Crypto Core v3** framework
 specified in [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md).  All fourteen
-phases (P0–P14) are complete; this repository is the deliverable.
+phases (P0–P15) are complete; this repository is the deliverable.
 
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
@@ -38,6 +38,7 @@ docs/                  architecture, spec map, verification, ABI, WASI, ...
 | **P12 fast AEAD + budget** | 16-block bitsliced AES-256 (`aes_bs`), public-indexed GHASH tables + table-free `Strict` fallback, `bench` in both artifacts, Workers CPU budget (`docs/BUDGET.md`), SIMD findings (`docs/SIMD.md`) |
 | P13 nmsimd | `nmsimd`: OxCaml-shaped 128-bit primitives over the extracted Coq model `NmSimd.v` (proved, default), a native-word `fast` backend (`NMSIMD_BACKEND=fast`, byte-checked against the model), and a `caml_nmsimd_v128_*` backend selected by `NMSIMD_BACKEND=v128`; `wasi/nmsimd/nmsimd.wat` + build/link report; the AES batch, the GHASH lane pair and both GHASH table shapes are also expressed over the API (byte-identical, measured 5–150x so the shipped paths stay direct); `docs/NMSIMD.md`, `docs/SIMD.md` rewrite |
 | **P14 v128 in the artifact** | the (ref eq) export typing (the actual P13 blocker), wasi/nmsimd/nmsimd.wat regenerated from the OCaml gate list with AES-256 key schedule + 16-block bitsliced AES + strict GHASH + caml_nmsimd_ctr_xor/caml_nmsimd_ghash bulk entries in v128, strings read in place (no linear memory, no staging copy); both artifacts built with NMSIMD_BACKEND=v128 and Aes_gcm dispatching on Nmsimd.bulk_available; link+run smoke (uild-nmsimd-wat.sh), v128 selftest (check-nmsimd-v128.sh); measured 1 MiB P13->P14: CTR 10.8->**70.6**, strict GHASH 3.1->**32.9**, seal 1.6->**22.0**, open 2.1->**21.7** MiB/s; NmSimd.v §13; docs/NMSIMD.md/SIMD.md/AEAD.md/BUDGET.md/WASI.md |
+| **P15 hand-written SIMD glue** | `wasi/nmsimd/nmsimd.wat` rewritten by hand in the canonical 8-slice layout (SubBytes = one 115-gate network, ShiftRows = one shuffle per slice, MixColumns = xor/xtime, 14 rounds = a loop); `gen_nmsimd.py` deleted (no Python in the build); AES-256 key schedule + 15-round-key bitslicing back in OCaml (`Aes_bs.v128_round_keys`), one bulk CTR call per seal/open including the tail; full AEAD/Wycheproof/NMC3 vector set run inside the wasm artifact and wired into `in-container.sh check`; same-host A/B: CTR +29 %, seal +5.6 %, `profile seal` +10 %, GHASH flat, no column > 5 % down |
 
 The full gate (`in-container.sh check`), the WASI build
 (`in-container.sh wasi`) and the wasmtime smoke (`scripts/wasi-smoke.sh`) are
@@ -95,17 +96,18 @@ Individual targets: `sync`, `build`, `test`, `coq`, `wasi`, `shell`.
 
 ## Known limitations (honest list)
 
-* **AES-256-GCM throughput** (was 0.68 MiB/s): P14 puts real WebAssembly SIMD
-  in both artifacts — bitsliced AES-256 in CTR mode and the table-free GHASH,
-  reading and writing the OCaml byte buffer in place (no staging copy).  In
-  `nmcore.wasm` at 1 MiB: CTR **70.6**, strict GHASH **32.9**, `seal` **22.0**,
-  `open` **21.7** MiB/s; the Worker's own ABI entry point (`profile seal`) is
-  **21.9** MiB/s and the client's is **21.6–22.1** (P13: 6.8 and 5.4).  That is
-  **32x** the P12 baseline on the shipped Worker path.  Natively nothing moved
-  (44 / 45 / 39 / 20 / 20 MiB/s).  See docs/AEAD.md §6.4, docs/NMSIMD.md §6.
-  The §19 Workers CPU budget is closed by docs/BUDGET.md: the Paid tier fits
-  (25 MiB object = 1.14 s seal, 1.15 s with a one-recipient mKEM), the Free
-  tier cannot seal anything (mKEM N=1 alone is 16 ms).
+* **AES-256-GCM throughput** (was 0.68 MiB/s): P14 put real WebAssembly SIMD
+  in both artifacts and P15 rewrote that module by hand in the canonical
+  8-slice layout (1,406 lines, 9.6 KB, no generator).  In `nmcore.wasm` at
+  1 MiB: CTR **87–91**, strict GHASH **32.3**, `seal` **22.3–23.0**, `open` **22.4–23.5**
+  MiB/s; the Worker's own ABI entry point (`profile seal`) is **22.7–23.6** MiB/s
+  (P14, same host: CTR 69.2, GHASH 32, seal 21.6, `profile seal` 21.1; P13:
+  CTR 10.8, seal 1.6).  The AES-blocks column is the direct OCaml bitslice on
+  every artifact, so it does not move (8.6–9.0 in wasm, 44–46 natively).  See
+  docs/AEAD.md §6.5, docs/NMSIMD.md §6.  The §19 Workers CPU budget is closed
+  by docs/BUDGET.md: the Paid tier fits (25 MiB object = 1.10 s seal, 1.10 s
+  with a one-recipient mKEM), the Free tier cannot seal anything (mKEM N=1
+  alone is 16 ms).
 * **No shipped path uses a table-indexed GHASH.**  The strict, table-free GHASH
   is the only one any profile selects, and since P14 it is also the *faster*
   one in the artifact (32–33 vs 13–17 MiB/s), so no security/performance

@@ -188,15 +188,24 @@
 
 ; The v128 kernel harness: a byte-only program with no alcotest, linked against
 ; wasi/nmsimd/nmsimd.wat and run under wasmtime by
-; scripts/check-nmsimd-v128.sh.  It pins the S-box sweep, the SP 800-38A
-; CTR-AES256 vector, the GCM-spec seal vector, the bulk CTR against the direct
-; bitslice and the bulk GHASH against the independent table path.
+; scripts/check-nmsimd-v128.sh.  It runs the full vector set through the wasm
+; artifact: the S-box sweep, FIPS 197 C.3, SP 800-38A CTR-AES256, GCM spec
+; 13..16, the whole Wycheproof AES-256 subset, the derived tamper matrix,
+; the payload sizes (incl. 1 MiB) and an NMC3 seal -> wrap -> open round trip.
+; The vector tables are the native suite's (aead_vectors.ml) copied by the
+; enabled-if rule below, not retyped.
+(rule
+ (targets aead_vectors_v128.ml)
+ (deps aead_vectors.ml)
+ (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
+ (action (copy aead_vectors.ml %{targets})))
+
 (executable
  (name test_nmsimd_v128)
  (modes byte)
  (enabled_if (= %{env:NMSIMD_BACKEND=none} "v128"))
  (flags (:standard -no-check-prims))
- (modules test_nmsimd_v128)
- (libraries nmsimd nmcore))
+ (modules test_nmsimd_v128 aead_vectors_v128)
+ (libraries nmsimd nmcore nmcbor nmproto nmverified))
 
 

@@ -568,25 +568,10 @@ let test_bulk () =
     in
     let ctr_bulk n =
       let data = src n in
-      let full = n / 16 in
-      let rem = n - (full * 16) in
       let out = Bytes.create n in
-      let next =
-        if full > 0 then
-          Nmsimd.ctr_xor ~key ~nonce ~src:data ~dst:out ~first:2l ~nblocks:full
-        else 2l
-      in
-      if rem > 0 then begin
-        let tail = Bytes.create 16 in
-        ignore
-          (Nmsimd.ctr_xor ~key ~nonce ~src:(String.make 16 '\000') ~dst:tail
-             ~first:next ~nblocks:1);
-        for k = 0 to rem - 1 do
-          let p = (full * 16) + k in
-          Bytes.set out p
-            (Char.chr (Char.code data.[p] lxor Char.code (Bytes.get tail k)))
-        done
-      end;
+      let c = Nmcore.Aes_bs.init ~key in
+      Nmsimd.ctr_xor ~round_keys:(Nmcore.Aes_bs.v128_round_keys c)
+        ~iv:(nonce ^ "\000\000\000\001") ~src:data ~dst:out ~first:2l ~len:n;
       Bytes.to_string out
     in
     List.iter

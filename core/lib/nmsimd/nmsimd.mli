@@ -54,20 +54,28 @@ val available : bool
 val bulk_available : bool
 
 val ctr_xor :
-  key:string ->
-  nonce:string ->
+  round_keys:bytes ->
+  iv:string ->
   src:string ->
   dst:bytes ->
   first:int32 ->
-  nblocks:int ->
-  int32
-(** [ctr_xor ~key ~nonce ~src ~dst ~first ~nblocks] XORs the AES-256-CTR
-    keystream for blocks [first .. first + nblocks - 1] (12-byte nonce,
-    32-byte key, 16-byte blocks) into [dst] at offset 0, taking the plaintext
-    from [src].  [src] and [dst] may be the same buffer.  Returns the next
-    counter value ([first + nblocks], wrapping at 2^32).  The module computes
-    the AES-256 key schedule itself, so a chunked caller amortises it exactly
-    as the direct code amortises [Aes_bs.ctx]. *)
+  len:int ->
+  unit
+(** [ctr_xor ~round_keys ~iv ~src ~dst ~first ~len] XORs the AES-256-CTR
+    keystream for the counter blocks whose 32-bit counters are [first],
+    [first+1], ... into [dst] at offset 0, taking [len] bytes from [src].
+    One call covers a whole contiguous message: the last (partial) block is
+    truncated to [len], so a caller never has to split a tail into a second
+    call.  [src] and [dst] may be the same buffer.
+
+    [iv] is the 16-byte J0 counter block (12-byte nonce || 00000001); the
+    low 32 bits are not read, the counter schedule comes from [first].
+    [round_keys] is the 1920-byte bitsliced key blob produced by the caller's
+    AES implementation ([Aes_bs.v128_round_keys] in nmcore); the key schedule
+    does not run in this module.
+
+    @raise Invalid_argument if [round_keys] is not 1920 bytes, [iv] is not
+    16 bytes, [len] is negative, or a buffer is shorter than [len]. *)
 
 val ghash : h:string -> aad:string -> ct:string -> out:bytes -> unit
 (** [ghash ~h ~aad ~ct ~out] writes the 16-byte GHASH of
