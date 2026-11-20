@@ -336,3 +336,45 @@ Three ways to get *more* than that, with what each costs:
    in OCaml, with `NmSimd.v` stating the primitive algebra the kernels assume
    and the wasm test harness pinning them against the OCaml/Coq reference
    byte-for-byte.
+## 6. Does whole-program `wasm-opt` rescue "SIMD as OCaml values"?
+
+The proposal: make every v128 operation a **single-instruction `.wat` primitive**,
+mark it pure, and let whole-program `wasm-opt` (`--inlining` + `--heap2local`)
+inline the calls and escape-analyse the boxing away, so OCaml orchestration ends
+up as raw `v128` code. Two of those four claims hold, two do not — measured with
+`scripts/probes/15*` on binaryen 133:
+
+| shape (all boxed as `(struct (field v128))`) | inlined? | `struct.new` after `-O3 --closed-world --inlining-optimizing --heap2local --gufa` |
+|---|---|---|
+| `(ref eq)` params, mutable field | yes, 4 calls -> 0 | **5 -> 5** (inlining duplicated them into the loop; none removed) |
+| `(ref $reg)` params, immutable field | yes, 3 -> 0 | **4 -> 4** |
+| `(ref $reg)` params, mutable field | yes, 3 -> 0 | **4 -> 4** |
+| two `i64` fields, no v128 at all | yes, 3 -> 0 | **2 -> 2** |
+
+So:
+
+* **Single-instruction primitives + `-O3` inlining works.** The per-operation
+  *call* really does disappear: call sites collapse to zero and the v128
+  instruction lands in the caller. This is worth knowing — it means the call
+  overhead is not what makes fine-grained OCaml orchestration slow.
+* **`--heap2local` does not fire on any of these shapes**, including a struct of
+  two plain `i64` fields in a loop with no casts and no exported helper that
+  returns the type. It is not a v128-field limitation; the pass is simply too
+  conservative for loop-carried, repeatedly allocated values of a type that is
+  visible to the linker. The allocation therefore survives, and it — not the
+  call — is what costs: one `struct.new` per operation.
+* **A `//Pure` (or primitive-`\`Pure`) marker cannot help here.** wasm has no
+  purity attribute for functions, so `wasm-opt` cannot use it; the tag only
+  exists in the OCaml-side primitive registry (`generate.ml`'s
+  `specialized_primitives`), which is exactly the table user primitives cannot
+  reach.
+* `--closed-world` is legitimate for the shipped artifact (nothing outside the
+  module can name its types) and is worth adding for the other GC passes, but it
+  does not make `--heap2local` fire on this pattern.
+
+Consequence: if v128 values are to be orchestrated from OCaml, the allocation
+must be removed **before** the optimizer sees it, not by the optimizer. The two
+ways are (a) in-place mutable handles — `(struct (field (mut v128)))` with
+`struct.set`, so one call is `cast + get + op + set` and allocates nothing — or
+(b) a compiler-side unboxed `V128` representation (§5, option 2). Option (a)
+needs no toolchain change and is the only one worth prototyping first.
