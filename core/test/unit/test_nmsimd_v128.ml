@@ -1,8 +1,10 @@
-(* The wasm-side vector harness for the P15 hand-written SIMD module.
+(* The wasm-side vector harness for the P18 C SIMD kernel.
 
-   It is a bytecode program linked with wasi/nmsimd/nmsimd.wat
-   (scripts/check-nmsimd-v128.sh) and run under wasmtime, so every crypto call
-   below runs *inside the wasm artifact* with the v128 kernel in the hot path:
+   It is a bytecode program linked with wasi/nmsimd/_build/nmsimd.wasm - the
+   C kernel (wasi/nmsimd/kernel.c) merged with the ABI shim
+   (wasi/nmsimd/nmsimd.wat) by scripts/build-nmsimd-kernel.sh - and run under
+   wasmtime (scripts/check-nmsimd-v128.sh), so every crypto call below runs
+   *inside the wasm artifact* with the C kernel in the hot path:
 
      1. the AES S-box, all 256 values, through the int32 ABI export;
      2. FIPS 197 C.3 AES-256 block, through the bulk CTR kernel with the
@@ -17,7 +19,10 @@
      8. an end-to-end NMC3 round trip (seal -> group -> per-recipient wrap ->
         open) plus its tag/commit tamper checks, because no other wasm test
         exercises NMC3;
-     9. bulk strict GHASH against the independent table implementation.
+     9. bulk strict GHASH against the independent table implementation;
+    10. the opt-in four-block aggregated GHASH against the strict chain and
+        against the table path, over random, all-zero, all-ones and
+        4-block-boundary lengths.
 
    Everything is byte-compared against independent code or published vectors;
    the tables are shared with the native suite (test/unit/aead_vectors.ml is
@@ -586,6 +591,117 @@ let ghash_diff aad ct =
     (Bytes.to_string out)
     (Gcm.ghash_bytes ~ghash:Gcm.Table ~h ~aad ~ct ())
 
+(* ---- 10. the aggregated GHASH: byte-identical to strict, and to table ---- *)
+
+(* [Nmsimd.ghash_agg4] interleaves four GHASH chains (Z' = Z*H^4 ^ X1*H^4 ^
+   X2*H^3 ^ X3*H^2 ^ X4*H).  It is opt-in, so before it can be offered it must
+   be byte-identical to the shipped strict chain *and* to the independent table
+   implementation, on random, all-zero, all-one and structured inputs whose
+   lengths straddle the 4-block aggregation boundary. *)
+let ghash_agg4_diff () =
+  let h = hex "66e94bd4ef8a2c3b884cfa59ca342b2e" in
+  let strict aad ct =
+    let out = Bytes.create 16 in
+    Nmsimd.ghash ~h ~aad ~ct ~out;
+    Bytes.to_string out
+  in
+  let agg4 aad ct =
+    let out = Bytes.create 16 in
+    Nmsimd.ghash_agg4 ~h ~aad ~ct ~out;
+    Bytes.to_string out
+  in
+  let table aad ct = Gcm.ghash_bytes ~ghash:Gcm.Table ~h ~aad ~ct () in
+  let st = Random.State.make [| 0x4A64 |] in
+  let rnd n = mk n (fun _ -> Random.State.int st 256) in
+  let cases =
+    (* structured: empty, sub-block, exactly four blocks, one past it *)
+    [ ("", ""); ("", mk 1 Fun.id); (mk 1 Fun.id, ""); (mk 15 Fun.id, mk 15 Fun.id);
+      (mk 16 Fun.id, mk 16 Fun.id); (mk 63 Fun.id, mk 65 (fun i -> i * 3));
+      (mk 64 Fun.id, mk 64 Fun.id); (mk 65 Fun.id, mk 1 Fun.id);
+      (String.make 96 '\255', String.make 96 '\255');
+      (String.make 64 '\000', String.make 64 '\000');
+      (mk 4096 (fun i -> (i * 37) + 11), mk 31 (fun i -> i + 1));
+      (mk 1000 (fun i -> (i * 11) + 2), mk 1000 (fun i -> (i * 5) + 1)) ]
+    (* random: every length 0..5 covers the 0..4-blocks-per-buffer boundary *)
+    @ List.init 12 (fun k ->
+          (rnd (16 * ((k * 7) mod 5)), rnd (17 * ((k * 3) mod 4) + (k mod 2))))
+  in
+  List.iteri
+    (fun i (aad, ct) ->
+      let s = strict aad ct in
+      check (Printf.sprintf "agg4-vs-strict-%d" i) (agg4 aad ct) s;
+      check (Printf.sprintf "agg4-vs-table-%d" i) (agg4 aad ct) (table aad ct))
+    cases;
+  Printf.printf "OK aggregated GHASH (%d cases, strict + table)\n%!"
+    (List.length cases)
+
+(* ---- 7b. the staging decision: whole-message arena vs per-kernel staging ---- *)
+
+(* P16 chose `arena_threshold = 4096` from a measurement: below it the `$bytes`
+   kernels read the GC arrays in place and the arena's staging cost dominated.
+   P18 has no `$bytes` kernels left - the C kernel cannot read a GC array - so
+   the only alternative to the whole-message arena path ([Force]) is the
+   "legacy" path ([Never]) where `Nmsimd.ctr_xor` and `Nmsimd.ghash` each stage
+   on their own: the 1920-byte round-key blob twice, the message in and out
+   twice.  The numbers printed here are the measured justification for the
+   threshold that replaced 4096 (docs/KERNEL.md §7). *)
+let staging_measurement () =
+  let key = mk 32 (fun i -> ((i * 37) + 11)) in
+  let nonce = mk 12 (fun i -> ((i * 7) + 3)) in
+  let aad = "nm/v3/p18/kernel" in
+  let time_seal ~arena pt iters =
+    let best = ref infinity in
+    for _ = 1 to 3 do
+      let t0 = Sys.time () in
+      for _ = 1 to iters do
+        ignore (Gcm.seal ~arena ~key ~nonce ~aad pt)
+      done;
+      let dt = Sys.time () -. t0 in
+      if dt < !best then best := dt
+    done;
+    !best *. 1e9 /. float_of_int iters
+  in
+  List.iter
+    (fun (n, iters) ->
+      let pt = mk n (fun i -> ((i * 29) + 1)) in
+      let never = time_seal ~arena:Gcm.Never pt iters in
+      let force = time_seal ~arena:Gcm.Force pt iters in
+      Printf.printf
+        "P18 staging: seal %7d B  Never %10.1f ns  Force %10.1f ns  (%.2fx)\n%!"
+        n never force (never /. force))
+    [ (9, 20000); (1024, 4000); (4096, 2000); (65536, 200);
+      ((1 lsl 20), 12) ]
+
+(* ---- 7c. GHASH: strict vs four-block aggregated, measured ---- *)
+
+(* The numbers P18's report quotes for GHASH.  Both variants are the same
+   table-free multiply, so this also checks that the aggregation is a schedule
+   change and not a shortcut: the rates should be of the same order. *)
+let ghash_rate_measurement () =
+  let h = "\x66\xe9\x4b\xd4\xef\x8a\x2c\x3b\x88\x4c\xfa\x59\xca\x34\x2b\x2e" in
+  let out = Bytes.create 16 in
+  List.iter
+    (fun (n, reps) ->
+      let ct = mk n (fun i -> ((i * 37) + 11)) in
+      let rate f =
+        let best = ref infinity in
+        for _ = 1 to 3 do
+          let t0 = Sys.time () in
+          for _ = 1 to reps do f () done;
+          let dt = Sys.time () -. t0 in
+          if dt < !best then best := dt
+        done;
+        float_of_int (n * reps) *. 1e-6 /. !best
+      in
+      let strict =
+        rate (fun () -> Nmsimd.ghash ~h ~aad:"" ~ct ~out)
+      and agg4 =
+        rate (fun () -> Nmsimd.ghash_agg4 ~h ~aad:"" ~ct ~out)
+      in
+      Printf.printf "P18 ghash: %8d B  strict %6.2f MiB/s  agg4 %6.2f MiB/s (%.2fx)\n%!"
+        n strict agg4 (agg4 /. strict))
+    [ (1 lsl 20, 4); (8 lsl 20, 2) ]
+
 (* ---- 8. NMC3 end-to-end inside wasm ---- *)
 module Det = struct
   include Nmproto.Crypto.Default
@@ -703,6 +819,9 @@ let () =
     (fun (a, c) -> ghash_diff a c)
     [ ("", ""); ("", mk 1 Fun.id); (mk 13 Fun.id, mk 16 (fun i -> i + 1));
       (mk 64 (fun i -> i * 3), mk 200 (fun i -> (i * 37) + 11)) ];
+  ghash_agg4_diff ();
+  staging_measurement ();
+  ghash_rate_measurement ();
   nmc3_roundtrip ();
   arena_stats_clean "suite-end";
   (try
@@ -713,7 +832,7 @@ let () =
    with Failure msg ->
      incr fails;
      Printf.printf "FAIL %s\n" msg);
-  if !fails = 0 then print_string "P16-CHECK-OK\n"
+  if !fails = 0 then print_string "P18-CHECK-OK\n"
   else begin
     Printf.printf "P15-CHECK-FAILED (%d failures)\n" !fails;
     exit 1

@@ -37,6 +37,9 @@ let ctr_xor ~round_keys:_ ~iv:_ ~src:_ ~dst:_ ~first:_ ~len:_ =
 let ghash ~h:_ ~aad:_ ~ct:_ ~out:_ =
   invalid_arg "Nmsimd.ghash: the v128 backend is not compiled in"
 
+let ghash_agg4 ~h:_ ~aad:_ ~ct:_ ~out:_ =
+  invalid_arg "Nmsimd.ghash_agg4: the v128 backend is not compiled in"
+
 (* Arena kernels: not available on a native build (the buffer is a Bytes.t). *)
 let buf_available = false
 

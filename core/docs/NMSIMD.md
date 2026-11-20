@@ -101,16 +101,32 @@ previously-unexercised v128 source (the `k >= 64` left-shift branch had the
 two words swapped); the whole-vector shift tests in the selftest now run that
 path for the first time.
 
-## 4. The hand-written v128 module (P15)
+## 4. The v128 runtime module (P15 WAT, **P18: C kernel + ABI glue**)
 
-`wasi/nmsimd/nmsimd.wat` is the runtime module. P14 *generated* it from
-`wasi/nmsimd/gen_nmsimd.py`: the script parsed the Boyar-Peralta gate list out
-of `lib/nmcore/aes_bs.ml` and unrolled a 16-block x 4-row x 8-plane layout,
-producing a 282,791-byte artifact (4,026 lines). **P15 deleted the generator and
-rewrote the module by hand.** There is no Python anywhere in the build:
-`scripts/build-nmsimd-wat.sh` only assembles (`wasm-as --enable-simd`),
-inspects (export surface, v128 instruction count) and link+runs the five-shape
-ABI smoke; the whole file is 1,406 lines and assembles to 9.6 KB.
+**P18 moved the algorithm out of WAT.** The runtime module handed to
+`wasm_of_ocaml` is now `nmsimd.wasm`, merged from two sources by
+`scripts/build-nmsimd-kernel.sh`:
+
+* `wasi/nmsimd/kernel.c` — the whole algorithm (8-block canonical batch, counter
+  schedule, transposes, GHASH strict and four-block aggregated, the S-box
+  oracle), compiled by `clang --target=wasm32 -O3 -msimd128 -nostdlib
+  -Wl,--no-entry -Wl,--import-memory -Wl,--allow-undefined`;
+* `wasi/nmsimd/nmsimd.wat` — **ABI glue only**: 290 lines, 42 exports, no AES,
+  no GHASH, no transposition (a grep gate in the build script enforces it). What
+  is left is the GC-array↔arena copies (only WAT can read a `(array i8)`), the
+  i31/`Int32_val` conversions, one-function-per-instruction SIMD primitives, and
+  the five ABI-shape smoke exports.
+
+[`KERNEL.md`](KERNEL.md) is the design record — the memory-ownership rule, the
+i31 trap, the null-base-pointer miscompile that cost the first build, the
+staging decision, and what the move costs the trust argument.
+
+The history, still relevant to what the layout is: P14 *generated* the WAT module
+from `wasi/nmsimd/gen_nmsimd.py` (the script parsed the Boyar-Peralta gate list
+out of `lib/nmcore/aes_bs.ml` and unrolled a 16-block x 4-row x 8-plane layout,
+282,791 bytes / 4,026 lines). P15 deleted the generator and rewrote the module by
+hand in the canonical layout (1,406 lines, 9.6 KB), P16 added the arena (2,023
+lines). P18 kept the layout and the arithmetic and moved both to C.
 
 ### 4.1 Why `(ref eq)`, and why P13's attempts failed
 
@@ -153,21 +169,19 @@ is real and stays: binaryen rejects `v128` unless the proposal is enabled, so
 | `string`, `Bytes.t` | `(type $bytes (array (mut i8)))` | `array.get_u` / `array.set`, in place |
 | 128 bits | two `int64` halves, one per result half | — |
 
-`string`/`Bytes.t` are read and written **in place**: a `v128` is built from 16
-`array.get_u` (and stored with 16 `array.set`) once per 16-byte block.  This is
-the `$bytes` path and it remains the small-message path and the oracle the
-arena path is compared against.
-
-**P16 adds a second path.** The module now imports the runtime's single linear
-memory (`(import "env" "memory" (memory $mem 1))`) and owns pages it grows, and
-`lib/nmbuf` hands it a `{off; len}` handle instead of a `$bytes` array. The two
-arena kernels (`caml_nmsimd_ctr_xor_buf`, `caml_nmsimd_ghash_buf`) read and
-write those pages with `v128.load`/`v128.store`; the transposes and the GHASH
-block read become vector accesses. The `$bytes` exports stayed, byte for byte,
-so the wasm harness can compare the two designs on every vector. The details
-are §4.5 and [`NMBUF.md`](NMBUF.md); the artifact still keeps a **single**
-memory (no multi-memory — Workers support for it is unverified), and the
-seal-only audit's export table is unchanged (`_start`, `memory`).
+**There is one data path now.** P15's `$bytes` kernels read a GC array with 16
+`array.get_u` per block; P18 deleted them, because the kernels are C and C
+cannot read a GC array. Every bulk call stages through the linear-memory arena:
+`lib/nmbuf` hands the kernel a `{off; len}` handle, the C code reads and writes
+those pages with `v128.load`/`v128.store`, and the only per-byte work left is
+the two `caml_nmbuf_blit_*` copies at the boundary. The two arena entry points
+(`caml_nmsimd_ctr_xor_buf`, `caml_nmsimd_ghash_buf`) are thin conversions around
+one kernel call each. Details in §4.5, [`NMBUF.md`](NMBUF.md) and
+[`KERNEL.md`](KERNEL.md) §5/§7; the artifact still keeps a **single** memory (no
+multi-memory — Workers support for it is unverified), the kernel *owns* it (it
+imports `env.memory` and grows it), the shim imports the same memory and
+declares none, and the seal-only audit's export table is unchanged (`_start`,
+`memory`).
 
 One boundary is worth stating: a 32-bit lane cannot cross an OCaml `int` under
 wasm_of_ocaml (it is a 31-bit i31), so `Int32x4.splat`/`extract_lane`/
@@ -175,7 +189,7 @@ wasm_of_ocaml (it is a 31-bit i31), so `Int32x4.splat`/`extract_lane`/
 only API that carries lanes in `int`s - is lossless only natively. Nothing on a
 shipped path uses them.
 
-### 4.3 The export list (44 symbols: 35 + 9 arena)
+### 4.3 The export list (42 symbols, all in the WAT shim)
 
 Fine-grained, one export per result half (a `v128` cannot be one OCaml value):
 8 boolean-half exports, 2 `lognot`, 2 `bitselect`, 6 `add32`/`sub32`/
@@ -193,10 +207,12 @@ with a runtime index vector), 6 per-lane 32-bit shift/extract, and:
 | `caml_nmsimd_v128_extract32_i32` | `i32x4.extract_lane` as an `int32` |
 | `caml_nmsimd_v128_shuffle8_{lo,hi}` | `i8x16.swizzle` with 16 `int` indices |
 
-plus the two bulk entry points and five `caml_nmsimd_abi_*` exports that exist
-only so the link+run smoke test keeps exercising every ABI shape. P16 adds the
-six `caml_nmbuf_*` glue exports (§4.5) and the two arena kernels
-(`caml_nmsimd_ctr_xor_buf`, `caml_nmsimd_ghash_buf`).
+plus six `caml_nmsimd_abi_*` exports that exist only so the link+run smoke test
+keeps exercising every ABI shape, seven `caml_nmbuf_*` glue exports (§4.5), and
+the two kernel call-throughs (`caml_nmsimd_ctr_xor_buf`, `caml_nmsimd_ghash_buf`)
+— 27 + 6 + 7 + 2 = **42**. P18 deleted every export whose body was algorithm
+(`caml_nmsimd_ctr_xor`, `caml_nmsimd_ghash`) and moved the S-box oracle's circuit
+into the kernel: `caml_nmsimd_abi_subword4` now calls `nm_subword4`.
 
 ### 4.4 The canonical layout, and where the OCaml/WAT boundary is
 
@@ -238,13 +254,12 @@ P13 measurement of per-operation SIMD expressed in OCaml was 0.38-0.83 ms per
 256-byte AES batch against 5-7 µs for the in-place kernel (§6). So the vector
 inner loops must live in WAT, and everything else must not:
 
-| owned by OCaml (`Nmcore`/`Nmsimd`) | owned by WAT |
-|---|---|
-| the AES-256 key schedule (`Nmcore.Aes.round_key`) | the 14-round block loop |
-| bitslicing all 15 round keys into the canonical 8-slice layout, over `Int64`, as one 1920-byte blob (`Aes_bs.v128_round_keys`) | loading that blob into 120 v128 slices |
-| the J0 counter block, `first`, the byte length | building 8 consecutive counters per group (one `i8x16.shuffle` + one `transpose8` per byte pair) |
-| batch/tail scheduling, buffer offsets, length policy, error paths | in-place `src` read, XOR and `dst` write with tail truncation |
-| the choice of kernel (`Nmsimd.bulk_available`) | the table-free GHASH 128-iteration multiply |
+| owned by OCaml (`Nmcore`/`Nmsimd`) | owned by C (`kernel.c`) | owned by WAT (glue) |
+|---|---|---|
+| the AES-256 key schedule (`Nmcore.Aes.round_key`) | the 14-round block loop, from the 1920-byte blob | the i31 / `Int32_val` conversion |
+| bitslicing all 15 round keys into the canonical 8-slice layout, over `Int64`, as one 1920-byte blob (`Aes_bs.v128_round_keys`) | loading that blob (one `v128.load` per slice) | the GC `(array i8)` ↔ arena copies |
+| the J0 counter block, `first`, the byte length, buffer offsets, length policy, error paths | building 8 consecutive counters per group | one-function-per-instruction SIMD primitives |
+| the choice of kernel and of GHASH mode (`Nmsimd.bulk_available`, `ghash_agg4`) | in-place `src` XOR `dst` with tail truncation, the GHASH multiply | the five ABI-shape smoke exports |
 
 The round-key packing is the one new piece of OCaml bit-plumbing. It is
 `Int64`-based (one lane per slice, then little-endian bytes) and it is
@@ -253,36 +268,34 @@ SP 800-38A F.5.5 CTR, GCM spec 13-16, the Wycheproof subset and payload sizes
 0..1 MiB+1 through this exact blob, against `Aes_bs`/`Aes` and the published
 vectors. The `(ref eq)`-shuffling of strings/bytes is unchanged (§4.2).
 
-The bulk entry points are therefore:
+The bulk entry points are therefore (§4.5 for the signatures):
 
 ```
-caml_nmsimd_ctr_xor : round_keys(bytes, 1920) -> iv(bytes, J0) -> src -> dst
-                    -> first(int32) -> len(int) -> unit
-
-caml_nmsimd_ghash   : h(bytes16) -> aad -> ct -> out(bytes16) -> unit
+Nmsimd.ctr_xor : round_keys -> iv(J0) -> src -> dst -> first -> len -> unit
+Nmsimd.ghash   : h -> aad -> ct -> out -> unit
+Nmsimd.ghash_agg4 : the same, four-block aggregated (opt-in)
 ```
 
-`ctr_xor` does **one call per seal/open** for a contiguous buffer: the last
+`ctr_xor` is **one kernel call per seal/open** for a contiguous buffer: the last
 group writes only its valid bytes, and `len` truncates the final block, so the
-tail is no longer a second call. `Aes_gcm.gctr` is exactly that call;
-`Aes_gcm.seal`/`open_`/`ghash_strict` keep their `if Nmsimd.bulk_available`
-dispatch, and a native build (or a target without SIMD) runs the direct
-kernels unchanged.
+tail is not a second call. `Aes_gcm.gctr` stages the message once and makes
+exactly that call; `Aes_gcm.seal`/`open_`/`ghash_strict` keep their
+`if Nmsimd.bulk_available` dispatch, and a native build (or a target without
+SIMD) runs the direct OCaml kernels unchanged.
 
 The `Table` GHASH stays on the direct OCaml code (`docs/AEAD.md` §4.3), so this
 module never indexes an array with a secret-derived value.
 
-### 4.5 The arena variants (P16)
+### 4.5 The arena entry points (P16; the only path since P18)
 
-The `$bytes` kernels of §4.4 address a GC `(array i8)` one byte at a time,
-because a GC array cannot be read by `v128.load`. P16 adds a second pair of
-bulk entry points over `lib/nmbuf` handles (absolute linear-memory offsets):
+The kernels address `lib/nmbuf` handles (absolute linear-memory offsets), because
+a C module can only read linear memory:
 
 ```
 caml_nmsimd_ctr_xor_buf : rk_off -> iv_off -> src_off -> dst_off
                           -> scratch_off -> first(int32) -> len(int) -> unit
 caml_nmsimd_ghash_buf   : h_off -> aad_off -> aad_len -> ct_off -> ct_len
-                          -> out_off -> unit
+                          -> out_off -> mode(int) -> unit     [mode: 0 strict, 1 agg4]
 ```
 
 **What became a vector access.**

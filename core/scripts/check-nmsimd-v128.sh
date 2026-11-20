@@ -4,9 +4,10 @@
 # for the SIMD backend and for the hand-written module.
 #
 #   * the shared selftest (test/unit/test_nmsimd.ml) runs its thirteen operation
-#     groups on the v128 backend, where every operation is one hardware
-#     instruction in the linked module, and compares each result byte-for-byte
-#     against Nmsimd_ref *and* the independent direct implementation;
+#     groups on the v128 backend, where every fine-grained operation is one
+#     hardware instruction in the linked module, and compares each result
+#     byte-for-byte against Nmsimd_ref *and* the independent direct
+#     implementation;
 #   * test/unit/test_nmsimd_v128.ml adds the full cryptographic coverage inside
 #     the wasm artifact: the S-box sweep through the int32 ABI, FIPS 197 C.3,
 #     SP 800-38A F.5.5 CTR-AES256, GCM spec cases 13..16, the whole Wycheproof
@@ -37,7 +38,7 @@ export NMSIMD_BACKEND=v128
 # store binds to the caml_nmbuf_* exports of this same wasm module.
 export NMBUF_BACKEND=v128
 
-for t in dune wasm_of_ocaml wasm-merge wasm-opt wasm-as wasm-dis wasmtime; do
+for t in clang dune wasm_of_ocaml wasm-merge wasm-opt wasm-as wasm-dis wasmtime; do
   command -v "$t" >/dev/null || { echo "check-nmsimd-v128: missing $t" >&2; exit 1; }
 done
 
@@ -50,8 +51,8 @@ for t in wasm-merge wasm-opt wasm-as; do
   chmod +x "$WORK/bin/$t"
 done
 
-echo "check-nmsimd-v128: assembling the hand-written wasi/nmsimd/nmsimd.wat"
-bash scripts/build-nmsimd-wat.sh >/dev/null
+echo "check-nmsimd-v128: building the C kernel + ABI shim (build-nmsimd-kernel.sh)"
+bash scripts/build-nmsimd-kernel.sh --no-link >/dev/null
 
 echo "check-nmsimd-v128: building the v128 selftests"
 dune build test/unit/nmsimd_selftest_v128.bc test/unit/test_nmsimd_v128.bc
@@ -59,7 +60,7 @@ dune build test/unit/nmsimd_selftest_v128.bc test/unit/test_nmsimd_v128.bc
 run_via_wasm() {
   local prog="$1" want="$2" stdin_from="${3:-}"
   PATH="$WORK/bin:$PATH" wasm_of_ocaml --enable wasi \
-    wasi/nmsimd/nmsimd.wat wasi/nmsimd/alcotest_stub.wat \
+    wasi/nmsimd/_build/nmsimd.wasm wasi/nmsimd/alcotest_stub.wat \
     "_build/default/test/unit/$prog.bc" -o "$WORK/$prog.js" \
     2>"$WORK/$prog.link.log"
   local out
@@ -83,7 +84,7 @@ run_via_wasm nmsimd_selftest_v128 SELFTEST-OK
 # The full vector harness also needs the vendored Wycheproof table, which it
 # reads from stdin (the WASI build has no reliable filesystem view).
 echo "check-nmsimd-v128: running the full vector harness under wasmtime"
-run_via_wasm test_nmsimd_v128 P16-CHECK-OK \
+run_via_wasm test_nmsimd_v128 P18-CHECK-OK \
   test/vectors/wycheproof/aes_gcm_aes256.txt
 
 if [ "${CHECK_NMSIMD_DETERMINISM:-0}" = "1" ]; then
@@ -101,4 +102,4 @@ if [ "${CHECK_NMSIMD_DETERMINISM:-0}" = "1" ]; then
   echo "check-nmsimd-v128: artifacts are deterministic"
 fi
 
-echo "check-nmsimd-v128: OK (backend = v128, hand-written SIMD linked and exercised)"
+echo "check-nmsimd-v128: OK (backend = v128, C kernel linked and exercised)"

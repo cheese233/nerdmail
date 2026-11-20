@@ -15,9 +15,10 @@
       §6 measures its cost.
     - {!backend_name} = ["v128"] (build with [NMSIMD_BACKEND=v128]): the real
       SIMD backend.  The fine-grained operations are one hardware instruction
-      each in wasi/nmsimd/nmsimd.wat, and the two bulk entry points below run
-      the whole AES-CTR and GHASH loops inside that module; the shipped
-      artifacts (scripts/build-wasi.sh) use this backend.  See
+      each in wasi/nmsimd/nmsimd.wat (ABI glue), and the two bulk entry points
+      below run the whole AES-CTR and GHASH loops in wasi/nmsimd/kernel.c,
+      compiled to wasm32 with clang; the shipped artifacts
+      (scripts/build-wasi.sh) use this backend.  See docs/KERNEL.md and
       docs/NMSIMD.md §4 for the `(ref eq)` ABI.
 
     Every value is 128 bits.  Lane values are:
@@ -49,7 +50,13 @@ val available : bool
     artifacts).  {!bulk_available} is the runtime probe: it is [false] for the
     [scalar] and [fast] backends, and callers must fall back to their direct
     code in that case.  Both raise [Invalid_argument] for an impossible
-    length. *)
+    length.
+
+    P18: the kernel is C, and C cannot read a GC `(array i8)`, so these entry
+    points stage through the linear-memory arena for every size — one copy in
+    and one copy out per call (docs/KERNEL.md §5).  Their result is unchanged:
+    the same bytes as before, checked against the direct OCaml kernels by the
+    wasm vector harness. *)
 
 val bulk_available : bool
 
@@ -83,7 +90,20 @@ val ghash : h:string -> aad:string -> ct:string -> out:bytes -> unit
     (16 bytes byteswapped big-endian) into [out].  This is the *strict*
     (table-free) multiplication only: the opt-in [Table] path stays on the
     direct OCaml code so that this module never indexes memory with a
-    secret-derived value (docs/AEAD.md §4.3). *)
+    secret-derived value (docs/AEAD.md §4.3).
+
+    @raise Invalid_argument if [h] or [out] is not 16 bytes. *)
+
+val ghash_agg4 : h:string -> aad:string -> ct:string -> out:bytes -> unit
+(** [ghash_agg4] is {!ghash} with four GHASH blocks aggregated in one multiply
+    loop (`Z' = Z*H^4 ^ X1*H^4 ^ X2*H^3 ^ X3*H^2 ^ X4*H`, `H^2..H^4`
+    precomputed).  It is byte-identical to {!ghash} — the wasm harness checks
+    random, all-zero, all-ones and 4-block-boundary inputs — and it is still
+    the *table-free* multiply, so it is still constant time: the aggregation
+    changes the schedule, never the indexing.
+
+    Opt-in only.  [Aes_gcm.default_ghash] is [Strict], which calls {!ghash};
+    nothing in the shipped tree calls this entry point yet. *)
 
 (** {2 Arena entry points}
 

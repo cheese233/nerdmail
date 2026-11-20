@@ -679,15 +679,22 @@ type arena_mode = Auto | Force | Never
     artifacts).  Native builds stay on the `$bytes`/direct code. *)
 let arena_available = Nmsimd.buf_available && Nmbuf.arena_enabled
 
-(** Messages below this many bytes stay on the `$bytes` path even when the
-    arena is available.  Measured on the same host inside nmcore.wasm
-    (docs/NMBUF.md §7): the arena seal is 0.94x at 1 KiB and 1.11x at 4 KiB,
-    then 1.05-1.10x from 16 KiB to 8 MiB.  The break-even is between 1 and
-    4 KiB; 4 KiB is the first measured size where the arena wins, so that is
-    the threshold (the staging cost is ~2.2 us/KiB and the fixed per-seal
-    overhead — six arena allocations plus ~2 KB of prelude blits — is a few
-    microseconds). *)
-let arena_threshold = 4096
+(** P18: the threshold is zero - the whole-message arena path is always taken
+    when the arena is available.
+
+    P16 set 4096 because the `$bytes` kernels below it read the GC arrays in
+    place while the arena path paid a copy in and out (0.94x at 1 KiB, 1.11x
+    at 4 KiB on the same host; docs/NMBUF.md §7).  That comparison no longer
+    exists: the SIMD kernels are C now (wasi/nmsimd/kernel.c) and C cannot
+    read a GC array, so `Nmsimd.ctr_xor` and `Nmsimd.ghash` stage through the
+    arena themselves - the 1920-byte round-key blob once per kernel call.
+    The "legacy" path ([Never]) therefore stages the round keys twice and the
+    message twice, while the whole-message path ([Force]) stages everything
+    once and wins at *every* size.  Measured in the artifact by
+    test/unit/test_nmsimd_v128.ml (docs/KERNEL.md §7), seal Never/Force:
+    1.03x at 9 B, 1.04x at 1 KiB, 1.05x at 4 KiB, 1.06x at 64 KiB, 1.07x at
+    1 MiB. *)
+let arena_threshold = 0
 
 let want_arena mode n =
   match mode with
@@ -696,7 +703,7 @@ let want_arena mode n =
   | Auto -> arena_available && n >= arena_threshold
 
 (** The arena GHASH: one [blit_in] per input and one [blit_out] for the tag,
-    then the whole block loop runs inside wasm on linear memory. *)
+    then the whole block loop runs in the C kernel on linear memory. *)
 let ghash_strict_arena (h, l) aad ct =
   let la = String.length aad and lc = String.length ct in
   Nmbuf.with_buffers [ 16; la; lc; 16 ] (fun bufs ->
@@ -751,11 +758,11 @@ let inc32 (v : int32) =
     the four counter bytes move per block (constant work).
 
     When the wasm v128 backend is compiled in ([Nmsimd.bulk_available]) the
-    whole stream - tail block included - is **one** call into
-    wasi/nmsimd/nmsimd.wat: the round keys travel as the 1920-byte bitsliced
+    whole stream - tail block included - is **one** call into the C kernel
+    (wasi/nmsimd/kernel.c): the round keys travel as the 1920-byte bitsliced
     blob of {!Aes_bs.v128_round_keys}, the counter blocks are built inside the
-    module, and it reads/writes the [string]/[bytes] buffer in place.  There is
-    no per-batch boundary crossing and no second call for the tail.
+    kernel, and it reads/writes the arena the caller staged into.  There is no
+    per-batch boundary crossing and no second call for the tail.
     Otherwise this is the direct OCaml bitslice below — the two produce
     byte-identical output and both are exercised by the selftest
     (docs/NMSIMD.md §4.4, §6). *)
@@ -982,9 +989,9 @@ let open_arena (c : Aes_bs.ctx) ~j0 ~h ~j0_mask aad body tag =
 
 (** [seal ~key ~nonce ~aad pt] = ciphertext || 16-byte tag.
     [?ghash] selects the GHASH implementation ([Strict] by default); [?arena]
-    selects the buffer representation ([Auto] by default: the arena only at
-    or above {!arena_threshold}).  [Table] has no arena variant and always
-    takes the direct path. *)
+    selects the buffer representation ([Auto] by default: the arena whenever
+    it is available, i.e. always in the shipped artifacts - {!arena_threshold}
+    is 0).  [Table] has no arena variant and always takes the direct path. *)
 let seal ?(ghash = default_ghash) ?(arena = Auto) ~key ~nonce ~aad pt =
   check_key key;
   check_nonce nonce;

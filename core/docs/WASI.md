@@ -128,8 +128,9 @@ inside the artifact.  With no arguments it uses 9 B / 16 B / 1 KiB / 64 KiB /
 `wasm-objdump -x` on both artifacts (the audit re-measures this on every run):
 
 **imports** — identical for `nmcore.wasm` and `nmkem.wasm`, and all in
-`wasi_snapshot_preview1` (P14 adds **no** import: the SIMD module imports only
-`env` conversions that the runtime already provides, see §3.1):
+`wasi_snapshot_preview1` (P14/P16/P18 add **no** import: the runtime module
+imports only `env` conversions that the runtime already provides, and the
+`env.memory` it shares with the kernel, see §3.1/§3.2):
 
 | import | why it is needed |
 |---|---|
@@ -151,75 +152,92 @@ below is what proves the seal/full split.
 **exports** — exactly `_start` and `memory`, for both artifacts.  There is no
 custom entry point, no name containing `open`, `decap`, `kem_from`, `ed_from`,
 `rsa`, `ecdsa` or `full`.  The normalized export section is written to
-`dist/nmcore.exports.txt` and its SHA-256 is printed and stored.  P16's gate
-measures it at
-`af05460dc545f7af64b3cb0c1ea5473e5ff773d3b6012ef370cd9db7f85ebd7d` (P14:
-`f45b99b9…`; the table is the same two names, the hash covers the larger
-module).
+`dist/nmcore.exports.txt` and its SHA-256 is printed and stored.  P18's gate
+measures it at `ceb98ca498c8746a6ae8ee958b50bb19adcb41f89844274a811389d21b8cc74b` (P16:
+`af05460dc545f7af64b3cb0c1ea5473e5ff773d3b6012ef370cd9db7f85ebd7d`; the table
+is the same two names, the hash covers the module's export *section* and moves
+with the module).
 
-### 3.1 The `nmsimd` v128 runtime module (P14)
+### 3.1 The `nmsimd` runtime module (P14 WAT; **P18: C kernel + ABI shim**)
 
 `scripts/build-wasi.sh` builds the OCaml side with `NMSIMD_BACKEND=v128`
-(and, since P16, `NMBUF_BACKEND=v128` for the matching arena store) and
-passes `wasi/nmsimd/nmsimd.wat` to `wasm_of_ocaml` as a **runtime file**, so its
+(and, since P16, `NMBUF_BACKEND=v128` for the matching arena store) and passes
+`wasi/nmsimd/_build/nmsimd.wasm` to `wasm_of_ocaml` as a **runtime file**, so its
 exports become internal functions of the artifact (they are not exported from
-it: the table above is unchanged).  Three things are needed for that merge:
+it: the table above is unchanged).  Since P18 that file is *merged* from the C
+kernel and the WAT shim by `scripts/build-nmsimd-kernel.sh`
+([`KERNEL.md`](KERNEL.md)).  Four things are needed for that merge:
 
-1. **The wrappers.** `wasm_of_ocaml` does not pass `--enable-simd` to the
+1. **The wrappers.** `wasm_of_ocaml` does not pass the proposal flags to the
    binaryen tools, so the script puts `wasm-merge`/`wasm-opt`/`wasm-as` wrappers
-   that append it on `PATH` for that one invocation. Without them binaryen
-   reports `unrecognized instruction` ([`SIMD.md`](SIMD.md) §1.3).
-2. **`(ref eq)` exports.** Every export in the module is typed
+   that append the full set (`--enable-simd`, `--enable-gc`, …) on `PATH` for
+   that one invocation. Without them binaryen reports `unrecognized
+   instruction` ([`SIMD.md`](SIMD.md) §1.3).
+2. **`(ref eq)` exports.** Every export in the shim is typed
    `(param (ref eq)) (result (ref eq))`; that is the documented
    wasm_of_ocaml primitive ABI, and raw `i32`/`i64` exports are what failed to
-   link before P14 ([`NMSIMD.md`](NMSIMD.md) §4.1).
-3. **One memory, no new WASI import.** The module reads and writes OCaml
-   `string`/`bytes` in place (they are `(array (mut i8))` in the WasmGC heap)
-   and, since P16, imports the artifact's existing linear memory for the
-   `nmbuf` arena. It imports no new WASI function and declares no second
-   memory, so the artifact keeps its single `memory` export. Its imports are
-   the runtime's own `env` conversions (`Int32_val`, `Int64_val`,
-   `caml_copy_int32`, `caml_copy_int64`), which the
-   wasm_of_ocaml runtime already provides.
+   link before P14 ([`NMSIMD.md`](NMSIMD.md) §4.1). The C kernel's exports are
+   plain `i32` — they are *internal* to the merged module, not runtime-module
+   exports, so the contract does not apply to them.
+3. **One memory, no new WASI import.** The kernel imports `env.memory`
+   (`--import-memory`) and *owns* it: `nm_arena_init` grows it. The shim imports
+   the same `env.memory` and declares none, because its `caml_nmbuf_blit_*`
+   loops must read a GC `(array i8)` and write the arena. `wasm-merge` resolves
+   both imports against the runtime's single memory, so the artifact keeps its
+   one `memory` export and gains no import — the audit's allow-list is
+   untouched. [`KERNEL.md`](KERNEL.md) §4 has the rule (a `(memory ...)` in the
+   shim would give the merged module a second memory and break the build) and
+   probe 17 proves the aliasing at run time.
+4. **The `env` conversion imports.** `Int32_val`, `Int64_val`, `caml_copy_int32`,
+   `caml_copy_int64` are provided by the wasm_of_ocaml runtime; they are the
+   same four P14 had.
 
-The build asserts the result on every run: `wasm-dis dist/*.wasm | grep -c` of
-the SIMD opcodes must be non-zero (P13's artifacts had 0, P14's have 860), and
-`scripts/wasi-smoke.sh` additionally checks that the two GHASH paths produce the
-same GCM bytes and that CTR/GHASH stay above a throughput floor.
+The build asserts the result on every run: the kernel module has ≥100 `v128`
+instructions and exactly one `env.memory` import with no memory definition and
+no GC types; the merged module has no memory declaration and exactly 42
+exports; `wasm-dis dist/*.wasm` must find ≥200 SIMD opcodes in the artifact
+(P13's had 0; the shipped P18 artifacts have 782), and `scripts/wasi-smoke.sh`
+additionally checks the seal/full behaviour of both commands.
 
-**Measured artifact (P14)**: `nmcore.wasm` **208,657 B**, SHA-256
-`6aefb19e12800ffd2b7d8ca4c2b5dfa70d1c01241ff2164df0a96dea3e1b8374`;
-`nmkem.wasm` **221,663 B**, SHA-256
-`1b0f680e200331b41a1fd6f14dfc64173bb29c97fb3a6e5c1985be902629ec43`. Two
-consecutive builds give both values again.
+**Measured artifacts (P18)**: `nmcore.wasm` **228,852 B**, SHA-256
+`684174ec5c22cf9255f01b187bdb9bc68e2780ae3f251aca857d3d510d244b95`; `nmkem.wasm` **241,954 B**, SHA-256
+`66ebb9a0f15315a987f744006fb120dcc4ab0f908415ea81c3c48dd57a5caf8b`. Two consecutive builds give both values again
+(`CHECK_NMSIMD_DETERMINISM=1`, and `build-nmsimd-kernel.sh` rebuilds the module
+twice on every run).
 
 ---
 
-### 3.2 The arena and its exports (P16)
+### 3.2 The arena, its memory, and its exports (P16; extended in P18)
 
-P16's `lib/nmbuf` needs pages in the shared linear memory, so the runtime
-module now **imports the artifact's memory**:
+`lib/nmbuf` needs pages in the shared linear memory. The **kernel** owns it —
+`wasi/nmsimd/kernel.c` imports `env.memory` (`-Wl,--import-memory`) and grows it
+in `nm_arena_init(pages)`. The shim imports the same memory and declares none:
 
 ```wat
-(import "env" "memory" (memory $mem 1))
+(import "env" "memory" (memory $mem 1))    ;; imported, NOT declared
 ```
 
-`wasm-merge` resolves this against the runtime's own memory, so the artifact
-still has **one** memory and the audit's export table is unchanged
-(`_start`, `memory`) — no new WASI import and no multi-memory (Workers support
-for the multi-memory proposal is unverified, so it is deliberately not used).
-The module owns the pages it grows (`memory.grow`), and `lib/nmbuf`'s allocator
-tracks every segment; the wasm side exposes six `caml_nmbuf_*` glue functions
-plus the two arena kernels (`caml_nmsimd_ctr_xor_buf`, `caml_nmsimd_ghash_buf`)
-as internal functions of the artifact, exactly like the P14/P15 nmsimd
-exports. `scripts/build-nmsimd-wat.sh` asserts all of them are present;
-[`NMBUF.md`](NMBUF.md) documents the arena and [`NMSIMD.md`](NMSIMD.md) §4.5
-the kernels.
+`wasm-merge` resolves both against the runtime's own memory, so the artifact
+still has **one** memory and the audit's export table is unchanged (`_start`,
+`memory`) — no new WASI import and no multi-memory (Workers support for the
+multi-memory proposal is unverified, so it is deliberately not used). The merged
+runtime module shows two memory *import entries* that alias that one instance;
+probe 17 (`scripts/probes/17-c-kernel-shared-memory.sh`) proves it by growing
+in C and observing the new size in WAT, and by writing bytes through each side
+and reading them through the other. `lib/nmbuf`'s allocator tracks every grown
+segment; the shim exposes seven `caml_nmbuf_*` glue functions and the two
+kernel call-throughs (`caml_nmsimd_ctr_xor_buf`, `caml_nmsimd_ghash_buf`) as
+internal functions of the artifact, exactly like the other nmsimd exports.
+`scripts/build-nmsimd-kernel.sh` asserts all of them are present and that the
+WAT contains no algorithm; [`NMBUF.md`](NMBUF.md) documents the arena,
+[`KERNEL.md`](KERNEL.md) the kernel and the ownership rule, and
+[`NMSIMD.md`](NMSIMD.md) §4.5 the kernels' signatures.
 
-The `$bytes`-based exports stay, so the artifact can still seal small messages
-without the arena and the wasm harness can compare the two representations byte
-for byte. `Aes_gcm` picks the arena above a measured 4 KiB threshold
-([`AEAD.md`](AEAD.md) §5.5).
+**P18 removed the `$bytes` kernels**: the kernels are C, C cannot read a GC
+array, so every bulk call stages through the arena and `Aes_gcm`'s threshold is
+0 (it was 4 KiB; [`KERNEL.md`](KERNEL.md) §7 measures why the whole-message
+path wins at every size). The `$bytes` *fine-grained* primitives stay — they
+read nothing.
 
 ## 4. The seal-only audit and why the export table alone is not enough
 

@@ -42,6 +42,11 @@ let bulk_available = B.bulk_available
 let ctr_xor = B.ctr_xor
 let ghash = B.ghash
 
+(* The four-block aggregated GHASH (P18): the same table-free multiply, four
+   chains interleaved.  Opt-in until it is wanted; [Aes_gcm.default_ghash]
+   stays [Strict]. *)
+let ghash_agg4 = B.ghash_agg4
+
 (* The arena variants.  [Nmbuf] is the linear-memory buffer type; the v128
    backend is the only one whose store is addressable, so the other backends
    report [false] and raise (callers branch on [buf_available]). *)

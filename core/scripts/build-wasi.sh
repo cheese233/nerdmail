@@ -15,15 +15,17 @@
 # retry with `--effects=cps`; the flag actually used is recorded in
 # dist/BUILD-INFO.txt and docs/WASI.md.
 #
-# The v128 backend (P14).  The shipped artifacts are built with
-# NMSIMD_BACKEND=v128, so lib/nmsimd binds to wasi/nmsimd/nmsimd.wat and the
-# AEAD hot path (CTR and the strict GHASH) runs inside that module.  The module
-# is passed as a wasm_of_ocaml RUNTIME_FILE, and because binaryen only accepts
-# v128 when the proposal is enabled, this script puts `wasm-merge`,
-# `wasm-opt` and `wasm-as` wrappers that append `--enable-simd` on PATH for the
-# wasm_of_ocaml invocation.  Rewriting it as a hand-written module with raw
-# i32/i64 exports would fail to link with an exact heap-type mismatch — every
-# export in nmsimd.wat is `(ref eq)`-typed instead (docs/NMSIMD.md §4).
+# The v128 backend.  The shipped artifacts are built with
+# NMSIMD_BACKEND=v128, so lib/nmsimd binds to the module assembled by
+# scripts/build-nmsimd-kernel.sh: the C kernel (wasi/nmsimd/kernel.c,
+# compiled with clang) plus the ABI shim (wasi/nmsimd/nmsimd.wat), merged into
+# wasi/nmsimd/_build/nmsimd.wasm.  The AEAD hot path (CTR and the strict
+# GHASH) runs in that module.  It is passed as a wasm_of_ocaml RUNTIME_FILE,
+# and because binaryen only accepts v128/GC when the proposals are enabled,
+# this script puts `wasm-merge`, `wasm-opt` and `wasm-as` wrappers on PATH for
+# the wasm_of_ocaml invocation.  Every export in the shim is `(ref eq)`-typed:
+# raw i32/i64 exports fail to link with an exact heap-type mismatch
+# (docs/NMSIMD.md §4, docs/KERNEL.md §3).
 #
 # The script is idempotent: two runs from the same source tree produce
 # byte-identical wasm (verified by scripts/check-seal-only.sh and the
@@ -36,7 +38,7 @@ DIST="$ROOT/dist"
 BUILD="$ROOT/_build"
 PROFILE="${DUNE_PROFILE:-release}"
 STAGE="$BUILD/wasi-dist"
-WAT="$ROOT/wasi/nmsimd/nmsimd.wat"
+MODULE="$ROOT/wasi/nmsimd/_build/nmsimd.wasm"
 NMSIMD_BACKEND="${NMSIMD_BACKEND:-v128}"
 # P16: nmbuf's linear-memory store binds to the caml_nmbuf_* exports of the
 # same runtime module, so the two backend variables must agree.
@@ -58,9 +60,9 @@ for t in wasm-merge wasm-opt wasm-as; do
   fi
 done
 
-# Assemble the runtime module: a broken nmsimd.wat must fail here, not at
-# merge time with an opaque message.
-bash "$ROOT/scripts/build-nmsimd-wat.sh" >/dev/null
+# Build the runtime module (clang -> wasm, merged with the ABI shim): a broken
+# kernel or shim must fail here, not later with an opaque merge error.
+bash "$ROOT/scripts/build-nmsimd-kernel.sh" >/dev/null
 
 build_one() {
   local exe="$1"
@@ -75,10 +77,10 @@ build_one() {
   rm -rf "$stage"
   mkdir -p "$stage"
   local js="$stage/$stem.js"
-  if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi "$WAT" "$bc" \
+  if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi "$MODULE" "$bc" \
        -o "$js" 2>"$stage/wasm_of_ocaml.log"; then
     echo "build-wasi: --enable wasi failed for $exe, retrying with --effects=cps" >&2
-    if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi --effects=cps "$WAT" \
+    if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi --effects=cps "$MODULE" \
          "$bc" -o "$js" 2>>"$stage/wasm_of_ocaml.log"; then
       cat "$stage/wasm_of_ocaml.log" >&2
       echo "build-wasi: wasm_of_ocaml could not compile $exe" >&2
@@ -103,9 +105,11 @@ build_one() {
     "$stage/$stem.dis" | wc -l)
   rm -f "$stage/$stem.dis"
   # The merge renames the imported primitives, so the symbol count is not
-  # meaningful; the SIMD instruction count is, and the P13 artifacts had 0.
-  if [ "$v128" -lt 1 ]; then
-    echo "build-wasi: $stem.wasm has no nmsimd v128 code ($v128 SIMD ops)" >&2
+  # meaningful; the SIMD instruction count is.  The shipped program calls the
+  # bulk entry points, so the whole C kernel is reachable and must survive:
+  # the P13 artifacts had 0, P15's hand-written WAT had ~500.
+  if [ "$v128" -lt 200 ]; then
+    echo "build-wasi: $stem.wasm kept only $v128 SIMD ops; the kernel is missing" >&2
     exit 1
   fi
   echo "build-wasi: $stem.wasm $v128 SIMD instructions, $bulk nmsimd refs"
@@ -132,7 +136,7 @@ cp "$DIST/nmcore.wasm" "$ROOT/wasi/cloudflare/src/nmcore.wasm"
   echo "wasm_of_ocaml $(wasm_of_ocaml --version 2>/dev/null | head -1)"
   echo "ocaml $(ocamlc -version)"
   echo "profile $PROFILE"
-  echo "nmsimd-backend $NMSIMD_BACKEND (runtime module wasi/nmsimd/nmsimd.wat)"
+  echo "nmsimd-backend $NMSIMD_BACKEND (runtime module wasi/nmsimd/_build/nmsimd.wasm)"
   echo "wasi-backend preview1 --enable wasi"
   echo "nmcore.flags $(cat "$DIST/nmcore.flags")"
   echo "nmkem.flags $(cat "$DIST/nmkem.flags")"

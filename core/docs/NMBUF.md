@@ -1,9 +1,12 @@
 # `nmbuf` — a bigstringaf-style buffer whose bytes live in linear memory
 
 This note documents Phase P16: the `lib/nmbuf` library, the arena it manages in
-the shared linear memory of the wasm artifacts, the hand-written glue in
+the shared linear memory of the wasm artifacts, the glue in
 [`wasi/nmsimd/nmsimd.wat`](../wasi/nmsimd/nmsimd.wat), the arena variants of the
-AES-CTR and GHASH kernels, and what the whole thing measured.
+AES-CTR and GHASH kernels, and what the whole thing measured.  (P18 moved the
+kernels themselves to C and made the arena the *only* representation they can
+read, so §7's crossover no longer exists — the threshold is 0; see the note at
+the end of §7 and [`KERNEL.md`](KERNEL.md) §7.)
 
 Reference: [`SIMD.md`](SIMD.md) §4 (the probe this implements), [`NMSIMD.md`](
 NMSIMD.md) §4.5 (the kernel ABI), [`AEAD.md`](AEAD.md) §5.5/§6 (the AEAD path
@@ -271,7 +274,19 @@ faster):
 | 8 MiB | 23.07 | 24.77 | 1.074 |
 
 (Medians of the three measured series; the individual ratios vary by ±0.04
-around these, which is why the threshold is not below 4 KiB.)  The break-even
+around these, which is why the threshold is not below 4 KiB.)
+
+> **P18 note.**  This table compares the arena against the P16 `$bytes` in-place
+> kernels.  P18 deleted those kernels (the AES/CTR and GHASH loops are C now, and
+> C cannot read a GC array), so the only alternative to the whole-message arena
+> path is the "legacy" path in which `Nmsimd.ctr_xor` and `Nmsimd.ghash` stage
+> separately — the 1920-byte round-key blob twice and the message twice.  The
+> whole-message path therefore wins at *every* size (1.03x at 9 B to 1.07x at
+> 1 MiB, measured by `test/unit/test_nmsimd_v128.ml`) and
+> `Aes_gcm.arena_threshold` is **0**.  The allocator, the prelude blits and the
+> staging costs documented above are unchanged; the fixed overhead (six
+> allocations) is now paid on every seal, which is why a 9-byte seal costs
+> ~100 µs.  The break-even
 is between 1 KiB (0.985: the fixed overhead is ~6 % of the seal time) and
 4 KiB (1.036: the first size where the arena wins).  4 KiB is therefore the
 threshold — small objects stay on the `$bytes` path, and everything above it

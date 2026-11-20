@@ -542,6 +542,55 @@ That is the same order as the P16-prep estimate ("~10 % on seal") once the
 staging is included, and it is not a step change: GHASH is still ~73 % of a
 seal, and nothing here touches it.
 
+### 6.7 P18: the C SIMD kernel, same host
+
+P18 moved the AES-CTR and GHASH kernels from hand-written WAT to
+`wasi/nmsimd/kernel.c` ([`KERNEL.md`](KERNEL.md)).  The arithmetic is identical
+and the layout is identical; what changed is who schedules the `v128`
+instructions.  The tables below are from the P18 artifact
+(`228,852 B`, `nmcore.wasm`) on the same host, `wasmtime -W=all-proposals=y
+dist/nmcore.wasm bench`, one run — the numbers in §6.6 are four interleaved
+runs, so read the deltas as "same order, not a paired A/B".  The P16 figures are
+the medians from §6.6.
+
+| metric | P16 (WAT kernels) | P18 (C kernel) | change |
+|---|---|---|---|
+| CTR, 1 MiB | 87.7 MiB/s | **125.2** | **+43 %** |
+| GHASH strict, 1 MiB | 31.9 | **37.9** | **+19 %** |
+| GHASH strict, 8 MiB | ~32 | 37.5 | +17 % |
+| GHASH agg4, 1 MiB | — (not implemented) | **58.6** | 1.48x the strict chain |
+| GHASH agg4, 8 MiB | — | **58.6** | 1.50x |
+| seal, 1 MiB | 23.7–24.7 (24.19) | **30.3** | +25 % |
+| seal, 8 MiB | 24.5–24.7 | **30.8** | +25 % |
+| open, 1 MiB | 23.2–24.3 (23.49) | **30.7** | +31 % |
+| `profile seal` (Worker ABI path, 1 MiB) | 24.0–25.0 (24.62) | **30.3** (32.99 ms/call) | +23 % |
+
+Three things to read out of this honestly:
+
+* **LLVM beat the hand-tuned loop.**  That was not guaranteed — LLVM's
+  scheduling is not obviously better than a loop written by hand with the
+  dependency chains in mind — but for CTR it is +43 %, because the C compiler
+  unrolled the round loop and kept the eight slice registers in `v128` locals
+  without the WAT's array traffic.  The GHASH multiply, whose chain is serial by
+  construction, moves much less (+19 %).
+* **The aggregation is worth more than the compiler.**  `nm_ghash_agg4`
+  (four independent chains, opt-in, still table-free) is **1.48–1.50x** the
+  strict chain, and it is the single biggest remaining GHASH win.  It is *not*
+  the default: `Aes_gcm.default_ghash` stays `Strict`, so the shipped columns
+  above do not depend on it.  Wiring it in would take the seal column to
+  ~1/(1/125 + 1/58.6) ≈ 40 MiB/s, which is the next phase's decision, not this
+  one's.
+* **The staging is now unavoidable** and `arena_threshold` is 0
+  ([`KERNEL.md`](KERNEL.md) §7): the C kernel cannot read a GC array, so the
+  `$bytes` kernels are gone.  Inside the artifact the message-sized
+  `blit_in`+`blit_out` costs **4.19 ms/MiB (478 MiB/s)**, and the arena beats
+  the legacy per-kernel staging at every size `bench` prints (1.03x at 1 KiB to
+  1.08x at 256 KiB, then 1.07x at 1 MiB / 1.08x at 8 MiB on seal).
+
+`bench`'s own "arena crossover" block now measures `Force` against the legacy
+path and reports 1.03–1.08x at every size from 1 KiB to 256 KiB — which is why
+the threshold that P16 set at 4 KiB became 0.
+
 ## 7. Deferred: ChaCha20-Poly1305 (`0x0002`)
 
 `0x0002` is registered and `of_int 0x0002` succeeds, but `aes_gcm` is the only

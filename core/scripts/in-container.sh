@@ -12,6 +12,7 @@
 #   in-container.sh test                 # dune runtest
 #   in-container.sh coq                  # Coq proofs + extraction
 #   in-container.sh check                # build + test + coq + seal-only audit
+#                                        # + the C SIMD kernel and wasm gates
 #   in-container.sh wasi                 # build the WASI artifacts
 #   in-container.sh shell                # interactive shell in $WORK
 #
@@ -86,12 +87,15 @@ case "$cmd" in
         if [ -f "$WORK/scripts/check-seal-only.sh" ]; then
           bash "$WORK/scripts/check-seal-only.sh"
         fi
-        # P15: the wasm side is part of the default gate.  A v128 or artifact
-        # regression must fail `check`, so both run by default; --no-wasm is
-        # the explicit escape hatch (e.g. a host without wasmtime).
+        # P15/P18: the wasm side is part of the default gate.  A kernel or
+        # artifact regression must fail `check`, so the C-kernel build (clang
+        # -> wasm32, merged with the ABI shim, deterministic, no AES in the
+        # WAT) and the vector harness both run by default; --no-wasm is the
+        # explicit escape hatch (e.g. a host without clang or wasmtime).
         if [ "${2:-}" = "--no-wasm" ]; then
           echo "in-container.sh: --no-wasm: skipping the wasm gates" >&2
         else
+          bash "$WORK/scripts/build-nmsimd-kernel.sh"
           bash "$WORK/scripts/check-nmsimd-v128.sh"
           bash "$WORK/scripts/wasi-smoke.sh"
         fi

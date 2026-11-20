@@ -153,43 +153,51 @@ misdiagnosis and item 3 does not exist:
 2. **The SIMD flag.** `wasm-merge`/`wasm-opt`/`wasm-as` wrappers appending
    `--enable-simd`, put on `PATH` for the `wasm_of_ocaml` invocation in
    `scripts/build-wasi.sh` (§1.3a).
-3. **No staging bridge in the `$bytes` path.** The operands are read and written
-   in place (§1.3b); P16 adds the optional `nmbuf` arena, which imports the
-   artifact's existing memory (no multi-memory).
-4. **The kernels.** `wasi/nmsimd/nmsimd.wat`. P14 shipped a *generated*
-   module (`wasi/nmsimd/gen_nmsimd.py` parsed the gate list and unrolled a
-   16-block x 4-row x 8-plane layout, 282 KB). **P15 removed the generator**:
-   the module is hand-written in the canonical Käsper-Schwabe layout (8 blocks,
-   8 v128 slice registers, SubBytes = the 115-gate network once, ShiftRows =
-   one `i8x16.shuffle` per slice, MixColumns = the xor/xtime network,
-   AddRoundKey = 8 xors, 14 rounds = one `loop`), the AES-256 key schedule and
-   the bitslicing of its 15 round keys live in OCaml (`Aes_bs.v128_round_keys`,
-   a 1920-byte blob), and the two bulk entry points (`caml_nmsimd_ctr_xor`,
-   `caml_nmsimd_ghash`) each take a whole contiguous buffer. 1,406 lines / 9.6
-   KB, no Python in the build. The drift control is now behavioural, not
-   structural: the S-box sweep plus the full FIPS/SP 800-38A/GCM/Wycheproof/
-   payload-size/NMC3 vector set runs inside the wasm artifact
-   (`scripts/check-nmsimd-v128.sh`, part of `in-container.sh check`).
+3. **No staging bridge needed for C.** `wasm_of_ocaml` takes the C module as a
+   *runtime module*, so the kernel's `v128` code lives in the same artifact and
+   the same linear memory; the only staging left is the GC-array-to-arena copy
+   (§4), which is also why `Aes_gcm`'s arena threshold is now 0.
+4. **The kernels — C, since P18.** `wasi/nmsimd/kernel.c` (compiled with
+   `clang --target=wasm32 -O3 -msimd128`) is the whole algorithm: the 8-block
+   canonical Käsper-Schwabe batch (SubBytes = the 115-gate network once,
+   ShiftRows = one `i8x16.shuffle` per slice, MixColumns = the xor/xtime
+   network, AddRoundKey = 8 xors, 14 looped rounds), the counter schedule, the
+   transposes, and both GHASH variants (strict, and the four-block aggregated
+   opt-in). `wasi/nmsimd/nmsimd.wat` is **ABI glue only** — 290 lines, 42
+   exports, no AES, no GHASH, no transposition, enforced by a grep gate in
+   `scripts/build-nmsimd-kernel.sh`. The AES-256 key schedule and the
+   bitslicing of its 15 round keys stay in OCaml (`Aes_bs.v128_round_keys`, a
+   1920-byte blob) because they are Coq-mirrored.
+   The history that led here: P14 shipped a *generated* WAT module (282 KB,
+   `gen_nmsimd.py`), P15 deleted the generator and hand-wrote the same layout
+   in 1,406 lines, P16 added the arena (2,023 lines). P18 deleted the
+   hand-written cipher altogether — see [`KERNEL.md`](KERNEL.md) for why, and
+   for what it costs the trust argument. The drift control is behavioural and
+   now partly structural: the S-box sweep plus the full FIPS/SP 800-38A/GCM/
+   Wycheproof/payload-size/NMC3 vector set runs inside the wasm artifact, *and*
+   the WAT cannot contain algorithm without failing the build.
 5. **Measured, not estimated.** `nmcore.wasm`, 1 MiB, same host, before/after
    (`bench` inside the artifact):
 
-| operation | P13 artifact | P14 artifact | P15 artifact | P16 artifact |
-|---|---|---|---|---|
-| AES-blocks (direct OCaml path, unchanged) | 8.6–9.0 MiB/s | 8.3–9.1 | 8.6–9.0 | 8.4–8.8 |
-| CTR | 10.4–10.8 | 69.2–69.4 | **87–91** | 87.4–88.1 |
-| GHASH (strict, the only client path) | 3.0–3.5 | 31.2–32.8 | 32.0–32.6 | 29.5–32.6 |
-| `seal` (strict) | 1.5–1.7 | 21.4–21.8 | **22.3–23.0** | **23.7–24.7** |
-| `open` | 2.0–2.2 | 21.5–22.2 | **22.4–23.5** | **23.2–24.3** |
+| operation | P13 | P14 | P15 | P16 | P18 (C) |
+|---|---|---|---|---|---|
+| AES-blocks (direct OCaml path, unchanged) | 8.6–9.0 MiB/s | 8.3–9.1 | 8.6–9.0 | 8.4–8.8 | 8.5–8.8 |
+| CTR | 10.4–10.8 | 69.2–69.4 | 87–91 | 87.4–88.1 | see [`KERNEL.md`](KERNEL.md) §7 / [`AEAD.md`](AEAD.md) §6.7 |
+| GHASH (strict, the only client path) | 3.0–3.5 | 31.2–32.8 | 32.0–32.6 | 29.5–32.6 | idem |
+| `seal` (strict) | 1.5–1.7 | 21.4–21.8 | 22.3–23.0 | 23.7–24.7 | idem |
+| `open` | 2.0–2.2 | 21.5–22.2 | 22.4–23.5 | 23.2–24.3 | idem |
 
 The AES-blocks column does not move because it is the direct OCaml bitslice on
 every artifact (§2 item 4); P15's canonical layout shows up in CTR (+29 %),
 seal (+5.6 %) and open (+5 %), with GHASH flat and nothing regressing more than
-5 %.  P16's arena buffer (above 4 KiB) adds +5.0 % to seal and +9.2 % to the
-Worker ABI entry point, with CTR/GHASH flat ([`AEAD.md`](AEAD.md) §6.6); the
-CTR figure is the `$bytes` kernel because the raw entry point stays on it, so
-it is directly comparable with P15.  The estimate in P13 was "2–4x on AES,
-1.5–2.5x on GHASH"; the measured GHASH gain is ~10x, because the whole loop
-leaves the boxed-`Int64` world for registers.
+5 %.  P16's arena buffer adds +5.0 % to seal and +9.2 % to the Worker ABI entry
+point, with CTR/GHASH flat ([`AEAD.md`](AEAD.md) §6.6). P18 keeps the same
+layout and the same arithmetic in C; LLVM's scheduling is not guaranteed to
+beat the hand-tuned loop, so the C numbers are reported as measured, including
+the columns where they are worse ([`KERNEL.md`](KERNEL.md) §7). The estimate in
+P13 was "2–4x on AES, 1.5–2.5x on GHASH"; the measured GHASH gain from P13 to
+P15 was ~10x, because the whole loop left the boxed-`Int64` world for
+registers.
 
 ## 3. The P13 answer, updated by P14
 
@@ -269,16 +277,21 @@ which part of the original estimate was wrong.
   measured result is **+5.0 % on the seal column and +9.2 % on the Worker ABI
   entry point** at 1 MiB (+6 % at 8 MiB), because the vector store removed more
   of the CTR loop than the op count suggested and the staging is amortised over
-  CTR + GHASH. The arena ships as the default above a measured 4 KiB
-  (`Aes_gcm.arena_threshold`), as an opt-in below it, and the `$bytes` design
-  stays as the oracle and small-message path.
+  CTR + GHASH.
+* **P18 made the staging unconditional.** The arena is now the *only*
+  representation the kernels can read, because they are C and C cannot read a
+  GC `(array i8)`. `Aes_gcm.arena_threshold` is therefore 0: the whole-message
+  path stages once, while the alternative stages the round-key blob twice and
+  the message twice, and it wins at every measured size (1.04x at 9 B to 1.07x
+  at 1 MiB, [`KERNEL.md`](KERNEL.md) §7). The `$bytes` design survives only as
+  the fine-grained `caml_nmsimd_v128_*` primitives, which read nothing.
 
-Conclusion, updated: the `$bytes`-in-place design is no longer the only one;
-the arena is the right representation for messages above 4 KiB and the basis
-for streaming. The next performance work is still a four-block-aggregated (or
-4-bit-table) v128 GHASH — worth ~30-50 % on seal, far more than the ~5 % the
-buffer representation bought — then nothing structural is left without
-carry-less multiply or AES-NI, neither of which wasm 2.0 offers.
+Conclusion, updated twice: the arena is the right representation for messages
+of every size now that the kernels are C. The four-block-aggregated v128 GHASH
+that P16 deferred is **implemented** (`nm_ghash_agg4`), but it is opt-in and
+`default_ghash` stays `Strict`, so the shipped column does not depend on it.
+Nothing structural is left without carry-less multiply or AES-NI, neither of
+which wasm 2.0 offers.
 ## 5. Can the logic live in OCaml and only glue stay in WAT?
 
 Short answer: **no for the kernels, and the reason is the ABI, not taste.** The
@@ -299,22 +312,25 @@ of 1.14 s. The bridge exists because `wasm_of_ocaml` compiles **bytecode**, whic
 has no `v128` and no way to ask for one; every crossing has to box arguments as
 `(ref eq)` and unbox the result.
 
-What this means concretely for the tree today — the split is already at the
-right place, and by export count the module is nearly all glue:
+What this means concretely for the tree today — the split moved one step
+further in P18: the kernels left WAT for C, so the WAT module is now *only*
+glue:
 
-| in `wasi/nmsimd/nmsimd.wat` (2 023 lines, 44 exports) | count |
+| in `wasi/nmsimd/nmsimd.wat` (290 lines, 42 exports) | count |
 |---|---|
 | one-instruction glue (`caml_nmsimd_v128_*`, 27) | 27 |
-| buffer glue (`caml_nmbuf_*`, 7) | 7 |
+| GC-array <-> arena glue (`caml_nmbuf_*`, 7) | 7 |
 | ABI smoke exports (`caml_nmsimd_abi_*`, 6) | 6 |
-| **kernels** (`ctr_xor`, `ctr_xor_buf`, `ghash`, `ghash_buf`) | **4** |
+| kernel call-throughs (`ctr_xor_buf`, `ghash_buf`) | 2 |
+| **algorithm** | **0** |
 
-Everything algorithmic that *can* be expressed in OCaml already is: the AES-256
-key schedule (`Aes.round_key`), the bitslicing of the 15 round keys into the
-1920-byte blob, `J0`, the counter blocks, batch and tail scheduling, the length
-policy, GHASH's constant precomputation, arena allocation and the staging
-copies, the path selection, and all protocol logic. The four WAT functions are
-the ISA-level residue — the loops that must contain the `v128` instructions.
+Everything algorithmic that *can* be expressed elsewhere already is: the AES-256
+key schedule (`Aes.round_key`) and the bitslicing of the 15 round keys into the
+1920-byte blob are OCaml (and Coq-mirrored); `J0`, the length policy, the buffer
+offsets, GHASH's mode selection, arena allocation and all protocol logic are
+OCaml; the AES and GHASH inner loops are C ([`KERNEL.md`](KERNEL.md)). The only
+loops left in WAT are the five GC-array copies, which no other language can
+express in this artifact.
 
 Three ways to get *more* than that, with what each costs:
 
@@ -322,20 +338,21 @@ Three ways to get *more* than that, with what each costs:
    interpreter as glue). Each VM instruction needs ~10–15 WAT operations to
    fetch and dispatch a register-indexed `v128` op (registers cannot be indexed
    dynamically in WAT, so they live in a GC array of `v128`), against 1 for the
-   hand-written kernel: an estimated **3–8x** slowdown, i.e. seal ~3–8 MiB/s.
-   This was *not* measured (the minimal VM module trips the same
-   exact-heap-type merge fragility documented in §1.3), so treat it as an
-   estimate.
+   hand-written kernel: an estimated **3–8x** slowdown. Not measured (the
+   minimal VM module trips the same exact-heap-type merge fragility documented
+   in §1.3), and P18 made it moot.
 2. **Fork `wasm_of_ocaml` to emit `v128`** from OCaml intrinsics (an
-   OxCaml-`Simd`-shaped surface, `Int64x2`/`Int32x4`/`Int8x16` mapped to real
-   `v128`). This is the only route that puts the algorithm in OCaml *and* keeps
-   full speed. It means vendoring and pinning a patched third-party compiler —
-   a dependency and maintenance decision, not a code change, and one this repo
-   has so far deliberately avoided.
-3. **Keep the current split** (recommended): 4 kernels in WAT, everything else
-   in OCaml, with `NmSimd.v` stating the primitive algebra the kernels assume
-   and the wasm test harness pinning them against the OCaml/Coq reference
-   byte-for-byte.
+   OxCaml-`Simd`-shaped surface mapped to real `v128`). This is the only route
+   that puts the algorithm in OCaml *and* keeps full speed. It means vendoring
+   and pinning a patched third-party compiler — a dependency and maintenance
+   decision, not a code change, and one this repo has deliberately avoided.
+3. **Move the kernels to C** — the route P18 took ([`KERNEL.md`](KERNEL.md)).
+   A C `-msimd128` module is an ordinary `wasm_of_ocaml` runtime module, so no
+   toolchain is forked and no VM is written: the algorithm is C (which a
+   cryptographer can read) and the WAT keeps only the GC-interop glue that no
+   other language can express. The cost is the trust argument (§9 of
+   [`KERNEL.md`](KERNEL.md)): the kernels are no longer OCaml or Coq-derived,
+   only byte-checked against the OCaml/Coq reference.
 ## 6. Does whole-program `wasm-opt` rescue "SIMD as OCaml values"?
 
 The proposal: make every v128 operation a **single-instruction `.wat` primitive**,
@@ -377,4 +394,12 @@ must be removed **before** the optimizer sees it, not by the optimizer. The two
 ways are (a) in-place mutable handles — `(struct (field (mut v128)))` with
 `struct.set`, so one call is `cast + get + op + set` and allocates nothing — or
 (b) a compiler-side unboxed `V128` representation (§5, option 2). Option (a)
-needs no toolchain change and is the only one worth prototyping first.
+needs no toolchain change.
+
+**P18 did neither**, and the reason is worth recording: the question this
+section asks is "can the algorithm stay in OCaml", and the answer measured in
+P13–P17 stayed "not at full speed without a forked compiler". C sidesteps the
+question instead of answering it — the vector loops are not allocated OCaml
+values at all, they are a static wasm module the C compiler emitted. The
+`struct.new`-per-operation cost documented above is now only paid by the
+fine-grained `Nmsimd.Int64x2` API, which nothing in the shipped path uses.

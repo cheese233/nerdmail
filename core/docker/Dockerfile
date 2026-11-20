@@ -73,3 +73,18 @@ RUN eval "$(opam env)" \
  && opam clean -y -a -c -s
 
 WORKDIR /work
+
+# P18: the SIMD kernel is C, compiled to wasm32 by clang (wasm-ld from lld).
+# That is the only C toolchain the project needs.  It is deliberately its own
+# layer, after the OCaml toolchain above, so adding or bumping the C compiler
+# never invalidates the (slow) opam install.  Ubuntu 24.04 ships clang 18.
+USER root
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        clang \
+        lld \
+ && rm -rf /var/lib/apt/lists/* \
+ && clang --version | head -1 \
+ && wasm-ld --version
+
+USER vscode
