@@ -115,6 +115,20 @@ rates are identical to round 3.** `lib/nmverified/theories/NmTp8.v` proves
 Assumptions` closed). `kernel.c` is unchanged this round (the v128 bridge +
 emission is the next step), so the round-3 numbers above apply verbatim.
 
+**P20 round 5 — transpose8 is generated and the hand-written body is deleted; no
+rate change.** `NmGen.transpose8_prog` (per-lane `Oshl64`/`Oshr64` + the three
+`Oimm` masks) is proved equal to `v_tp8x2` by `NmTp8.transpose8_prog_correct`
+(`Print Assumptions` closed) and emitted as `nm_gen_transpose8()`; `kernel.c`
+calls it. The emitted `i64x2`/`v128` sequence is the same and clang inlines the
+`static inline` body, so the round-3 numbers still apply. This round's
+`in-container.sh check` wasi-smoke 1 MiB bench measured GHASH strict **35.70
+MiB/s** bytes / **37.44** arena (isolated artifact check 36.91), seal **27.80**
+bytes / **30.22** arena, `profile seal` **29.11 MiB/s (34.36 ms/call)**, CTR
+**124.19** bytes / **119.29** arena (artifact check 114.87) — within run-to-run
+variance of the round-3 figures, with the multiply gap unchanged. The table below
+is the P18/P19 release budget; the P20 generated-only numbers are in
+`KERNELGEN.md` §8.
+
 | payload | W seal | C seal | W seal ms | C seal ms |
 |---|---|---|---|---|
 | 10 KiB | 30.3 MiB/s | 30.4 MiB/s | 0.32 ms | 0.32 ms |

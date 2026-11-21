@@ -557,3 +557,28 @@ unchanged this round, so the vector set result is the same as round 3; the
 residual for `transpose8` is now only the v128 program-level bridge and the
 emitted C (`docs/KERNELGEN.md` §9).
 
+**P20 round 5 — the 8x8 bit transpose is generated and the hand-written body is
+deleted.** `NmGen.v` gained per-lane 64-bit shift ops (`Oshl64 k`/`Oshr64 k`,
+semantics `v_shl64`/`v_shr64`) and the straight-line program `transpose8_prog`
+(three `tp8_stage`s with the three `Oimm` masks). `NmTp8.v` now also proves the
+program-level bridge: `zip_bb_app`/`v_xor_app`/`v_and_app`/`v_shl64_app`/
+`v_shr64_app` distribute each primitive over `++`, `stage_run` executes one
+stage on the register file, and `run_transpose8_split` +
+`transpose8_prog_correct` give
+
+```
+Theorem transpose8_prog_correct : forall v, length v = 128 ->
+  run_prog transpose8_prog (init1 v) = v_tp8x2 v.
+```
+
+`Print Assumptions transpose8_prog_correct / run_transpose8_split /
+stage128_split / stage_run / swar64_eq` all report *Closed under the global
+context*. `tools/gen_kernel` emits `nm_gen_transpose8()`; `kernel.c`'s
+hand-written SWAR body is replaced by a one-line call, and `counter_group` /
+`slices_to_blocks` use it. `lib/nmverified_ocaml/NmGen.ml` was regenerated (new
+constructors and `transpose8_prog`), so `check-coq.sh` still passes its
+determinism/freshness/stdlib-only checks. The full vector set (S-box sweep,
+FIPS 197 C.3, SP 800-38A F.5.5, GCM 13–16, Wycheproof, tamper matrix,
+0..1 MiB+1, NMC3) passes on the generated-only build, and `in-container.sh
+check` is green; throughput is unchanged (`docs/KERNELGEN.md` §8).
+

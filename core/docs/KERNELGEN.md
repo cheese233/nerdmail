@@ -1,9 +1,9 @@
 # KERNELGEN — generating part of the C SIMD kernel from Coq
 
 > Status: **P20, in progress.**
-> Three components of `wasi/nmsimd/kernel.c` are now generated from Coq
+> Four components of `wasi/nmsimd/kernel.c` are now generated from Coq
 > programs whose interpretation is proved equal to an independent
-> specification, and all three are the **shipped default** — there is no
+> specification, and all four are the **shipped default** — there is no
 > hand-written fallback and no `-DNM_GEN_GHASH` switch left:
 >
 > * **the AES S-box** (P20) — the 115-gate Boyar–Peralta network is the Coq
@@ -18,6 +18,13 @@
 >   `15-i` of the input) by `NmRev.reverse16_prog_correct`, printed as
 >   `nm_gen_reverse16()`. The hand-written shuffle is **deleted** from
 >   `kernel.c`; GHASH's `load_block`/`store_block` now call the generated one.
+> * **the 8x8 bit transpose** (P20 round 5) — the three-stage SWAR butterfly is
+>   the Coq program `NmGen.transpose8_prog` (three `tp8_stage`s over per-lane
+>   `Oshl64`/`Oshr64` and one `Oimm` mask each), proved equal to the two-lane
+>   permutation `NmTp8.v_tp8x2` (`NmSimd.v_transpose8` on each 64-bit lane) by
+>   `NmTp8.transpose8_prog_correct`, printed as `nm_gen_transpose8()`. The
+>   hand-written SWAR body is **deleted** from `kernel.c`; `counter_group` and
+>   `slices_to_blocks` call the generated function.
 > * **the GHASH field multiply** (P19) — generated and proved
 >   (`NmGen.ghash_prog_correct`), printed as `nm_ghash_mul_gen()`. As of P20
 >   round 3 it is the **shipped default**: the `#ifdef NM_GEN_GHASH` and the
@@ -25,9 +32,10 @@
 >   call to the generated function. It is a little slower than the deleted
 >   loop; §8 gives the measured numbers honestly.
 >
-> The rest of the kernel — the byte/bit transposes, `aes_batch`, the counter
-> schedule and CTR block loop, and the GHASH `gmul4`/state machine — is **still
-> hand-written**; §9 lists the exact residual and the IR extensions each needs.
+> The rest of the kernel — `byte_transpose`/`slices_to_blocks`, `aes_batch`, the
+> counter schedule and CTR block loop, and the GHASH `gmul4`/state machine — is
+> **still hand-written**; §9 lists the exact residual and the IR extensions each
+> needs.
 
 ## 1. Why generate the kernel at all
 
@@ -61,6 +69,8 @@ kernel uses is a plain function on that list — **no axioms**.
 | `Onot` | `v_not` | `wasm_v128_not` | `v128.not` |
 | `Oshl k` | `v_shl_v k` (whole 128-bit logical shl) | `nm_gen_shl1` for `k=1` | `i64x2.shl` + `i64x2.replace_lane` |
 | `Oshr k` | `v_shr_v k` (whole 128-bit logical shr) | `nm_gen_shr1` for `k=1` | `i64x2.shr_u` + `i64x2.replace_lane` |
+| `Oshl64 k` | `v_shl64 k` (per-lane 64-bit logical shl) | `wasm_i64x2_shl` | `i64x2.shl` |
+| `Oshr64 k` | `v_shr64 k` (per-lane 64-bit logical shr) | `wasm_u64x2_shr` | `i64x2.shr_u` |
 | `Osplat64` | `v_splat64` | `wasm_i64x2_splat(extract_lane 0)` | `i64x2.splat` |
 | `Osplat32` | `v_splat32` | `wasm_i32x4_splat(extract_lane 0)` | `i32x4.splat` |
 | `Oadd64` | `v_add64` (per-lane wrap) | `wasm_i64x2_add` | `i64x2.add` |
@@ -84,7 +94,8 @@ intrinsics. This is recorded explicitly in §6 as part of the trusted boundary.
 ```
 reg   := nat
 op    := Oxor | Oand | Oor | Oandnot | Onot
-       | Oshl k | Oshr k | Osplat64 | Osplat32 | Oadd64 | Ocmpeq64
+       | Oshl k | Oshr k | Oshl64 k | Oshr64 k
+       | Osplat64 | Osplat32 | Oadd64 | Ocmpeq64
        | Oshuffle perm | Oextract n | Oinsert n | Oload off
        | Osignmask | Olowmask | Omulx | Oimm v
 instr := dst <- op srcs            (IA dst op srcs)
@@ -94,6 +105,16 @@ prog  := [] | i :: p | Repeat n body
 The interpreter fixes a 16-register file and a byte-addressable arena
 (`state = { regs : v128 list; arena : nat -> nat }`). `run : prog -> state ->
 state` executes `ia`/`store` and `Repeat` by iterating the body.
+`prog_of_list : instr list -> prog` turns a straight-line instruction list
+(the shape the generator prints) into a program; the transpose8 program is three
+`tp8_instrs` blocks concatenated with `++`.
+
+There is still **no `If`/`While`** in the IR: the four generated components are
+straight-line (plus the existing `Repeat` for the GHASH multiply), so they do
+not need control flow. The remaining kernels (`aes_batch`'s round loop, the CTR
+block loop, the GHASH state machine) do; those constructs and their generic
+soundness lemmas are future work (§9), and until they exist those bodies stay
+hand-written.
 
 ## 4. `trace` and `trace_sound` — proved once, for every kernel
 
@@ -224,7 +245,7 @@ one. The full vector set passes, and throughput is unchanged (it is the same
 single instruction, so the GHASH strict 38.15 MiB/s / seal 28.7–30.8 MiB/s
 figures are unaltered).
 
-## 5d. The 8x8 bit transpose SWAR identity, proved (P20 round 4)
+## 5d. The 8x8 bit transpose, generated and proved (P20 rounds 4–5)
 
 The kernel's `transpose8` is the standard three-stage SWAR bit transpose
 (shifts 7/14/28 with masks `0x00AA…`, `0x0000CCCC…`, `0x00000000F0F0F0F0`).
@@ -232,7 +253,9 @@ The kernel's `transpose8` is the standard three-stage SWAR bit transpose
 result is bit `8j+i` of the input) and proves it an involution, but explicitly
 states that the SWAR sequence's equality with that permutation is *not* proved.
 
-`lib/nmverified/theories/NmTp8.v` (proof-only, built not extracted) closes it:
+**Round 4 — one 64-bit lane.** `lib/nmverified/theories/NmTp8.v` (proof-only,
+built not extracted) models one lane and proves the sequence equals the
+permutation:
 
 ```
 Definition stage k M y := v_xor (v_xor y (tk k M y)) (shl64 k (tk k M y)).
@@ -245,11 +268,39 @@ Each stage is proved a bit-permutation: for every output bit it reduces to a
 small boolean formula over the few input bits it touches (the masks are
 disjoint at the shift, so each output bit is exactly one input bit), closed by
 `btauto`. The composed permutation `sperm 7 · sperm 14 · sperm 28` is checked
-equal to `tp8` by `vm_compute`. `Print Assumptions` reports *Closed under the
-global context*; no axioms, no admitted goals.
+equal to `tp8` by `vm_compute`.
 
-This is the mathematical heart of generating `transpose8`; the remaining work
-is the v128 program-level bridge and emission (`docs/KERNELGEN.md` §9).
+**Round 5 — the v128 program and its bridge.** The IR gained two per-lane
+64-bit shifts (`Oshl64 k`/`Oshr64 k`, lowered to `i64x2.shl`/`i64x2.shr_u`;
+`NmGen.v` already had their semantics `v_shl64`/`v_shr64`). The program is
+three stages of seven instructions (`NmGen.tp8_stage`, `tp8_M1/M2/M3` as
+`Oimm` masks, register 0 = the running value):
+
+```
+tp8_instrs k M := [IA 2 (Oimm M) [];
+                   IA 1 (Oshr64 k) [0]; IA 1 Oxor [0;1]; IA 1 Oand [1;2];
+                   IA 3 (Oshl64 k) [1]; IA 4 Oxor [0;1]; IA 0 Oxor [4;3]].
+transpose8_prog := prog_of_list (tp8_instrs 7 M1 ++ tp8_instrs 14 M2 ++ tp8_instrs 28 M3)
+```
+
+`NmTp8.v` proves the program-level bridge by distributing each primitive over
+the two lanes (`zip_bb_app`, `v_xor_app`, `v_and_app`, `v_shl64_app`,
+`v_shr64_app`), then invoking `swar64_eq` per lane:
+
+```
+Definition v_tp8x2 v := v_transpose8 (firstn 64 v) ++ v_transpose8 (skipn 64 v).
+Theorem transpose8_prog_correct : forall v, length v = 128 ->
+  run_prog transpose8_prog (init1 v) = v_tp8x2 v.
+```
+
+`Print Assumptions` reports *Closed under the global context* for
+`swar64_eq`, `transpose8_prog_correct`, `run_transpose8_split`,
+`stage128_split` and `stage_run`; no axioms, no admitted goals. `tools/gen_kernel`
+prints `nm_gen_transpose8(v128_t v)`; the hand-written SWAR body is deleted from
+`kernel.c` and the callers (`counter_group`, `slices_to_blocks`) call the
+generated function. The full vector set passes; throughput is unchanged because
+the emitted instruction sequence is the same and clang inlines the
+`static inline` generated body (§8).
 
 ## 6. What is proved vs trusted — honestly
 
@@ -264,6 +315,9 @@ is the v128 program-level bridge and emission (`docs/KERNELGEN.md` §9).
   bytes.
 * `reverse16_prog_correct` (P20, `NmRev.v`): the emitted byte-reversal program
   computes the independent index spec `v_byte_reverse`.
+* `transpose8_prog_correct` (P20, `NmTp8.v`): the emitted transpose program
+  computes `v_tp8x2`, the 8x8 bit-matrix permutation on each 64-bit lane
+  (`swar64_eq` plus the distribution lemmas over `++`).
 * All representation lemmas above.
 
 **Trusted:**
@@ -318,6 +372,15 @@ End-to-end through the shipped artifact (wasi-smoke bench, 1 MiB):
 `*` CTR never runs the GHASH multiply, so it is algorithmically unaffected; the
 small difference is run-to-run variance on the shared dev host.
 
+P20 round 5 (after `transpose8` was generated) re-ran the same bench on the
+same host: **GHASH strict 35.70 (bytes) / 37.44 (arena), seal 27.80 (bytes) /
+30.22 (arena), profile seal 29.11, CTR 124.19 (bytes) / 119.29 (arena) MiB/s**,
+and the isolated artifact check reports CTR 114.87, GHASH 36.91 MiB/s. These are
+within run-to-run variance of the P20 row above: the generated `transpose8`
+emits exactly the same `i64x2`/`v128` sequence as the deleted body and clang
+inlines the `static inline` generated function, so **generating it costs no
+throughput**. The multiply gap is unchanged and still the only regression.
+
 The generated multiply is ~21% slower on the pure-multiply harness (~24% in the
 P19 measurement), and the end-to-end seal drops ~12%. Per the phase constraint
 this is **acceptable and is stated rather than hidden**, and the hand-written
@@ -331,34 +394,26 @@ scalar-shaped emission of the same proved program, which is future work (§9).
 ## 9. Remaining gap (honest)
 
 Generated, proved, and shipped as the default: the **AES S-box**, the **v128
-byte reversal**, and the **GHASH field multiply**. Everything else in
-`wasi/nmsimd/kernel.c` is still hand-written C:
+byte reversal**, the **8x8 bit transpose**, and the **GHASH field multiply**.
+Everything else in `wasi/nmsimd/kernel.c` is still hand-written C:
 
-* `transpose8` (SWAR bit transpose), `byte_transpose` (24-shuffle byte
-  transpose) and `slices_to_blocks` (the four-level block reassembly).
-  **Round 4 proved the hard part of `transpose8`:** `NmTp8.v` models one 64-bit
-  lane and proves the three-stage SWAR sequence equals the permutation
-  `NmSimd.v_transpose8` (`Theorem swar64_eq`; `Print Assumptions` *Closed under
-  the global context*). It proves each stage is a bit-permutation with a
-  computable `sperm k M`, closes each output bit's small boolean formula with
-  `btauto`, and checks the composed permutation equals `tp8` by `vm_compute`.
-  **Still to do** (so the hand-written body stays): add per-lane 64-bit shift
-  IR ops (`Oshl64 k`/`Oshr64 k`, k = 7/14/28 — the whole-vector `Oshl`/`Oshr`
-  lower only k = 1), prove the v128 program-level bridge
-  `run_prog transpose8_prog (init1 v) = v_tp8x2 v` (distribute the per-lane
-  result over the two lanes; needs `v_xor`/`v_and`/`v_shl64`/`v_shr64` over
-  `++`), and emit `nm_gen_transpose8()`. `byte_transpose`/`slices_to_blocks`
-  then reuse the generated `transpose8`.
+* `byte_transpose` (the 24-shuffle byte transpose) and `slices_to_blocks` (the
+  four-level block reassembly). `slices_to_blocks` now calls the **generated**
+  `transpose8`, but the shuffle network itself is not yet a proved IR program.
+  Proving it needs a byte-provenance spec (`v_shuffle` is already in the model)
+  and a `vm_compute` check of the 24-permutation composition, then emission of
+  the 24 `Oshuffle` instructions; the IR needs nothing new.
 * `aes_batch` — the 14-round bitsliced batch (ShiftRows as one shuffle per
   slice, the MixColumns xor/xtime network, the round-key XOR). This needs a
   `Repeat 13` body plus a separate last-round body, or a data-independent
   `If`; either way it needs a per-round body proof (the "one generic lemma,
   per-kernel obligations are computation" pattern already gives
   `prepeat_sound`).
-* `counter_group`, `nonce_bases` and the CTR block loop in `nm_ctr_xor`. The
-  counter schedule is already proved in `NmSimd.v` (`inc32_*`,
-  `ctr_schedule_*`); the block loop needs a bounded `While`/`Repeat` over the
-  block count.
+* `counter_group`, `nonce_bases` and the CTR block loop in `nm_ctr_xor`.
+  `counter_group` already uses the generated `transpose8`, but its shuffle
+  gather and the per-slice `mk`/or loop are hand-written. The counter schedule
+  is already proved in `NmSimd.v` (`inc32_*`, `ctr_schedule_*`); the block loop
+  needs a bounded `While`/`Repeat` over the block count.
 * The GHASH `gmul4` (four-way interleaved multiply), the aggregated state
   machine (`agg_feed`/`agg_flush`/`agg_leftovers`, length dispatch, partial
   blocks) and `ghash_agg4`. `gmul4` is the hardest proof (four interleaved
@@ -367,11 +422,12 @@ byte reversal**, and the **GHASH field multiply**. Everything else in
   (`nm_ghash` mode 1); the default mode uses the now-generated `gmul`.
 
 The IR extensions these need — `If` (data-independent and data-dependent),
-bounded `While`, per-lane shifts, and a `Repeat`-body correctness witness — are
-the remaining proof-infrastructure work. Until each replacement is proved *and*
-passes the vector set, the hand-written body stays.
+bounded `While`, and a `Repeat`-body correctness witness — are the remaining
+proof-infrastructure work. Until each replacement is proved *and* passes the
+vector set, the hand-written body stays.
 
-The generated S-box has the same instruction count as the hand-written one, and
-`reverse16` is one instruction, so their throughput is unchanged; only the
-generated multiply is measurably slower (§8).
+The generated S-box has the same instruction count as the hand-written one,
+`reverse16` is one instruction, and the generated `transpose8` emits the same
+`i64x2`/`v128` sequence (inlined by clang), so their throughput is unchanged;
+only the generated multiply is measurably slower (§8).
 

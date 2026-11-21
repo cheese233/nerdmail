@@ -341,6 +341,19 @@ the transposes, `aes_batch`, the counter/CTR loop, and the GHASH `gmul4`/
 aggregation state machine (`gmul4` is used only by the opt-in `mode 1`
 aggregated path; the default `mode 0` uses the generated `gmul`).
 
+**P20 round 5 — the 8x8 bit transpose is generated *and* proved too.** The
+three-stage SWAR butterfly is now `NmGen.transpose8_prog` (three `tp8_stage`s
+over per-lane `Oshl64`/`Oshr64` and an `Oimm` mask each). `NmTp8.v` proves
+`swar64_eq` (one 64-bit lane equals `NmSimd.v_transpose8`) and the program-level
+bridge `transpose8_prog_correct : run_prog transpose8_prog (init1 v) = v_tp8x2 v`
+(`Print Assumptions`: closed); `tools/gen_kernel` emits `nm_gen_transpose8()`,
+the hand-written SWAR body is deleted, and `counter_group`/`slices_to_blocks`
+call the generated function. Throughput is unchanged (same `i64x2`/`v128`
+sequence, inlined). The residual hand-written bodies are now
+`byte_transpose`/`slices_to_blocks`' shuffle network, `aes_batch`, the counter
+gather/CTR loop, and the GHASH `gmul4`/state machine; see `docs/KERNELGEN.md`
+§9 for the exact list and what IR each needs.
+
 
 ## 10. Building and gating
 
