@@ -189,3 +189,11 @@ val ghash_prog : prog
 val init : coq_Vec128 -> coq_Vec128 -> state
 
 val coq_Xiter : int -> coq_Vec128 -> coq_Vec128
+
+val sbox_gates : ((reg * op) * reg list) list
+
+val build_comp : ((reg * op) * reg list) list -> comp
+
+val sbox_comp : comp
+
+val sbox_prog : prog

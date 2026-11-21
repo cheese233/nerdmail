@@ -996,3 +996,150 @@ Proof.
   rewrite <- Zeq.
   symmetry. apply to_poly_to_poly. unfold wf128. exact L0.
 Qed.
+
+(** ** 9. The AES S-box program (emitted to C; proved in NmSbox.v)
+
+    The 115-gate Boyar-Peralta network, transcribed gate-for-gate as a compact
+    table of [(dst, op, srcs)] triples over the shallow IR's 16-register file.
+    [build_comp] turns the table into a straight-line [comp]; [trace] records
+    it, and [NmSbox.sbox_prog_correct] proves that interpreting the recorded
+    program equals an independent algebraic definition of the AES S-box.
+    Registers 0..7 are the eight input bit-planes and also receive the eight
+    output planes ([s_i] is written to register [7-i], the kernel's slice
+    convention).  Representing the program as data keeps the extracted OCaml
+    small and lets tools/gen_kernel print it without knowing the algorithm.
+
+    The proof lives in NmSbox.v, a proof-only theory that is not extracted, so
+    the algebraic spec's [Nat.lxor] never reaches the standard-library-only
+    extracted modules. *)
+Definition sbox_gates : list (reg * op * list reg) := [
+  (8, Oxor, [4 ; 2]);
+  (9, Oxor, [7 ; 1]);
+  (10, Oxor, [7 ; 4]);
+  (11, Oxor, [7 ; 2]);
+  (12, Oxor, [6 ; 5]);
+  (13, Oxor, [12 ; 0]);
+  (14, Oxor, [13 ; 4]);
+  (15, Oxor, [9 ; 8]);
+  (16, Oxor, [13 ; 7]);
+  (17, Oxor, [13 ; 1]);
+  (18, Oxor, [17 ; 11]);
+  (19, Oxor, [3 ; 15]);
+  (20, Oxor, [19 ; 2]);
+  (21, Oxor, [19 ; 6]);
+  (22, Oxor, [20 ; 0]);
+  (23, Oxor, [20 ; 12]);
+  (24, Oxor, [21 ; 10]);
+  (25, Oxor, [0 ; 24]);
+  (26, Oxor, [23 ; 24]);
+  (27, Oxor, [23 ; 11]);
+  (28, Oxor, [12 ; 24]);
+  (29, Oxor, [9 ; 28]);
+  (30, Oxor, [7 ; 28]);
+  (31, Oand, [15 ; 20]);
+  (32, Oand, [18 ; 22]);
+  (33, Oxor, [32 ; 31]);
+  (34, Oand, [14 ; 0]);
+  (35, Oxor, [34 ; 31]);
+  (36, Oand, [9 ; 28]);
+  (37, Oand, [17 ; 13]);
+  (38, Oxor, [37 ; 36]);
+  (39, Oand, [16 ; 25]);
+  (40, Oxor, [39 ; 36]);
+  (41, Oand, [10 ; 24]);
+  (42, Oand, [8 ; 26]);
+  (43, Oxor, [42 ; 41]);
+  (44, Oand, [11 ; 23]);
+  (45, Oxor, [44 ; 41]);
+  (46, Oxor, [33 ; 43]);
+  (47, Oxor, [35 ; 45]);
+  (48, Oxor, [38 ; 43]);
+  (49, Oxor, [40 ; 45]);
+  (50, Oxor, [46 ; 21]);
+  (51, Oxor, [47 ; 27]);
+  (52, Oxor, [48 ; 29]);
+  (53, Oxor, [49 ; 30]);
+  (54, Oxor, [50 ; 51]);
+  (55, Oand, [50 ; 52]);
+  (56, Oxor, [53 ; 55]);
+  (57, Oand, [54 ; 56]);
+  (58, Oxor, [57 ; 51]);
+  (59, Oxor, [52 ; 53]);
+  (60, Oxor, [51 ; 55]);
+  (61, Oand, [60 ; 59]);
+  (62, Oxor, [61 ; 53]);
+  (63, Oxor, [52 ; 62]);
+  (64, Oxor, [56 ; 62]);
+  (65, Oand, [53 ; 64]);
+  (66, Oxor, [65 ; 63]);
+  (67, Oxor, [56 ; 65]);
+  (68, Oand, [58 ; 67]);
+  (69, Oxor, [54 ; 68]);
+  (70, Oxor, [69 ; 66]);
+  (71, Oxor, [58 ; 62]);
+  (72, Oxor, [58 ; 69]);
+  (73, Oxor, [62 ; 66]);
+  (74, Oxor, [71 ; 70]);
+  (75, Oand, [73 ; 20]);
+  (76, Oand, [66 ; 22]);
+  (77, Oand, [62 ; 0]);
+  (78, Oand, [72 ; 28]);
+  (79, Oand, [69 ; 13]);
+  (80, Oand, [58 ; 25]);
+  (81, Oand, [71 ; 24]);
+  (82, Oand, [74 ; 26]);
+  (83, Oand, [70 ; 23]);
+  (84, Oand, [73 ; 15]);
+  (85, Oand, [66 ; 18]);
+  (86, Oand, [62 ; 14]);
+  (87, Oand, [72 ; 9]);
+  (88, Oand, [69 ; 17]);
+  (89, Oand, [58 ; 16]);
+  (90, Oand, [71 ; 10]);
+  (91, Oand, [74 ; 8]);
+  (92, Oand, [70 ; 11]);
+  (93, Oxor, [90 ; 91]);
+  (94, Oxor, [85 ; 86]);
+  (95, Oxor, [80 ; 88]);
+  (96, Oxor, [84 ; 85]);
+  (97, Oxor, [77 ; 87]);
+  (98, Oxor, [77 ; 80]);
+  (99, Oxor, [82 ; 83]);
+  (100, Oxor, [75 ; 78]);
+  (101, Oxor, [81 ; 82]);
+  (102, Oxor, [91 ; 92]);
+  (103, Oxor, [87 ; 95]);
+  (104, Oxor, [97 ; 100]);
+  (105, Oxor, [79 ; 93]);
+  (106, Oxor, [78 ; 101]);
+  (107, Oxor, [93 ; 104]);
+  (108, Oxor, [89 ; 104]);
+  (109, Oxor, [99 ; 105]);
+  (110, Oxor, [96 ; 105]);
+  (111, Oxor, [79 ; 106]);
+  (112, Oxor, [108 ; 109]);
+  (113, Oxor, [76 ; 110]);
+  (7, Oxor, [106 ; 110]);
+  (114, Onot, [109]);
+  (1, Oxor, [103 ; 114]);
+  (115, Onot, [107]);
+  (0, Oxor, [95 ; 115]);
+  (116, Oxor, [111 ; 112]);
+  (4, Oxor, [100 ; 113]);
+  (3, Oxor, [98 ; 113]);
+  (2, Oxor, [94 ; 112]);
+  (117, Onot, [4]);
+  (6, Oxor, [111 ; 117]);
+  (118, Onot, [116]);
+  (5, Oxor, [102 ; 118])
+].
+
+Fixpoint build_comp (g : list (reg * op * list reg)) : comp :=
+  match g with
+  | [] => Cret
+  | (d, o, s) :: tl => Cprim d o s (build_comp tl)
+  end.
+
+Definition sbox_comp : comp := build_comp sbox_gates.
+
+Definition sbox_prog : prog := trace sbox_comp.
