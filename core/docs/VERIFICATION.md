@@ -543,3 +543,17 @@ to hide it. Residual hand-written bodies: the transposes, `aes_batch`, the
 counter/CTR loop, and the GHASH `gmul4`/aggregation state machine
 (`docs/KERNELGEN.md` §9).
 
+**P20 round 4 — the 8x8 bit transpose SWAR identity is proved.**
+`lib/nmverified/theories/NmTp8.v` (proof-only, built not extracted) proves
+`Theorem swar64_eq : forall x, length x = 64 -> swar64 x = v_transpose8 x`:
+the kernel's three-stage SWAR `transpose8` equals the permutation `NmSimd.v`
+§13 specifies but explicitly left unproved. Each stage is proved a
+bit-permutation with a computable `sperm k M`; per output bit the stage reduces
+to a small boolean formula closed by `btauto`, and the composed permutation is
+checked equal to `tp8` by `vm_compute`. `Print Assumptions` reports *Closed
+under the global context* (no axioms, no unfinished goals). `check-coq.sh` is
+green (NmTp8 builds; extraction unchanged and deterministic). `kernel.c` is
+unchanged this round, so the vector set result is the same as round 3; the
+residual for `transpose8` is now only the v128 program-level bridge and the
+emitted C (`docs/KERNELGEN.md` §9).
+

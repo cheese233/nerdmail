@@ -109,6 +109,12 @@ is stated, not hidden, and no hand-written fast path is kept to mask it
 (`KERNELGEN.md` §8). The table below is the P18/P19 release budget and will be
 re-measured in the final P20 round.
 
+**P20 round 4 — transpose8's SWAR identity proved; no kernel code changed, so the
+rates are identical to round 3.** `lib/nmverified/theories/NmTp8.v` proves
+`swar64_eq` (the three-stage SWAR = the `v_transpose8` permutation, `Print
+Assumptions` closed). `kernel.c` is unchanged this round (the v128 bridge +
+emission is the next step), so the round-3 numbers above apply verbatim.
+
 | payload | W seal | C seal | W seal ms | C seal ms |
 |---|---|---|---|---|
 | 10 KiB | 30.3 MiB/s | 30.4 MiB/s | 0.32 ms | 0.32 ms |

@@ -224,6 +224,33 @@ one. The full vector set passes, and throughput is unchanged (it is the same
 single instruction, so the GHASH strict 38.15 MiB/s / seal 28.7–30.8 MiB/s
 figures are unaltered).
 
+## 5d. The 8x8 bit transpose SWAR identity, proved (P20 round 4)
+
+The kernel's `transpose8` is the standard three-stage SWAR bit transpose
+(shifts 7/14/28 with masks `0x00AA…`, `0x0000CCCC…`, `0x00000000F0F0F0F0`).
+`NmSimd.v` §13 defines the *permutation* `v_transpose8` (bit `8i+j` of the
+result is bit `8j+i` of the input) and proves it an involution, but explicitly
+states that the SWAR sequence's equality with that permutation is *not* proved.
+
+`lib/nmverified/theories/NmTp8.v` (proof-only, built not extracted) closes it:
+
+```
+Definition stage k M y := v_xor (v_xor y (tk k M y)) (shl64 k (tk k M y)).
+Definition tk    k M y := v_and (v_xor y (shr64 k y)) M.
+Definition swar64 x := stage 28 M3v (stage 14 M2v (stage 7 M1v x)).
+Theorem swar64_eq : forall x, length x = 64 -> swar64 x = v_transpose8 x.
+```
+
+Each stage is proved a bit-permutation: for every output bit it reduces to a
+small boolean formula over the few input bits it touches (the masks are
+disjoint at the shift, so each output bit is exactly one input bit), closed by
+`btauto`. The composed permutation `sperm 7 · sperm 14 · sperm 28` is checked
+equal to `tp8` by `vm_compute`. `Print Assumptions` reports *Closed under the
+global context*; no axioms, no admitted goals.
+
+This is the mathematical heart of generating `transpose8`; the remaining work
+is the v128 program-level bridge and emission (`docs/KERNELGEN.md` §9).
+
 ## 6. What is proved vs trusted — honestly
 
 **Proved (Coq, no axioms):**
@@ -308,13 +335,20 @@ byte reversal**, and the **GHASH field multiply**. Everything else in
 `wasi/nmsimd/kernel.c` is still hand-written C:
 
 * `transpose8` (SWAR bit transpose), `byte_transpose` (24-shuffle byte
-  transpose) and `slices_to_blocks` (the four-level block reassembly). The
-  permutation identities are already proved in `NmSimd.v` (`tp8`,
-  `v_transpose8*`); generating them needs per-lane 64-bit shifts
-  (`Oshl64 k`/`Oshr64 k`, k = 7/14/28 — the whole-vector `Oshl`/`Oshr` lower
-  only k = 1), and the SWAR-vs-permutation identity proved at the bit level
-  (`nth` reduction to a boolean formula per output bit + `btauto`; the
-  reduction lemmas for the per-lane shifts are the remaining work).
+  transpose) and `slices_to_blocks` (the four-level block reassembly).
+  **Round 4 proved the hard part of `transpose8`:** `NmTp8.v` models one 64-bit
+  lane and proves the three-stage SWAR sequence equals the permutation
+  `NmSimd.v_transpose8` (`Theorem swar64_eq`; `Print Assumptions` *Closed under
+  the global context*). It proves each stage is a bit-permutation with a
+  computable `sperm k M`, closes each output bit's small boolean formula with
+  `btauto`, and checks the composed permutation equals `tp8` by `vm_compute`.
+  **Still to do** (so the hand-written body stays): add per-lane 64-bit shift
+  IR ops (`Oshl64 k`/`Oshr64 k`, k = 7/14/28 — the whole-vector `Oshl`/`Oshr`
+  lower only k = 1), prove the v128 program-level bridge
+  `run_prog transpose8_prog (init1 v) = v_tp8x2 v` (distribute the per-lane
+  result over the two lanes; needs `v_xor`/`v_and`/`v_shl64`/`v_shr64` over
+  `++`), and emit `nm_gen_transpose8()`. `byte_transpose`/`slices_to_blocks`
+  then reuse the generated `transpose8`.
 * `aes_batch` — the 14-round bitsliced batch (ShiftRows as one shuffle per
   slice, the MixColumns xor/xtime network, the round-key XOR). This needs a
   `Repeat 13` body plus a separate last-round body, or a data-independent
