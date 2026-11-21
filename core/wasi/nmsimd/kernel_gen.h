@@ -329,4 +329,39 @@ static inline v128_t nm_gen_reverse16(v128_t v) {
   return r0;
 }
 
+/* nm_gen_transpose8(v): bit 8i+j of each 64-bit lane becomes bit 8j+i
+   (the three-stage SWAR butterfly).  Generated from
+   NmGen.transpose8_prog, whose interpretation
+   NmTp8.transpose8_prog_correct proves equals the two-lane permutation
+   v_tp8x2 (NmSimd.v_transpose8 on each 64-bit lane). */
+static inline v128_t nm_gen_transpose8(v128_t v) {
+  v128_t r0 = v;
+  v128_t r1 = wasm_i64x2_splat(0);
+  v128_t r2 = wasm_i64x2_splat(0);
+  v128_t r3 = wasm_i64x2_splat(0);
+  v128_t r4 = wasm_i64x2_splat(0);
+  r2 = wasm_i64x2_make((long long)0xaa00aa00aa00aaULL, (long long)0xaa00aa00aa00aaULL);
+  r1 = wasm_u64x2_shr(r0, 7);
+  r1 = wasm_v128_xor(r0, r1);
+  r1 = wasm_v128_and(r1, r2);
+  r3 = wasm_i64x2_shl(r1, 7);
+  r4 = wasm_v128_xor(r0, r1);
+  r0 = wasm_v128_xor(r4, r3);
+  r2 = wasm_i64x2_make((long long)0xcccc0000ccccULL, (long long)0xcccc0000ccccULL);
+  r1 = wasm_u64x2_shr(r0, 14);
+  r1 = wasm_v128_xor(r0, r1);
+  r1 = wasm_v128_and(r1, r2);
+  r3 = wasm_i64x2_shl(r1, 14);
+  r4 = wasm_v128_xor(r0, r1);
+  r0 = wasm_v128_xor(r4, r3);
+  r2 = wasm_i64x2_make((long long)0xf0f0f0f0ULL, (long long)0xf0f0f0f0ULL);
+  r1 = wasm_u64x2_shr(r0, 28);
+  r1 = wasm_v128_xor(r0, r1);
+  r1 = wasm_v128_and(r1, r2);
+  r3 = wasm_i64x2_shl(r1, 28);
+  r4 = wasm_v128_xor(r0, r1);
+  r0 = wasm_v128_xor(r4, r3);
+  return r0;
+}
+
 #endif /* NM_KERNEL_GEN_H */
