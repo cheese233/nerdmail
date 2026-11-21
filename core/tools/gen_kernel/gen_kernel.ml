@@ -52,6 +52,10 @@ let expr (o : NmGen.op) (srcs : int list) : string =
   | NmGen.Oshr 1, [ a ] -> Printf.sprintf "nm_gen_shr1(%s)" (reg a)
   | NmGen.Oshl k, _ | NmGen.Oshr k, _ ->
       die "the generator only lowers 128-bit shifts by 1 (got %d)" k
+  | NmGen.Oshl64 k, [ a ] -> Printf.sprintf "wasm_i64x2_shl(%s, %d)" (reg a) k
+  | NmGen.Oshr64 k, [ a ] -> Printf.sprintf "wasm_u64x2_shr(%s, %d)" (reg a) k
+  | NmGen.Oshl64 _, _ | NmGen.Oshr64 _, _ ->
+      die "per-lane 64-bit shift expects exactly one source"
   | NmGen.Osplat64, [ a ] ->
       Printf.sprintf "wasm_i64x2_splat(wasm_i64x2_extract_lane(%s, 0))" (reg a)
   | NmGen.Osplat32, [ a ] ->
@@ -209,6 +213,23 @@ let emit (p : NmGen.prog) : string =
       (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
   done;
   emit_instrs buf 2 rp;
+  Buffer.add_string buf "  return r0;\n}\n\n";
+  (* --- the 8x8 bit transpose (NmGen.transpose8_prog, proved in NmTp8.v) --- *)
+  Buffer.add_string buf
+    "/* nm_gen_transpose8(v): bit 8i+j of each 64-bit lane becomes bit 8j+i\n\
+    \   (the three-stage SWAR butterfly).  Generated from\n\
+    \   NmGen.transpose8_prog, whose interpretation\n\
+    \   NmTp8.transpose8_prog_correct proves equals the two-lane permutation\n\
+    \   v_tp8x2 (NmSimd.v_transpose8 on each 64-bit lane). */\n";
+  let tp = NmGen.transpose8_prog in
+  let maxt = max_reg_prog tp in
+  Buffer.add_string buf "static inline v128_t nm_gen_transpose8(v128_t v) {\n";
+  Buffer.add_string buf "  v128_t r0 = v;\n";
+  for i = 1 to maxt do
+    Buffer.add_string buf
+      (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_instrs buf 2 tp;
   Buffer.add_string buf "  return r0;\n}\n\n";
   Buffer.add_string buf "#endif /* NM_KERNEL_GEN_H */\n";
   Buffer.contents buf

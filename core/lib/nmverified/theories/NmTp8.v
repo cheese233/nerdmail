@@ -193,3 +193,335 @@ Proof.
     rewrite v_transpose8_nth by (try exact Hx; try exact Hp).
     f_equal. apply sperm_comp. exact Hp.
 Qed.
+
+(** * The emitted transpose8 program equals the two-lane permutation.
+
+    [NmGen.transpose8_prog] is the three-stage SWAR butterfly in the IR; the C
+    kernel used to hand-write exactly this sequence.  [swar64_eq] above pins one
+    64-bit lane to [v_transpose8].  Here we lift it to the [v128]: the program
+    runs the butterfly on both lanes at once (per-lane [Oshl64]/[Oshr64]), and
+    its interpretation equals [v_tp8x2] — the 8x8 transpose applied to each
+    64-bit lane — which is what the CTR counter gather and the slice->block
+    unpacker use. *)
+
+(** ** Distribution of the [v128] primitives over concatenated halves *)
+
+Lemma zip_bb_app : forall f (a1 a2 b1 b2 : list bool),
+  length a1 = length b1 ->
+  zip_bb f (a1 ++ a2) (b1 ++ b2) = zip_bb f a1 b1 ++ zip_bb f a2 b2.
+Proof.
+  intros f a1. induction a1 as [|x xs IH]; intros a2 b1 b2 H.
+  - destruct b1 as [|y ys]; simpl in H; [simpl; reflexivity | discriminate].
+  - destruct b1 as [|y ys]; simpl in H; [discriminate |].
+    simpl. rewrite IH by (simpl in H; lia). reflexivity.
+Qed.
+
+Lemma v_xor_app : forall a1 a2 b1 b2,
+  length a1 = length b1 ->
+  v_xor (a1 ++ a2) (b1 ++ b2) = v_xor a1 b1 ++ v_xor a2 b2.
+Proof. intros. unfold v_xor. apply zip_bb_app. exact H. Qed.
+
+Lemma v_and_app : forall a1 a2 b1 b2,
+  length a1 = length b1 ->
+  v_and (a1 ++ a2) (b1 ++ b2) = v_and a1 b1 ++ v_and a2 b2.
+Proof. intros. unfold v_and. apply zip_bb_app. exact H. Qed.
+
+Lemma firstn_app_len : forall n (a1 a2 : list bool),
+  length a1 = n -> firstn n (a1 ++ a2) = a1.
+Proof.
+  intros n. induction n as [|n IH]; intros a1 a2 H.
+  - destruct a1; [reflexivity | simpl in H; discriminate].
+  - destruct a1 as [|x xs]; [simpl in H; discriminate |].
+    simpl. f_equal. apply IH. simpl in H. lia.
+Qed.
+
+Lemma skipn_app_len : forall n (a1 a2 : list bool),
+  length a1 = n -> skipn n (a1 ++ a2) = a2.
+Proof.
+  intros n. induction n as [|n IH]; intros a1 a2 H.
+  - destruct a1; [reflexivity | simpl in H; discriminate].
+  - destruct a1 as [|x xs]; [simpl in H; discriminate |].
+    simpl. apply IH. simpl in H. lia.
+Qed.
+
+Lemma firstn_self : forall (l : list bool), firstn (length l) l = l.
+Proof. intro l. induction l as [|x xs IH]; simpl; [reflexivity | rewrite IH; reflexivity]. Qed.
+
+Lemma v_shl64_app : forall k a1 a2, length a1 = 64 -> length a2 = 64 ->
+  v_shl64 k (a1 ++ a2) = shl64 k a1 ++ shl64 k a2.
+Proof.
+  intros k a1 a2 H1 H2. unfold v_shl64, shl64.
+  rewrite firstn_app_len by exact H1.
+  rewrite skipn_app_len by exact H1.
+  assert (Hfa : firstn 64 a2 = a2) by (apply firstn_all2; lia).
+  rewrite Hfa. reflexivity.
+Qed.
+
+Lemma v_shr64_app : forall k a1 a2, length a1 = 64 -> length a2 = 64 ->
+  v_shr64 k (a1 ++ a2) = shr64 k a1 ++ shr64 k a2.
+Proof.
+  intros k a1 a2 H1 H2. unfold v_shr64, shr64.
+  rewrite firstn_app_len by exact H1.
+  rewrite skipn_app_len by exact H1.
+  assert (Hfa : firstn 64 a2 = a2) by (apply firstn_all2; lia).
+  rewrite Hfa. reflexivity.
+Qed.
+
+Lemma length_v_shr64 : forall k v, length v = 128 -> k <= 64 -> length (v_shr64 k v) = 128.
+Proof.
+  intros k v Hv Hk. unfold v_shr64.
+  repeat rewrite app_length.
+  repeat rewrite skipn_length.
+  repeat rewrite firstn_length.
+  repeat rewrite skipn_length.
+  repeat rewrite repeat_length.
+  rewrite Hv.
+  rewrite !Nat.min_l by lia. lia.
+Qed.
+
+Lemma length_v_shl64 : forall k v, length v = 128 -> k <= 64 -> length (v_shl64 k v) = 128.
+Proof.
+  intros k v Hv Hk. unfold v_shl64.
+  repeat rewrite app_length.
+  repeat rewrite firstn_length.
+  repeat rewrite skipn_length.
+  repeat rewrite repeat_length.
+  rewrite Hv.
+  rewrite !Nat.min_l by lia. lia.
+Qed.
+
+(** ** The two-lane butterfly and its split *)
+
+Definition stage128 (k : nat) (M : Vec128) (y : Vec128) : Vec128 :=
+  let t := v_and (v_xor y (v_shr64 k y)) M in
+  v_xor (v_xor y t) (v_shl64 k t).
+
+Definition v_tp8x2 (v : Vec128) : Vec128 :=
+  v_transpose8 (firstn 64 v) ++ v_transpose8 (skipn 64 v).
+
+Lemma stage128_len : forall k M y, k <= 64 -> length M = 128 -> length y = 128 ->
+  length (stage128 k M y) = 128.
+Proof.
+  intros k M y Hk HM Hy. unfold stage128. cbn zeta.
+  apply length_v_xor.
+  - apply length_v_xor.
+    + exact Hy.
+    + apply length_v_and.
+      * apply length_v_xor.
+        -- exact Hy.
+        -- apply length_v_shr64; [ exact Hy | lia ].
+      * exact HM.
+  - apply length_v_shl64.
+    + apply length_v_and.
+      * apply length_v_xor.
+        -- exact Hy.
+        -- apply length_v_shr64; [ exact Hy | lia ].
+      * exact HM.
+    + lia.
+Qed.
+
+
+Lemma stage128_split : forall k M a1 a2,
+  k <= 64 -> length M = 64 -> length a1 = 64 -> length a2 = 64 ->
+  stage128 k (M ++ M) (a1 ++ a2) = stage k M a1 ++ stage k M a2.
+Proof.
+  intros k M a1 a2 Hk HM H1 H2.
+  unfold stage128, stage, tk. cbn zeta.
+  assert (Hshr : v_shr64 k (a1 ++ a2) = shr64 k a1 ++ shr64 k a2)
+    by (apply v_shr64_app; auto).
+  assert (Hx1 : v_xor (a1 ++ a2) (v_shr64 k (a1 ++ a2))
+                = v_xor a1 (shr64 k a1) ++ v_xor a2 (shr64 k a2)).
+  { rewrite Hshr. apply v_xor_app.
+    rewrite H1. symmetry. apply length_shr64; [ exact H1 | lia ]. }
+  assert (Ht : v_and (v_xor (a1 ++ a2) (v_shr64 k (a1 ++ a2))) (M ++ M)
+                = v_and (v_xor a1 (shr64 k a1)) M
+                  ++ v_and (v_xor a2 (shr64 k a2)) M).
+  { rewrite Hx1. apply v_and_app.
+    rewrite length_v_xor64; [ | exact H1 | apply length_shr64; [ exact H1 | lia ] ].
+    rewrite HM. reflexivity. }
+  assert (Hshl : v_shl64 k (v_and (v_xor (a1 ++ a2) (v_shr64 k (a1 ++ a2))) (M ++ M))
+                 = shl64 k (v_and (v_xor a1 (shr64 k a1)) M)
+                   ++ shl64 k (v_and (v_xor a2 (shr64 k a2)) M)).
+  { rewrite Ht. apply v_shl64_app.
+    - apply length_v_and64.
+      + apply length_v_xor64; [ exact H1 | apply length_shr64; [ exact H1 | lia ] ].
+      + exact HM.
+    - apply length_v_and64.
+      + apply length_v_xor64; [ exact H2 | apply length_shr64; [ exact H2 | lia ] ].
+      + exact HM. }
+  rewrite Hshl, Ht.
+  assert (HX : v_xor (a1 ++ a2)
+                 (v_and (v_xor a1 (shr64 k a1)) M
+                  ++ v_and (v_xor a2 (shr64 k a2)) M)
+               = v_xor a1 (v_and (v_xor a1 (shr64 k a1)) M)
+                 ++ v_xor a2 (v_and (v_xor a2 (shr64 k a2)) M)).
+  { apply v_xor_app.
+    transitivity 64.
+    - exact H1.
+    - symmetry. apply length_v_and64.
+      + apply length_v_xor64; [ exact H1 | apply length_shr64; [ exact H1 | lia ] ].
+      + exact HM. }
+  rewrite HX.
+  assert (Hlen2 : length (v_xor a1 (v_and (v_xor a1 (shr64 k a1)) M))
+                  = length (shl64 k (v_and (v_xor a1 (shr64 k a1)) M))).
+  { transitivity 64.
+    - apply length_v_xor64.
+      + exact H1.
+      + apply length_v_and64.
+        * apply length_v_xor64; [ exact H1 | apply length_shr64; [ exact H1 | lia ] ].
+        * exact HM.
+    - symmetry. apply length_shl64.
+      + apply length_v_and64.
+        * apply length_v_xor64; [ exact H1 | apply length_shr64; [ exact H1 | lia ] ].
+        * exact HM.
+      + lia. }
+  rewrite (v_xor_app (v_xor a1 (v_and (v_xor a1 (shr64 k a1)) M))
+                     (v_xor a2 (v_and (v_xor a2 (shr64 k a2)) M))
+                     (shl64 k (v_and (v_xor a1 (shr64 k a1)) M))
+                     (shl64 k (v_and (v_xor a2 (shr64 k a2)) M)))
+    by exact Hlen2.
+  reflexivity.
+Qed.
+
+(** ** Running a list program *)
+
+Lemma length_regs_step : forall i st, length (regs (step i st)) = length (regs st).
+Proof.
+  intros [d o srcs | off r] st; simpl.
+  - apply set_nth_length.
+  - reflexivity.
+Qed.
+
+Lemma run_list_length_regs : forall l st,
+  length (regs (run (prog_of_list l) st)) = length (regs st).
+Proof.
+  intros l. induction l as [|i t IH]; intros st; simpl.
+  - reflexivity.
+  - rewrite IH. apply length_regs_step.
+Qed.
+
+Lemma run_prog_of_list_app : forall l1 l2 st,
+  run (prog_of_list (l1 ++ l2)) st =
+  run (prog_of_list l2) (run (prog_of_list l1) st).
+Proof.
+  intros l1. induction l1 as [|i t IH]; intros l2 st; simpl.
+  - reflexivity.
+  - simpl. rewrite IH. reflexivity.
+Qed.
+
+Lemma init1_len : forall v, length (regs (init1 v)) = 16.
+Proof. intros v. unfold init1. cbn. reflexivity. Qed.
+
+Lemma init1_get0 : forall v, get_reg 0 (init1 v) = v.
+Proof. intros v. unfold init1, get_reg. simpl. reflexivity. Qed.
+
+(** ** One stage of the program, from an explicit register file *)
+
+Lemma stage_run : forall k M st,
+  k <= 64 -> length M = 128 ->
+  length (regs st) = 16 -> length (get_reg 0 st) = 128 ->
+  length (regs (run (prog_of_list (tp8_instrs k M)) st)) = 16 /\
+  length (get_reg 0 (run (prog_of_list (tp8_instrs k M)) st)) = 128 /\
+  get_reg 0 (run (prog_of_list (tp8_instrs k M)) st) = stage128 k M (get_reg 0 st).
+Proof.
+  intros k M st Hk HM Hlen H0.
+  destruct st as [l ar]. cbn in *.
+  destruct l as [|r0 l]; [cbn in Hlen; lia|].
+  destruct l as [|r1 l]; [cbn in Hlen; lia|].
+  destruct l as [|r2 l]; [cbn in Hlen; lia|].
+  destruct l as [|r3 l]; [cbn in Hlen; lia|].
+  destruct l as [|r4 l]; [cbn in Hlen; lia|].
+  cbn in Hlen. cbn in H0.
+  unfold tp8_instrs, prog_of_list, stage128.
+  cbn [run step set_reg get_reg op_sem].
+  repeat split.
+  - cbn. lia.
+  - apply length_v_xor.
+    + apply length_v_xor.
+      * exact H0.
+      * apply length_v_and.
+        -- apply length_v_xor.
+           ++ exact H0.
+           ++ apply length_v_shr64; [ exact H0 | lia ].
+        -- exact HM.
+    + apply length_v_shl64.
+      * apply length_v_and.
+        -- apply length_v_xor.
+           ++ exact H0.
+           ++ apply length_v_shr64; [ exact H0 | lia ].
+        -- exact HM.
+      * lia.
+Qed.
+
+(** ** The new program equals the two-lane permutation *)
+
+Lemma length_tp8_M1 : length tp8_M1 = 128. Proof. reflexivity. Qed.
+Lemma length_tp8_M2 : length tp8_M2 = 128. Proof. reflexivity. Qed.
+Lemma length_tp8_M3 : length tp8_M3 = 128. Proof. reflexivity. Qed.
+
+Lemma M1v_len : length M1v = 64. Proof. reflexivity. Qed.
+Lemma M2v_len : length M2v = 64. Proof. reflexivity. Qed.
+Lemma M3v_len : length M3v = 64. Proof. reflexivity. Qed.
+
+Lemma tp8_M1_eq : tp8_M1 = M1v ++ M1v. Proof. reflexivity. Qed.
+Lemma tp8_M2_eq : tp8_M2 = M2v ++ M2v. Proof. reflexivity. Qed.
+Lemma tp8_M3_eq : tp8_M3 = M3v ++ M3v. Proof. reflexivity. Qed.
+
+Lemma run_transpose8_split : forall a1 a2, length a1 = 64 -> length a2 = 64 ->
+  run_prog transpose8_prog (init1 (a1 ++ a2)) = swar64 a1 ++ swar64 a2.
+Proof.
+  intros a1 a2 H1 H2.
+  unfold run_prog, transpose8_prog.
+  rewrite run_prog_of_list_app.
+  rewrite run_prog_of_list_app.
+  assert (Hr0 : length (regs (init1 (a1 ++ a2))) = 16) by apply init1_len.
+  assert (Hg0 : length (get_reg 0 (init1 (a1 ++ a2))) = 128).
+  { rewrite init1_get0, app_length, H1, H2. reflexivity. }
+  destruct (stage_run 7 tp8_M1 (init1 (a1 ++ a2)) ltac:(lia) length_tp8_M1 Hr0 Hg0)
+    as [R1 [G1 E1]].
+  destruct (stage_run 14 tp8_M2
+              (run (prog_of_list (tp8_instrs 7 tp8_M1)) (init1 (a1 ++ a2)))
+              ltac:(lia) length_tp8_M2 R1 G1) as [R2 [G2 E2]].
+  destruct (stage_run 28 tp8_M3
+              (run (prog_of_list (tp8_instrs 14 tp8_M2))
+                   (run (prog_of_list (tp8_instrs 7 tp8_M1)) (init1 (a1 ++ a2))))
+              ltac:(lia) length_tp8_M3 R2 G2) as [R3 [G3 E3]].
+  rewrite E3, E2, E1, init1_get0.
+  rewrite tp8_M1_eq.
+  rewrite (stage128_split 7 M1v a1 a2 ltac:(lia) M1v_len H1 H2).
+  rewrite tp8_M2_eq.
+  rewrite (stage128_split 14 M2v (stage 7 M1v a1) (stage 7 M1v a2)
+             ltac:(lia) M2v_len
+             (length_stage 7 M1v a1 ltac:(lia) M1v_len H1)
+             (length_stage 7 M1v a2 ltac:(lia) M1v_len H2)).
+  rewrite tp8_M3_eq.
+  rewrite (stage128_split 28 M3v
+             (stage 14 M2v (stage 7 M1v a1))
+             (stage 14 M2v (stage 7 M1v a2))
+             ltac:(lia) M3v_len
+             (length_stage 14 M2v (stage 7 M1v a1) ltac:(lia) M2v_len
+                (length_stage 7 M1v a1 ltac:(lia) M1v_len H1))
+             (length_stage 14 M2v (stage 7 M1v a2) ltac:(lia) M2v_len
+                (length_stage 7 M1v a2 ltac:(lia) M1v_len H2))).
+  unfold swar64. reflexivity.
+Qed.
+
+Theorem transpose8_prog_correct : forall v, length v = 128 ->
+  run_prog transpose8_prog (init1 v) = v_tp8x2 v.
+Proof.
+  intros v Hv.
+  assert (E : v = firstn 64 v ++ skipn 64 v) by (symmetry; apply firstn_skipn).
+  rewrite E at 1.
+  unfold v_tp8x2.
+  transitivity (swar64 (firstn 64 v) ++ swar64 (skipn 64 v)).
+  - apply run_transpose8_split.
+    + rewrite firstn_length, Hv. rewrite Nat.min_l by lia. reflexivity.
+    + rewrite skipn_length, Hv. reflexivity.
+  - rewrite swar64_eq.
+    + rewrite swar64_eq.
+      * reflexivity.
+      * rewrite skipn_length, Hv. reflexivity.
+    + rewrite firstn_length, Hv. rewrite Nat.min_l by lia. reflexivity.
+Qed.
+
+

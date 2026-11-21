@@ -83,6 +83,8 @@ type op =
 | Onot
 | Oshl of int
 | Oshr of int
+| Oshl64 of int
+| Oshr64 of int
 | Osplat64
 | Osplat32
 | Oadd64
@@ -97,14 +99,16 @@ type op =
 | Oimm of coq_Vec128
 
 val op_rect :
-  'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> 'a1 ->
-  'a1 -> 'a1 -> 'a1 -> (int list -> 'a1) -> (int -> 'a1) -> (int -> 'a1) ->
-  (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1) -> op -> 'a1
+  'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> (int ->
+  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list -> 'a1) ->
+  (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 ->
+  (coq_Vec128 -> 'a1) -> op -> 'a1
 
 val op_rec :
-  'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> 'a1 ->
-  'a1 -> 'a1 -> 'a1 -> (int list -> 'a1) -> (int -> 'a1) -> (int -> 'a1) ->
-  (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1) -> op -> 'a1
+  'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> (int ->
+  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list -> 'a1) ->
+  (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 ->
+  (coq_Vec128 -> 'a1) -> op -> 'a1
 
 val op_sem : op -> coq_Vec128 list -> (int -> int) -> coq_Vec128
 
@@ -201,3 +205,23 @@ val sbox_prog : prog
 val rev_perm : int list
 
 val reverse16_prog : prog
+
+val nm_byte : int -> bool list
+
+val mk128 : int list -> coq_Vec128
+
+val tp8_M1 : coq_Vec128
+
+val tp8_M2 : coq_Vec128
+
+val tp8_M3 : coq_Vec128
+
+val prog_of_list : instr list -> prog
+
+val tp8_instrs : int -> coq_Vec128 -> instr list
+
+val tp8_stage : int -> coq_Vec128 -> prog
+
+val transpose8_prog : prog
+
+val init1 : coq_Vec128 -> state

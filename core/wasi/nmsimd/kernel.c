@@ -124,18 +124,13 @@ u32 nm_arena_init(u32 pages) {
 /* The 8x8 bit-matrix transpose (NmSimd.v §13)                        */
 /* ------------------------------------------------------------------ */
 /* Bit 8*i+j of the result is bit 8*j+i of the input, on both 64-bit lanes
- * at once.  It is an involution and is used in both directions.  The proved
- * statement is the permutation; the three-mask SWAR sequence is pinned by
- * the CTR vectors and the S-box sweep. */
-static inline v128_t transpose8(v128_t v) {
-  v128_t t;
-  t = vand(vxor(v, wasm_u64x2_shr(v, 7)), wasm_i64x2_splat(0x00AA00AA00AA00AAull));
-  v = vxor(vxor(v, t), wasm_i64x2_shl(t, 7));
-  t = vand(vxor(v, wasm_u64x2_shr(v, 14)), wasm_i64x2_splat(0x0000CCCC0000CCCCull));
-  v = vxor(vxor(v, t), wasm_i64x2_shl(t, 14));
-  t = vand(vxor(v, wasm_u64x2_shr(v, 28)), wasm_i64x2_splat(0x00000000F0F0F0F0ull));
-  return vxor(vxor(v, t), wasm_i64x2_shl(t, 28));
-}
+ * at once.  It is an involution and is used in both directions.
+ * GENERATED: nm_gen_transpose8() from NmGen.transpose8_prog, proved equal to
+ * the two-lane permutation NmTp8.v_tp8x2 (NmSimd.v_transpose8 on each lane)
+ * by NmTp8.transpose8_prog_correct.  The hand-written three-mask SWAR body is
+ * deleted; this wrapper only renames the generated function for the callers
+ * below (it has no algorithm of its own). */
+static inline v128_t transpose8(v128_t v) { return nm_gen_transpose8(v); }
 
 /* byte 15-i of the result is byte i of v (GHASH's big-endian convention).
  * GENERATED: nm_gen_reverse16() from NmGen.reverse16_prog, proved equal to the

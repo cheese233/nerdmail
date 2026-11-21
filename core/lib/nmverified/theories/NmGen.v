@@ -395,6 +395,7 @@ Definition v_mulx (v : Vec128) : Vec128 :=
 Inductive op : Type :=
 | Oxor | Oand | Oor | Oandnot | Onot
 | Oshl (k : nat) | Oshr (k : nat)
+| Oshl64 (k : nat) | Oshr64 (k : nat)
 | Osplat64 | Osplat32
 | Oadd64 | Ocmpeq64
 | Oshuffle (perm : list nat)
@@ -416,6 +417,8 @@ Definition op_sem (o : op) (args : list Vec128) (mem : nat -> nat) : Vec128 :=
   | Onot, a :: _ => v_not a
   | Oshl k, a :: _ => v_shl_v k a
   | Oshr k, a :: _ => v_shr_v k a
+  | Oshl64 k, a :: _ => v_shl64 k a
+  | Oshr64 k, a :: _ => v_shr64 k a
   | Osplat64, a :: _ => v_splat64 (lane0 a)
   | Osplat32, a :: _ => v_splat32 (lane0 a)
   | Oadd64, a :: b :: _ => v_add64 a b
@@ -1158,3 +1161,61 @@ Definition rev_perm : list nat :=
 
 Definition reverse16_prog : prog :=
   pcons (IA 0 (Oshuffle rev_perm) [0; 0]) pnil.
+
+(** ** 11. The 8x8 bit-transpose program (proved in NmTp8.v)
+
+    The three-stage SWAR butterfly used by the CTR counter gather and the
+    ciphertext slice->block unpacker, expressed in the IR: each stage is seven
+    instructions over the 16-register file — load the mask, shift the running
+    value right by [k], xor, mask, shift the mask result left by [k], then fold
+    back with two xors.  Per-lane 64-bit shifts ([Oshl64]/[Oshr64]) are the
+    [i64x2.shl] / [i64x2.shr_u] intrinsics the C kernel used; the mask is one
+    [Oimm].  The program's interpretation, run from [init1 v] (register 0 = v),
+    is proved equal to the two-lane [v_transpose8] shuffle by
+    [NmTp8.transpose8_prog_correct].  This theory only holds the [prog] value so
+    [tools/gen_kernel] can print [nm_gen_transpose8]. *)
+
+(** One 8-bit byte as eight little-endian bits. *)
+Definition nm_byte (b : nat) : list bool := bits 8 b.
+
+(** Sixteen bytes -> a [Vec128]. *)
+Definition mk128 (bs : list nat) : Vec128 := concat (map nm_byte bs).
+
+(** The three stage masks (0x00AA…, 0x0000CCCC…, 0x00000000F0F0F0F0), each
+    replicated in both 64-bit lanes to form the 128-bit mask vector. *)
+Definition tp8_M1 : Vec128 :=
+  mk128 [170; 0; 170; 0; 170; 0; 170; 0; 170; 0; 170; 0; 170; 0; 170; 0].
+Definition tp8_M2 : Vec128 :=
+  mk128 [204; 204; 0; 0; 204; 204; 0; 0; 204; 204; 0; 0; 204; 204; 0; 0].
+Definition tp8_M3 : Vec128 :=
+  mk128 [240; 240; 240; 240; 0; 0; 0; 0; 240; 240; 240; 240; 0; 0; 0; 0].
+
+(** A list of instructions -> a straight-line program. *)
+Fixpoint prog_of_list (l : list instr) : prog :=
+  match l with
+  | [] => pnil
+  | i :: tl => pcons i (prog_of_list tl)
+  end.
+
+(** One SWAR stage for shift [k] and mask [M]:
+    t = (v ^ (v >> k)) & M ;  v = (v ^ t) ^ (t << k).
+    Registers: 0 = v, 1 = t, 2 = M, 3 = t << k, 4 = v ^ t. *)
+Definition tp8_instrs (k : nat) (M : Vec128) : list instr :=
+  [ IA 2 (Oimm M) [];
+    IA 1 (Oshr64 k) [0];
+    IA 1 Oxor [0; 1];
+    IA 1 Oand [1; 2];
+    IA 3 (Oshl64 k) [1];
+    IA 4 Oxor [0; 1];
+    IA 0 Oxor [4; 3] ].
+
+Definition tp8_stage (k : nat) (M : Vec128) : prog :=
+  prog_of_list (tp8_instrs k M).
+
+Definition transpose8_prog : prog :=
+  prog_of_list
+    (tp8_instrs 7 tp8_M1 ++ tp8_instrs 14 tp8_M2 ++ tp8_instrs 28 tp8_M3).
+
+(** The initial state: register 0 holds the input, the rest are zero. *)
+Definition init1 (v : Vec128) : state :=
+  mkState (v :: repeat v_zero 15) (fun _ => 0).
