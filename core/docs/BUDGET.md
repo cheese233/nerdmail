@@ -85,6 +85,16 @@ count is essentially unchanged and no rate moves beyond noise. This round's
 P18/P19 figures above. The GHASH multiply itself is still hand-written by
 default (the generated one is ~24% slower); see `KERNELGEN.md` §8.
 
+**P20 round 2 — the v128 byte reversal is now generated from Coq, no rate
+change.** `reverse16` (GHASH big-endian order) is one `i8x16.shuffle` emitted
+from `NmGen.reverse16_prog` (`nm_gen_reverse16()`, proved by
+`NmRev.reverse16_prog_correct`); the hand-written shuffle is deleted. It is the
+same single instruction, so throughput is unchanged: this round's
+`check-nmsimd-v128.sh` / seal-only bench measured GHASH strict **38.15 MiB/s**
+(38.34 in the artifact), CTR **125.77**, seal **28.73 MiB/s** bytes-path /
+**30.76** arena (8 MiB 28.76 / 31.22), `profile seal` **31.09 MiB/s
+(32.16 ms/call)** — the same order as the P18/P19 figures.
+
 | payload | W seal | C seal | W seal ms | C seal ms |
 |---|---|---|---|---|
 | 10 KiB | 30.3 MiB/s | 30.4 MiB/s | 0.32 ms | 0.32 ms |

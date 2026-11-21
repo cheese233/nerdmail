@@ -315,7 +315,15 @@ inverse + affine map) for all 256 bytes. `tools/gen_kernel` emits
 `nm_gen_sbox()` into `kernel_gen.h` and `kernel.c` calls it; the hand-written
 network is gone. So the S-box — the part this doc called "ordinary C that no
 proof covers" — is now covered: the operation sequence is proved from a
-specification, and only clang's intrinsic lowering is trusted. The transposes,
+specification, and only clang's intrinsic lowering is trusted.
+
+**P20 round 2 — the v128 byte reversal is also generated *and* proved.** The
+GHASH big-endian `reverse16` is one `i8x16.shuffle`; it is now
+`NmGen.reverse16_prog`, proved equal to an independent index spec
+(`NmRev.reverse16_prog_correct`: byte `i` of the result is byte `15-i` of the
+input; `Print Assumptions` closed), emitted as `nm_gen_reverse16()`; the
+hand-written shuffle is deleted and `load_block`/`store_block` call the generated
+one. Throughput is unchanged (same single instruction). The transposes,
 `aes_batch`, the counter/CTR loop and the GHASH `gmul4`/state machine remain
 hand-written C; see `docs/KERNELGEN.md` §9 for the exact residual.
 

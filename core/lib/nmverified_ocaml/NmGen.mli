@@ -197,3 +197,7 @@ val build_comp : ((reg * op) * reg list) list -> comp
 val sbox_comp : comp
 
 val sbox_prog : prog
+
+val rev_perm : int list
+
+val reverse16_prog : prog

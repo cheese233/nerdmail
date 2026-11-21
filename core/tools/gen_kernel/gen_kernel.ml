@@ -194,6 +194,22 @@ let emit (p : NmGen.prog) : string =
     Buffer.add_string buf (Printf.sprintf "  a[%d] = r%d;\n" i i)
   done;
   Buffer.add_string buf "}\n\n";
+  (* --- the v128 byte reversal (NmGen.reverse16_prog, proved in NmRev.v) --- *)
+  Buffer.add_string buf
+    "/* nm_gen_reverse16(v): byte i <-> byte 15-i (GHASH big-endian order).\n\
+    \   Generated from NmGen.reverse16_prog, whose interpretation\n\
+    \   NmRev.reverse16_prog_correct proves equals the index-arithmetic spec\n\
+    \   [v_byte_reverse] (byte i of the result is byte 15-i of the input). */\n";
+  let rp = NmGen.reverse16_prog in
+  let maxv = max_reg_prog rp in
+  Buffer.add_string buf "static inline v128_t nm_gen_reverse16(v128_t v) {\n";
+  Buffer.add_string buf "  v128_t r0 = v;\n";
+  for i = 1 to maxv do
+    Buffer.add_string buf
+      (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_instrs buf 2 rp;
+  Buffer.add_string buf "  return r0;\n}\n\n";
   Buffer.add_string buf "#endif /* NM_KERNEL_GEN_H */\n";
   Buffer.contents buf
 

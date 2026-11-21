@@ -319,4 +319,14 @@ static inline void nm_gen_sbox(v128_t a[8]) {
   a[7] = r7;
 }
 
+/* nm_gen_reverse16(v): byte i <-> byte 15-i (GHASH big-endian order).
+   Generated from NmGen.reverse16_prog, whose interpretation
+   NmRev.reverse16_prog_correct proves equals the index-arithmetic spec
+   [v_byte_reverse] (byte i of the result is byte 15-i of the input). */
+static inline v128_t nm_gen_reverse16(v128_t v) {
+  v128_t r0 = v;
+  r0 = wasm_i8x16_shuffle(r0, r0, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0);
+  return r0;
+}
+
 #endif /* NM_KERNEL_GEN_H */

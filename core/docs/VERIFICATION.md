@@ -505,5 +505,21 @@ still covers `NmGen.ml` with the same deterministic, freshness and stdlib-only
 checks. `tools/gen_kernel` emits `nm_gen_sbox()` into the committed
 `kernel_gen.h`, `kernel.c` calls it, and the hand-written gate network is
 deleted. The full vector set (S-box sweep + AEAD/Wycheproof/tamper/payload/NMC3)
-passes on the generated-only S-box; the rest of the kernel is still
-hand-written (`docs/KERNELGEN.md` §9).
+passes on the generated-only S-box.
+
+**P20 round 2 — the v128 byte reversal, also generated and proved.**
+`lib/nmverified/theories/NmRev.v` (new, proof-only) proves
+
+```
+reverse16_prog_correct : forall v, wf128 v ->
+  run_prog reverse16_prog (init1 v) = v_byte_reverse v
+```
+
+where `NmGen.reverse16_prog` is one `i8x16.shuffle` (permutation `[15;…;0]`) and
+`v_byte_reverse` is the independent index-arithmetic spec "byte `i` of the result
+is byte `15-i` of the input". `Print Assumptions` is *Closed under the global
+context*; no axiom, no admitted goal. `tools/gen_kernel` emits
+`nm_gen_reverse16()` into the committed `kernel_gen.h`, the hand-written shuffle
+is deleted, and `load_block`/`store_block` call it. Throughput is unchanged (one
+instruction). The rest of the kernel is still hand-written (`docs/KERNELGEN.md`
+§9).

@@ -1,6 +1,6 @@
 # KERNELGEN — generating part of the C SIMD kernel from Coq
 
-> Status: **P20, in progress.** Two components of `wasi/nmsimd/kernel.c` are
+> Status: **P20, in progress.** Three components of `wasi/nmsimd/kernel.c` are
 > now generated from Coq programs whose interpretation is proved equal to an
 > independent specification:
 >
@@ -10,13 +10,19 @@
 >   `NmSbox.sbox_prog_correct`, and printed into `kernel_gen.h` as
 >   `nm_gen_sbox()`. The hand-written gate network has been **deleted** from
 >   `kernel.c`, and the full vector set passes on the generated S-box.
+> * **the v128 byte reversal** (P20) — `reverse16` is one `i8x16.shuffle`
+>   (`NmGen.reverse16_prog`, permutation `[15;…;0]`), proved equal to the
+>   index-arithmetic spec `NmRev.v_byte_reverse` (byte `i` of the result is byte
+>   `15-i` of the input) by `NmRev.reverse16_prog_correct`, printed as
+>   `nm_gen_reverse16()`. The hand-written shuffle is **deleted** from
+>   `kernel.c`; GHASH's `load_block`/`store_block` now call the generated one.
 > * **the GHASH field multiply** (P19) — generated and proved, but ~24% slower,
 >   so the hand-written multiply is still the default (`-DNM_GEN_GHASH` selects
 >   the generated one).
 >
 > The rest of the kernel — the byte/bit transposes, `aes_batch`, the counter
 > schedule and CTR block loop, and the GHASH `gmul4`/state machine — is **still
-> hand-written**; §10 lists the exact residual and the IR extensions each needs.
+> hand-written**; §9 lists the exact residual and the IR extensions each needs.
 
 ## 1. Why generate the kernel at all
 
@@ -179,6 +185,40 @@ network and its `xor`/`and`/`not` macros are deleted, and the full vector set
 (the 256-byte S-box sweep and the whole AEAD/Wycheproof/tamper/payload/NMC3 set)
 passes on the generated-only S-box.
 
+## 5c. The v128 byte reversal, generated and proved (P20)
+
+`reverse16` is the "big-endian value order" the GHASH `load_block`/`store_block`
+use: byte `i` of the result is byte `15-i` of the input. It is one
+`i8x16.shuffle` over a single register (both shuffle operands are the same
+register, so the permutation only indexes the low 16 lanes):
+
+```
+rev_perm       : list nat := [15; 14; …; 0]
+reverse16_prog : prog := pcons (IA 0 (Oshuffle rev_perm) [0; 0]) pnil
+```
+
+`lib/nmverified/theories/NmRev.v` proves it equals the independent
+*index-arithmetic* spec (not the shuffle permutation itself):
+
+```
+v_byte_reverse v := concat (map (fun i => byte_at (15 - i) v) (seq 0 16))
+Theorem reverse16_prog_correct : forall v, wf128 v ->
+  run_prog reverse16_prog (init1 v) = v_byte_reverse v.
+```
+
+The proof unfolds the one instruction with `run_prog_nonempty`, rewrites the
+shuffle into `map (byte_at · (v ++ v)) rev_perm`, uses `byte_at_app_l` (byte
+`p<16` of `v ++ v` is byte `p` of `v`) and `rev_perm_map` (the reversed list of
+indices is `15 - i` over `seq 0 16`). No axioms, no admitted goals;
+`Print Assumptions` reports *Closed under the global context*. `NmRev.v` is
+proof-only (built, not extracted), like `NmSbox.v`.
+
+`tools/gen_kernel` prints `nm_gen_reverse16(v128_t v)`; the hand-written
+shuffle is deleted from `kernel.c` and both GHASH call sites use the generated
+one. The full vector set passes, and throughput is unchanged (it is the same
+single instruction, so the GHASH strict 38.15 MiB/s / seal 28.7–30.8 MiB/s
+figures are unaltered).
+
 ## 6. What is proved vs trusted — honestly
 
 **Proved (Coq, no axioms):**
@@ -190,6 +230,8 @@ passes on the generated-only S-box.
 * `sbox_prog_correct` (P20, `NmSbox.v`): the emitted S-box program computes the
   independent algebraic AES S-box (GF(2^8) inverse + affine map) for all 256
   bytes.
+* `reverse16_prog_correct` (P20, `NmRev.v`): the emitted byte-reversal program
+  computes the independent index spec `v_byte_reverse`.
 * All representation lemmas above.
 
 **Trusted:**

@@ -26,7 +26,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P18 — C SIMD kernel, WAT reduced to ABI glue | done | `wasi/nmsimd/kernel.c` (new) is the whole algorithm in C — the 8-block canonical Käsper–Schwabe batch (115-gate Boyar–Peralta SubBytes written once, one `i8x16.shuffle` per slice for ShiftRows, the xor/xtime MixColumns, 14 looped rounds), the counter schedule, the 24-shuffle byte transpose + four-level block reassembly, GHASH strict **and** a four-block aggregated `nm_ghash_agg4`, and the S-box oracle `nm_subword4` — compiled by `clang --target=wasm32 -O3 -msimd128 -nostdlib -Wl,--no-entry -Wl,--import-memory -Wl,--allow-undefined` (457 v128 instructions, 11,148 B, one imported memory, no GC types, no data segments); `wasi/nmsimd/nmsimd.wat` is **290 lines / 42 exports of ABI glue only** (7 `caml_nmbuf_*` GC↔arena loops, 2 kernel call-throughs, 27 one-instruction `caml_nmsimd_v128_*`, 6 `caml_nmsimd_abi_*`) — the `$bytes` CTR/GHASH bodies, the S-box circuit and every transpose are deleted, and `scripts/build-nmsimd-kernel.sh` fails the build if `aes|ghash|sbox|round|transpose|shuffle|gmul|ctr` survives in the shim's code (comments and strings stripped) or if any `i8x16.shuffle` appears; `Nmsimd.ctr_xor`/`ghash` stage through the arena for every size (C cannot read a GC array) and `Nmsimd.ghash_agg4` is the opt-in second GHASH; `Aes_gcm.arena_threshold` 4096 → **0** (measured: the whole-message path wins 1.03–1.08x at every size); the memory rule is enforced and proved by probe 17 (kernel owns `env.memory`, shim imports the same one and declares none → one memory instance, two aliasing import entries); Dockerfile gains `clang lld` (18.1.3) as its own layer; `docs/KERNEL.md` + SIMD/NMSIMD/AEAD/BUDGET/WASI/README rewritten — including the plain statement that the project is no longer pure OCaml; same-host 1 MiB vs P16: CTR 87.7→**125.2**, GHASH 31.9→**37.9** (agg4 **58.6**), seal 24.19→**30.31**, open 23.49→**30.74**, `profile seal` 24.62→**30.32** MiB/s, and 8 MiB seal 24.57→**30.76**; artifacts `228,852 B` / `241,954 B`; seal-only audit PASS |
 
 | P19 — generate (part of) the C SIMD kernel from Coq, with a soundness proof | done | `lib/nmverified/theories/NmGen.v` — `v128` = 16 bytes as a little-endian bit list, every used intrinsic a plain function (no axioms); IR with `dst <- op srcs` and `Repeat`; generic `trace_sound`; `ghash_prog_correct` against independent polynomial `ghash_spec` (`Print Assumptions`: closed); `tools/gen_kernel` + `scripts/gen-kernel.sh` print `NmGen.ghash_prog` into committed `wasi/nmsimd/kernel_gen.h` (included by `kernel.c`), with `build-nmsimd-kernel.sh` regenerating and diffing it; both hand and generated GHASH pass the full vector set; generated ~24% slower so hand stays default (`-DNM_GEN_GHASH` selects generated); `docs/KERNELGEN.md` records model/IR/theorems/op→intrinsic table/trust boundary/remaining gap |
-| P20 — generate the whole C SIMD kernel from Coq; delete hand-written bodies | in progress (round 1/5) | Generated + proved the AES S-box. `lib/nmverified/theories/NmSbox.v`: `sbox_prog_correct : forall x, x < 256 -> run_out8 sbox_prog (sbox_init x) = sbox_expected x`, against an independent algebraic S-box (GF(2^8) inverse + AES affine map); `Print Assumptions` reports closed, no axioms. The gate network is a compact table in `NmGen.v` (`sbox_gates`/`build_comp`/`sbox_prog`); `tools/gen_kernel` now also prints `nm_gen_sbox()` into `kernel_gen.h`, and `kernel.c` calls it — the hand-written ~120-line Boyar-Peralta network and its xor/and/not macros are deleted. Full v128 vector set (256/256 S-box sweep + whole AEAD/Wycheproof/tamper/payload/NMC3 set) passes on the generated S-box; kernel builds deterministically (11140 B, 457 v128). **Still hand-written (residual):** `transpose8`/`byte_transpose`/`slices_to_blocks`, `aes_batch` (14 rounds), `counter_group` + the CTR block loop, and the whole GHASH multiply/`gmul4`/state machine — with `NmGen`'s IR needing `If`/bounded-`While`, per-lane shifts and `Repeat` semantics extended before they can be generated. Intermediate commits are `P20 wip`; the final `core: P20 —` commit is pending. |
+| P20 — generate the whole C SIMD kernel from Coq; delete hand-written bodies | in progress (round 2/5) | **Round 1:** Generated + proved the AES S-box. `lib/nmverified/theories/NmSbox.v`: `sbox_prog_correct : forall x, x < 256 -> run_out8 sbox_prog (sbox_init x) = sbox_expected x`, against an independent algebraic S-box (GF(2^8) inverse + AES affine map); `Print Assumptions` reports closed, no axioms. The gate network is a compact table in `NmGen.v` (`sbox_gates`/`build_comp`/`sbox_prog`); `tools/gen_kernel` now also prints `nm_gen_sbox()` into `kernel_gen.h`, and `kernel.c` calls it — the hand-written ~120-line Boyar-Peralta network and its xor/and/not macros are deleted. **Round 2:** Generated + proved the v128 byte reversal `reverse16`. `NmGen.reverse16_prog` (one `i8x16.shuffle`, perm `[15;…;0]`); `lib/nmverified/theories/NmRev.v` proves `reverse16_prog_correct : forall v, wf128 v -> run_prog reverse16_prog (init1 v) = v_byte_reverse v` against the independent index spec (byte `i` = byte `15-i`), `Print Assumptions` closed, no axioms; `tools/gen_kernel` prints `nm_gen_reverse16()`, the hand-written shuffle is deleted and both GHASH call sites use it. check-coq green (deterministic extraction), full v128 vector set + seal-only audit + wasi-smoke pass, throughput unchanged (GHASH strict 38.15, seal 28.7–30.8 MiB/s). **Still hand-written (residual):** `transpose8`/`byte_transpose`/`slices_to_blocks`, `aes_batch` (14 rounds), `counter_group` + the CTR block loop, and the whole GHASH multiply/`gmul4`/state machine — with `NmGen`'s IR needing `If`/bounded-`While`, per-lane shifts and `Repeat` semantics extended before they can be generated. Intermediate commits are `P20 wip`; the final `core: P20 —` commit is pending. |
 
 ## Independent final verification (lead agent, 2026-11-16)
 
@@ -53,8 +53,9 @@ trailer, and no commit touched a path outside `core/`.
 
 ## Final state
 
-All phases P0–P19 are done; **P20 is in progress** (round 1/5 — the AES S-box is
-now generated from Coq and proved, the rest of the kernel is still hand-written).
+All phases P0–P19 are done; **P20 is in progress** (round 2/5 — the AES S-box
+and the v128 byte reversal `reverse16` are now generated from Coq and proved;
+the rest of the kernel is still hand-written).
 
 The deliverable is:
 
@@ -102,6 +103,34 @@ standard mKEM vectors, dudect/browser/release-pipeline work not run.
 
 Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
+
+### P20 (generate the whole C SIMD kernel from Coq; delete the hand-written bodies)
+- **Round 1 — the AES S-box.** Wrote the 115-gate Boyar–Peralta network as a
+  compact `(dst, op, srcs)` table `NmGen.sbox_gates` (with `build_comp`/`trace`
+  to a `prog`), and proved in `lib/nmverified/theories/NmSbox.v` that its
+  interpretation is an independent algebraic AES S-box (GF(2^8) inverse `a^254`
+  then the affine `b ↦ b ⊕ rotl(b,1..4) ⊕ 0x63`):
+  `sbox_prog_correct : forall x, x < 256 -> run_out8 sbox_prog (sbox_init x) =
+  sbox_expected x` (`vm_compute` over 256 bytes; `Print Assumptions` closed, no
+  axioms). `tools/gen_kernel` prints `nm_gen_sbox()`; the ~120-line hand-written
+  gate network and its `xor`/`and`/`not` macros are deleted from `kernel.c`.
+- **Round 2 — the v128 byte reversal.** `reverse16` (GHASH's big-endian value
+  order) is one `i8x16.shuffle`; wrote it as `NmGen.reverse16_prog` (perm
+  `[15;…;0]`) and proved in `lib/nmverified/theories/NmRev.v` that it equals the
+  independent index spec `v_byte_reverse` (byte `i` = byte `15-i`):
+  `reverse16_prog_correct : forall v, wf128 v -> run_prog reverse16_prog
+  (init1 v) = v_byte_reverse v` (`Print Assumptions` closed, no axioms).
+  `tools/gen_kernel` prints `nm_gen_reverse16()`; the hand-written shuffle is
+  deleted and both GHASH call sites (`load_block`/`store_block`) use it. `NmRev.v`
+  is proof-only (built, not extracted). `check-coq.sh` green with deterministic
+  extraction; full v128 vector set + seal-only audit + wasi-smoke pass; throughput
+  unchanged (GHASH strict 38.15 MiB/s, seal 28.7–30.8 MiB/s).
+- **Deferred (still hand-written):** `transpose8` (SWAR bit transpose — the
+  three-mask sequence vs the permutation is a 64-bit word identity, not yet
+  proved), `byte_transpose`/`slices_to_blocks`, `aes_batch`, `counter_group` and
+  the CTR block loop, and the GHASH `gmul4`/state machine. These need IR
+  extensions (`If`, a bounded `While` over a length, per-lane 64-bit shifts) and
+  the harder per-kernel proofs; §9 of `docs/KERNELGEN.md` lists them.
 
 ### P19 (generate the GHASH kernel from Coq, with a machine-checked soundness proof)
 - **Round 1.** Built `lib/nmverified/theories/NmGen.v`: a `v128` model as

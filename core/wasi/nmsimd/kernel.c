@@ -137,11 +137,10 @@ static inline v128_t transpose8(v128_t v) {
   return vxor(vxor(v, t), wasm_i64x2_shl(t, 28));
 }
 
-/* byte 15-i of the result is byte i of v (GHASH's big-endian convention) */
-static inline v128_t reverse16(v128_t v) {
-  return wasm_i8x16_shuffle(v, v, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3,
-                            2, 1, 0);
-}
+/* byte 15-i of the result is byte i of v (GHASH's big-endian convention).
+ * GENERATED: nm_gen_reverse16() from NmGen.reverse16_prog, proved equal to the
+ * index-arithmetic spec NmRev.v_byte_reverse (docs/KERNELGEN.md).  The
+ * hand-written shuffle is deleted. */
 
 /* ------------------------------------------------------------------ */
 /* SubBytes: GENERATED, not hand-written                              */
@@ -368,7 +367,7 @@ void nm_ctr_xor(u32 rk_off, u32 iv_off, u32 src_off, u32 dst_off, u32 scratch_of
 static v128_t load_block(u32 off, u32 blk, u32 len) {
   u32 p = off + 16u * blk;
   u32 end = off + len;
-  if (p + 16u <= end) return reverse16(load16(p));
+  if (p + 16u <= end) return nm_gen_reverse16(load16(p));
   u64 hi = 0, lo = 0;
   for (u32 j = 0; j < 8; j++)
     hi = (hi << 8) | (p + j < end ? cmem(p + j)[0] : 0);
@@ -378,7 +377,7 @@ static v128_t load_block(u32 off, u32 blk, u32 len) {
 }
 
 /* 16 bytes in GHASH order at off: lane 1 = bytes 0..7 big-endian. */
-static void store_block(u32 off, v128_t z) { store16(off, reverse16(z)); }
+static void store_block(u32 off, v128_t z) { store16(off, nm_gen_reverse16(z)); }
 
 /* The table-free 128-bit multiply: 128 fixed mask iterations, the multiplier
  * bits most significant first (high word's bit 63 down to 0, then the low

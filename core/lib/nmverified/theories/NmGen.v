@@ -1143,3 +1143,18 @@ Fixpoint build_comp (g : list (reg * op * list reg)) : comp :=
 Definition sbox_comp : comp := build_comp sbox_gates.
 
 Definition sbox_prog : prog := trace sbox_comp.
+
+(** ** 10. The v128 byte reversal (GHASH's big-endian convention)
+
+    [reverse16] maps byte [i] of the register to byte [15-i] — the "big-endian
+    value order" the GHASH load/store uses for the SP 800-38D block words.  It
+    is one [i8x16.shuffle] over a single register (both operands are the same
+    register, so the permutation only ever indexes the low 16 lanes).  The
+    emitted program is proved equal to the independent index-arithmetic spec
+    [NmRev.v_byte_reverse] by [NmRev.reverse16_prog_correct]; this theory only
+    holds the [prog] value so [tools/gen_kernel] can print it. *)
+Definition rev_perm : list nat :=
+  [15; 14; 13; 12; 11; 10; 9; 8; 7; 6; 5; 4; 3; 2; 1; 0].
+
+Definition reverse16_prog : prog :=
+  pcons (IA 0 (Oshuffle rev_perm) [0; 0]) pnil.
