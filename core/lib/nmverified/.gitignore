@@ -1,0 +1,9 @@
+
+# Coq build products (the committed extraction lives in lib/nmverified_ocaml/)
+*.ml
+*.mli
+!theories/*.v
+Makefile.coq.conf
+.Makefile.coq.d
+.lia.cache
+.extract/
