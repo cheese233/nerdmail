@@ -56,6 +56,12 @@ BO="--enable-gc --enable-multivalue --enable-exception-handling \
 # artifact's memory; --no-entry + --allow-undefined keep it a library module.
 CFLAGS=(--target=wasm32 -O3 -msimd128 -nostdlib -Wl,--no-entry
         -Wl,--import-memory -Wl,--allow-undefined)
+# P19: the GHASH multiply is hand-written by default (the generated version is
+# ~24% slower); -DNM_GEN_GHASH selects the Coq-generated multiply instead, so
+# the gate can run both against the same vectors (docs/KERNELGEN.md).
+if [ "${NM_GEN_GHASH:-0}" = "1" ]; then
+  CFLAGS+=(-DNM_GEN_GHASH)
+fi
 
 fail() {
   echo "build-nmsimd-kernel: FAIL: $*" >&2
@@ -66,6 +72,16 @@ for t in clang wasm-merge wasm-objdump wasm-dis wasmtime; do
   command -v "$t" >/dev/null || fail "missing $t (docs/KERNEL.md §8)"
 done
 mkdir -p "$OUTDIR" "$WORK/bin"
+# P19 regeneration discipline: the committed kernel_gen.h must equal a fresh
+# print of the Coq program (docs/KERNELGEN.md).  Fails on any drift.
+if command -v dune >/dev/null 2>&1; then
+  export DUNE_CACHE_ROOT="${DUNE_CACHE_ROOT:-$ROOT/.dune-cache}"
+  dune build tools/gen_kernel/gen_kernel.exe >/dev/null 2>&1 ||
+    fail "could not build tools/gen_kernel"
+  dune exec tools/gen_kernel/gen_kernel.exe -- "$WORK/kernel_gen.h" >/dev/null
+  diff -q "$WORK/kernel_gen.h" "$ROOT/wasi/nmsimd/kernel_gen.h" >/dev/null ||
+    fail "wasi/nmsimd/kernel_gen.h is stale; run: bash scripts/gen-kernel.sh"
+fi
 for t in wasm-merge wasm-opt wasm-as; do
   real="$(command -v "$t")"
   # shellcheck disable=SC2086

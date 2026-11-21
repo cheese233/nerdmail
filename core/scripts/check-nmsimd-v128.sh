@@ -87,6 +87,17 @@ echo "check-nmsimd-v128: running the full vector harness under wasmtime"
 run_via_wasm test_nmsimd_v128 P18-CHECK-OK \
   test/vectors/wycheproof/aes_gcm_aes256.txt
 
+# P19: the shipped default is the hand-written GHASH multiply (the generated
+# version is ~24% slower).  Also build the Coq-generated multiply and run the
+# identical full vector set through it, so the two are shown byte-identical
+# against the same reference (docs/KERNELGEN.md).
+echo "check-nmsimd-v128: rebuilding with the Coq-generated GHASH (NM_GEN_GHASH=1)"
+NM_GEN_GHASH=1 bash scripts/build-nmsimd-kernel.sh --no-link >/dev/null
+run_via_wasm test_nmsimd_v128 P18-CHECK-OK \
+  test/vectors/wycheproof/aes_gcm_aes256.txt
+# restore the shipped (hand-written) kernel for the rest of the gate
+bash scripts/build-nmsimd-kernel.sh --no-link >/dev/null
+
 if [ "${CHECK_NMSIMD_DETERMINISM:-0}" = "1" ]; then
   echo "check-nmsimd-v128: building the artifacts twice"
   bash scripts/build-wasi.sh >/dev/null

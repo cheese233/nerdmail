@@ -22,4 +22,5 @@ theories/NmNonce.v
 theories/NmMkem.v
 theories/NmLog.v
 theories/NmSimd.v
+theories/NmGen.v
 theories/NmExtract.v

@@ -18,8 +18,8 @@ COQPROJECT  := _CoqProject
 COQMAKEFILE := Makefile.coq
 EXTRACTDIR  := .extract
 OUTDIR      := ../nmverified_ocaml
-MODULES     := NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog Nmsimd_ref
-COQMODULES  := NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd
+MODULES     := NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog Nmsimd_ref NmGen
+COQMODULES  := NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd NmGen
 
 all: coq extract
 

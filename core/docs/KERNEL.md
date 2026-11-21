@@ -293,6 +293,20 @@ Stated plainly: **the shipped crypto core is no longer pure OCaml.**
   also reviewing a C compiler's output. The generated code is not verified;
   only the behaviour is, against the vector set and the OCaml reference.
 
+**P19 update — one component is now generated *and* proved.** The **GHASH
+multiply** is no longer only hand-written C. `lib/nmverified/theories/NmGen.v`
+defines a `v128` model, a shallow register IR (with `Repeat`), a generic
+`trace_sound`, and proves `ghash_prog_correct : run_prog ghash_prog (init a b) =
+ghash_spec a b` against an independent polynomial specification; the C is
+printed from the proven program by `tools/gen_kernel` into the committed
+`wasi/nmsimd/kernel_gen.h`, which `kernel.c` includes. The gate runs the full
+GHASH vector set through both the generated and hand-written multiplies. The
+remaining trust step is clang's lowering of the intrinsics (plus the fixed
+lowering of a few composite ops), not a VST-style proof of C. The generated
+multiply measured ~24% slower, so the hand-written loop stays the shipped
+default (`-DNM_GEN_GHASH` selects the generated path). See `docs/KERNELGEN.md`
+for the model, the IR, the theorem names and the honest remaining gap.
+
 ## 10. Building and gating
 
 ```

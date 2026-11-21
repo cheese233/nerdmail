@@ -50,7 +50,7 @@
 Require Import Extraction.
 Require Import Coq.extraction.ExtrOcamlNatInt.
 Require Import Coq.extraction.ExtrOcamlNativeString.
-Require Import NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd.
+Require Import NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd NmGen.
 
 Extract Inlined Constant Nat.add => "( + )".
 Extract Inlined Constant Nat.mul => "( * )".
@@ -95,4 +95,4 @@ Extract Inlined Constant Coq.Init.Datatypes.andb => "(&&)".
 Extract Inlined Constant Coq.Init.Datatypes.orb => "(||)".
 Extract Inlined Constant Coq.Init.Datatypes.xorb => "(fun a b -> a <> b)".
 
-Separate Extraction NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd.
+Separate Extraction NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd NmGen.

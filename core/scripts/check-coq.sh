@@ -26,8 +26,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 COQDIR="$ROOT/lib/nmverified"
 OUTDIR="$ROOT/lib/nmverified_ocaml"
-MODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog Nmsimd_ref"
-COQMODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd"
+MODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog Nmsimd_ref NmGen"
+COQMODULES="NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog NmSimd NmGen"
 EXTRACT="$COQDIR/theories/NmExtract.v"
 
 log() { printf 'check-coq: %s\n' "$*"; }

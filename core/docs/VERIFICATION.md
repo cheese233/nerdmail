@@ -470,3 +470,17 @@ The gate regenerates `lib/nmverified_ocaml/NmTime.{ml,mli}`, which gained
 `clamp`, `anchor_fresh_bound`, `anchor_delta`, `anchor_fresh_b` and
 `anchor_not_future_b`; the extraction determinism and stdlib-only checks cover
 them like every other extracted function.
+
+## P19 — one C kernel component is generated from Coq
+
+`lib/nmverified/theories/NmGen.v` adds a `v128` bit model, a shallow register
+IR with `Repeat`, and a generic `trace_sound`; it proves
+`ghash_prog_correct` against an independent polynomial `ghash_spec`
+(`Print Assumptions` is *Closed under the global context*). `check-coq.sh`
+covers the new theory and its extracted `NmGen.ml` with the same deterministic,
+stdlib-only checks as the rest of `lib/nmverified_ocaml`. The generated C
+(`wasi/nmsimd/kernel_gen.h`) is committed and the build regenerates and diffs
+it; the full GHASH vector set is run through both the hand-written and the
+generated multiply. What stays trusted is clang's lowering of the intrinsics
+(and the fixed lowering of a few composite ops), not a VST-style proof of C.
+See `docs/KERNELGEN.md`.

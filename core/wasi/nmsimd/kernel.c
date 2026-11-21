@@ -64,6 +64,7 @@
  */
 
 #include <wasm_simd128.h>
+#include "kernel_gen.h" /* GENERATED from NmGen.ghash_prog (docs/KERNELGEN.md) */
 
 typedef unsigned u32;
 typedef unsigned long long u64;
@@ -517,6 +518,15 @@ static void store_block(u32 off, v128_t z) { store16(off, reverse16(z)); }
  * word's), and mulx as the reflected shift-and-fold.  No array is indexed by
  * anything secret. */
 static v128_t gmul(v128_t x, v128_t y) {
+#ifdef NM_GEN_GHASH
+  /* P19: the multiply is generated from the Coq-proven program
+   * NmGen.ghash_prog (NmGen.ghash_prog_correct), docs/KERNELGEN.md.  The
+   * generated code is ~24% slower than the hand-written loop on the C SIMD
+   * kernel, so the hand-written reference below stays the shipped default;
+   * the gate builds -DNM_GEN_GHASH to run the identical vector set through
+   * the generated path. */
+  return nm_ghash_mul_gen(x, y);
+#else
   v128_t z = wasm_i64x2_splat(0);
   v128_t v = y;
   u64 xh = lane1(x), xl = lane0(x);
@@ -537,6 +547,7 @@ static v128_t gmul(v128_t x, v128_t y) {
     v = mk((vl >> 1) | (vh << 63), (vh >> 1) ^ (RH & lsb));
   }
   return z;
+#endif
 }
 
 /* Four independent multiplies in one loop, so the four dependency chains are
