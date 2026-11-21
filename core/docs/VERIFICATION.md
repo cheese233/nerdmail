@@ -480,8 +480,10 @@ IR with `Repeat`, and a generic `trace_sound`; it proves
 covers the new theory and its extracted `NmGen.ml` with the same deterministic,
 stdlib-only checks as the rest of `lib/nmverified_ocaml`. The generated C
 (`wasi/nmsimd/kernel_gen.h`) is committed and the build regenerates and diffs
-it; the full GHASH vector set is run through both the hand-written and the
-generated multiply. What stays trusted is clang's lowering of the intrinsics
+it; the full GHASH vector set is run through the generated multiply (P20 round 3
+deleted both the hand-written multiply and the `-DNM_GEN_GHASH` switch, so the
+generated multiply is now the *only* build). What stays trusted is clang's
+lowering of the intrinsics
 (and the fixed lowering of a few composite ops), not a VST-style proof of C.
 See `docs/KERNELGEN.md`.
 
@@ -523,3 +525,21 @@ context*; no axiom, no admitted goal. `tools/gen_kernel` emits
 is deleted, and `load_block`/`store_block` call it. Throughput is unchanged (one
 instruction). The rest of the kernel is still hand-written (`docs/KERNELGEN.md`
 §9).
+
+**P20 round 3 — the generated GHASH multiply is the only build.**
+`NmGen.ghash_prog` (proved by `ghash_prog_correct` against the independent
+polynomial `ghash_spec`) was P19-opt-in; this round deleted the
+`#ifdef NM_GEN_GHASH`, the hand-written 128-iteration loop in `gmul`, and the
+switch from `build-nmsimd-kernel.sh`/`check-nmsimd-v128.sh`. `gmul` is now a
+one-line `nm_ghash_mul_gen()` call. So three components — the AES S-box, the
+`reverse16` byte reversal, and the GHASH field multiply — are generated and
+proved with no hand-written body and no compile-time switch. The full v128
+vector set (S-box sweep, FIPS 197 C.3, SP 800-38A F.5.5, GCM 13–16, Wycheproof,
+tamper matrix, 0..1 MiB+1, NMC3) passes on the single generated-only build; the
+seal-only audit and wasi-smoke pass; `in-container.sh check` is green. The
+generated multiply is slower (≈21% on the isolated multiply, ≈12% on seal) —
+stated honestly in `docs/KERNELGEN.md` §8, with no hand-written fast path kept
+to hide it. Residual hand-written bodies: the transposes, `aes_batch`, the
+counter/CTR loop, and the GHASH `gmul4`/aggregation state machine
+(`docs/KERNELGEN.md` §9).
+

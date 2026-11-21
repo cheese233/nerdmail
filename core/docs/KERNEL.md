@@ -300,12 +300,15 @@ defines a `v128` model, a shallow register IR (with `Repeat`), a generic
 ghash_spec a b` against an independent polynomial specification; the C is
 printed from the proven program by `tools/gen_kernel` into the committed
 `wasi/nmsimd/kernel_gen.h`, which `kernel.c` includes. The gate runs the full
-GHASH vector set through both the generated and hand-written multiplies. The
-remaining trust step is clang's lowering of the intrinsics (plus the fixed
-lowering of a few composite ops), not a VST-style proof of C. The generated
-multiply measured ~24% slower, so the hand-written loop stays the shipped
-default (`-DNM_GEN_GHASH` selects the generated path). See `docs/KERNELGEN.md`
-for the model, the IR, the theorem names and the honest remaining gap.
+GHASH vector set through the generated multiply. The remaining trust step is
+clang's lowering of the intrinsics (plus the fixed lowering of a few composite
+ops), not a VST-style proof of C. Since P20 round 3 the generated multiply is
+the shipped default — the `-DNM_GEN_GHASH` switch and the hand-written loop are
+deleted; it measures ~21% slower on the pure-multiply harness and ~12% slower
+end-to-end (reported honestly in `docs/KERNELGEN.md` §8, not hidden behind a
+hand-written fast path). See `docs/KERNELGEN.md` for the model, the IR, the
+theorem names and the honest remaining gap.
+
 
 **P20 update — the S-box is generated *and* proved, and the hand-written network
 is deleted.** The 115-gate Boyar–Peralta circuit is now the Coq program
@@ -326,6 +329,18 @@ hand-written shuffle is deleted and `load_block`/`store_block` call the generate
 one. Throughput is unchanged (same single instruction). The transposes,
 `aes_batch`, the counter/CTR loop and the GHASH `gmul4`/state machine remain
 hand-written C; see `docs/KERNELGEN.md` §9 for the exact residual.
+
+**P20 round 3 — the generated GHASH multiply is now the only build.** The
+`#ifdef NM_GEN_GHASH` and the hand-written 128-iteration loop are deleted from
+`kernel.c`; `gmul` is a one-line call to `nm_ghash_mul_gen()`
+(`NmGen.ghash_prog_correct` is the theorem). So the shipped kernel has **no
+hand-written GHASH multiply and no compile-time switch**. The generated loop is
+a little slower than the deleted one (≈21% on the isolated multiply, ≈12% on
+end-to-end seal; `docs/KERNELGEN.md` §8). The remaining hand-written bodies are
+the transposes, `aes_batch`, the counter/CTR loop, and the GHASH `gmul4`/
+aggregation state machine (`gmul4` is used only by the opt-in `mode 1`
+aggregated path; the default `mode 0` uses the generated `gmul`).
+
 
 ## 10. Building and gating
 

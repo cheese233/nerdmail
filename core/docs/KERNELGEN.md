@@ -1,8 +1,10 @@
 # KERNELGEN — generating part of the C SIMD kernel from Coq
 
-> Status: **P20, in progress.** Three components of `wasi/nmsimd/kernel.c` are
-> now generated from Coq programs whose interpretation is proved equal to an
-> independent specification:
+> Status: **P20, in progress.**
+> Three components of `wasi/nmsimd/kernel.c` are now generated from Coq
+> programs whose interpretation is proved equal to an independent
+> specification, and all three are the **shipped default** — there is no
+> hand-written fallback and no `-DNM_GEN_GHASH` switch left:
 >
 > * **the AES S-box** (P20) — the 115-gate Boyar–Peralta network is the Coq
 >   program `NmGen.sbox_prog`, proved equal to the AES S-box permutation (an
@@ -16,9 +18,12 @@
 >   `15-i` of the input) by `NmRev.reverse16_prog_correct`, printed as
 >   `nm_gen_reverse16()`. The hand-written shuffle is **deleted** from
 >   `kernel.c`; GHASH's `load_block`/`store_block` now call the generated one.
-> * **the GHASH field multiply** (P19) — generated and proved, but ~24% slower,
->   so the hand-written multiply is still the default (`-DNM_GEN_GHASH` selects
->   the generated one).
+> * **the GHASH field multiply** (P19) — generated and proved
+>   (`NmGen.ghash_prog_correct`), printed as `nm_ghash_mul_gen()`. As of P20
+>   round 3 it is the **shipped default**: the `#ifdef NM_GEN_GHASH` and the
+>   hand-written 128-iteration loop are **deleted**, so `gmul` is a one-line
+>   call to the generated function. It is a little slower than the deleted
+>   loop; §8 gives the measured numbers honestly.
 >
 > The rest of the kernel — the byte/bit transposes, `aes_batch`, the counter
 > schedule and CTR block loop, and the GHASH `gmul4`/state machine — is **still
@@ -262,52 +267,77 @@ program; only per-instruction lowering to the ISA is trusted.
 
 ## 8. Measurements (before / after)
 
-Generated vs hand-written GHASH multiply, same wasmtime harness, same build
-(`scripts/check-nmsimd-v128.sh`, 1 MiB and 8 MiB):
+Before P20 round 3 the hand-written GHASH multiply was the default and the
+Coq-generated one existed only behind `-DNM_GEN_GHASH`. Now the generated one
+is the only build. Same wasmtime harness, same host.
 
-| variant | GHASH strict (1 MiB) | GHASH strict (8 MiB) | seal (1 MiB, staging) |
-|---|---|---|---|
-| hand-written (shipped default) | 37.6 MiB/s | 38.2 MiB/s | 37.2 ms |
-| Coq-generated (`-DNM_GEN_GHASH`) | 28.6 MiB/s | 27.5 MiB/s | 48.8 ms |
+`P18 ghash` micro-harness (`test/unit/test_nmsimd_v128.ml` §7c; isolates the
+multiply, strict chain):
 
-The generated multiply is ~24% slower. Per the phase constraint, the
-**hand-written version stays the shipped default** and the generated path is
-kept behind `-DNM_GEN_GHASH`; the gate runs the full vector set through both.
-The slowdown is expected: the generator prints the straightforward loop; it
-does not yet reproduce `gmul4`'s four-way interleaving.
+| GHASH strict | 1 MiB | 8 MiB |
+|---|---|---|
+| hand-written (P19 shipped default) | 37.6 MiB/s | 38.2 MiB/s |
+| Coq-generated (P20 shipped default) | 29.8 MiB/s | 23.5 MiB/s |
+
+End-to-end through the shipped artifact (wasi-smoke bench, 1 MiB):
+
+| metric | P19 (hand-written `gmul`) | P20 (generated `gmul`) |
+|---|---|---|
+| GHASH strict (bytes) | 37.9 MiB/s | 36.8 MiB/s |
+| seal (bytes) | 30.4 MiB/s | 26.8 MiB/s |
+| profile seal (ABI) | 30.4 MiB/s | 26.5 MiB/s |
+| CTR (bytes) | 125.9 MiB/s | 114.5 MiB/s \* |
+
+`*` CTR never runs the GHASH multiply, so it is algorithmically unaffected; the
+small difference is run-to-run variance on the shared dev host.
+
+The generated multiply is ~21% slower on the pure-multiply harness (~24% in the
+P19 measurement), and the end-to-end seal drops ~12%. Per the phase constraint
+this is **acceptable and is stated rather than hidden**, and the hand-written
+fast path is **not** kept to mask it — the user asked for the hand-written
+bodies deleted. The gap is the generated loop's shape: it walks X as a `v128`
+(a whole-vector 128-bit left shift is `i64x2.shl` + extract + replace every
+iteration) and recomputes the `lowmask`/`shr1` splats, whereas the deleted loop
+kept the multiplier in two scalar `u64` registers. Recovering the speed needs a
+scalar-shaped emission of the same proved program, which is future work (§9).
 
 ## 9. Remaining gap (honest)
 
-Generated and proved so far: the **AES S-box** (P20, shipped) and the **GHASH
-multiply** (P19, opt-in). Everything else in `wasi/nmsimd/kernel.c` is still
-hand-written C:
+Generated, proved, and shipped as the default: the **AES S-box**, the **v128
+byte reversal**, and the **GHASH field multiply**. Everything else in
+`wasi/nmsimd/kernel.c` is still hand-written C:
 
 * `transpose8` (SWAR bit transpose), `byte_transpose` (24-shuffle byte
   transpose) and `slices_to_blocks` (the four-level block reassembly). The
   permutation identities are already proved in `NmSimd.v` (`tp8`,
-  `v_transpose8*`); generating them needs per-lane shifts `Oshl k`/`Oshr k`
-  (k = 7/14/28), which the printer currently lowers only for k = 1.
+  `v_transpose8*`); generating them needs per-lane 64-bit shifts
+  (`Oshl64 k`/`Oshr64 k`, k = 7/14/28 — the whole-vector `Oshl`/`Oshr` lower
+  only k = 1), and the SWAR-vs-permutation identity proved at the bit level
+  (`nth` reduction to a boolean formula per output bit + `btauto`; the
+  reduction lemmas for the per-lane shifts are the remaining work).
 * `aes_batch` — the 14-round bitsliced batch (ShiftRows as one shuffle per
   slice, the MixColumns xor/xtime network, the round-key XOR). This needs a
-  `Repeat 14` body plus a data-independent `If` for the last round (no
-  MixColumns), and a per-round body proof (the "one generic lemma, per-kernel
-  obligations are computation" pattern already gives `prepeat_sound`).
+  `Repeat 13` body plus a separate last-round body, or a data-independent
+  `If`; either way it needs a per-round body proof (the "one generic lemma,
+  per-kernel obligations are computation" pattern already gives
+  `prepeat_sound`).
 * `counter_group`, `nonce_bases` and the CTR block loop in `nm_ctr_xor`. The
   counter schedule is already proved in `NmSimd.v` (`inc32_*`,
   `ctr_schedule_*`); the block loop needs a bounded `While`/`Repeat` over the
   block count.
 * The GHASH `gmul4` (four-way interleaved multiply), the aggregated state
   machine (`agg_feed`/`agg_flush`/`agg_leftovers`, length dispatch, partial
-  blocks) and `ghash_strict`/`ghash_agg4`. `gmul4` is the hardest proof (four
-  interleaved chains); the state machine needs data-dependent loops over the
-  two input lengths, i.e. the bounded `While` construct.
+  blocks) and `ghash_agg4`. `gmul4` is the hardest proof (four interleaved
+  chains); the state machine needs data-dependent loops over the two input
+  lengths, i.e. the bounded `While` construct. `ghash_agg4` is opt-in
+  (`nm_ghash` mode 1); the default mode uses the now-generated `gmul`.
 
 The IR extensions these need — `If` (data-independent and data-dependent),
 bounded `While`, per-lane shifts, and a `Repeat`-body correctness witness — are
 the remaining proof-infrastructure work. Until each replacement is proved *and*
 passes the vector set, the hand-written body stays.
 
-The generated GHASH multiply is ~24% slower, so it is not the default; the
-generated S-box has the same instruction count as the hand-written one (the
-four nested `not` gates become four extra `v128.not` ops) and is the shipped
-default because it is generated.
+The generated S-box has the same instruction count as the hand-written one, and
+`reverse16` is one instruction, so their throughput is unchanged; only the
+generated multiply is measurably slower (§8).
+

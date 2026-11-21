@@ -56,12 +56,9 @@ BO="--enable-gc --enable-multivalue --enable-exception-handling \
 # artifact's memory; --no-entry + --allow-undefined keep it a library module.
 CFLAGS=(--target=wasm32 -O3 -msimd128 -nostdlib -Wl,--no-entry
         -Wl,--import-memory -Wl,--allow-undefined)
-# P19: the GHASH multiply is hand-written by default (the generated version is
-# ~24% slower); -DNM_GEN_GHASH selects the Coq-generated multiply instead, so
-# the gate can run both against the same vectors (docs/KERNELGEN.md).
-if [ "${NM_GEN_GHASH:-0}" = "1" ]; then
-  CFLAGS+=(-DNM_GEN_GHASH)
-fi
+# P20: the GHASH multiply is generated from Coq (NmGen.ghash_prog) and is the
+# only build - there is no hand-written multiply left and no -DNM_GEN_GHASH
+# switch (docs/KERNELGEN.md).
 
 fail() {
   echo "build-nmsimd-kernel: FAIL: $*" >&2

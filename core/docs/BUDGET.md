@@ -82,8 +82,8 @@ four nested `not` gates become four extra `v128.not` ops, so the instruction
 count is essentially unchanged and no rate moves beyond noise. This round's
 `check-nmsimd-v128.sh` (1 MiB) measured GHASH strict **38.56 MiB/s**, agg4
 **58.49** (1.52x), and staging seal **33.17 ms/MiB** — the same order as the
-P18/P19 figures above. The GHASH multiply itself is still hand-written by
-default (the generated one is ~24% slower); see `KERNELGEN.md` §8.
+P18/P19 figures above. The GHASH multiply was still hand-written at this point;
+see the P20 round 3 note below.
 
 **P20 round 2 — the v128 byte reversal is now generated from Coq, no rate
 change.** `reverse16` (GHASH big-endian order) is one `i8x16.shuffle` emitted
@@ -94,6 +94,20 @@ same single instruction, so throughput is unchanged: this round's
 (38.34 in the artifact), CTR **125.77**, seal **28.73 MiB/s** bytes-path /
 **30.76** arena (8 MiB 28.76 / 31.22), `profile seal` **31.09 MiB/s
 (32.16 ms/call)** — the same order as the P18/P19 figures.
+
+**P20 round 3 — the generated GHASH multiply is now the shipped default, and it
+is slower.** The hand-written 128-iteration loop and the `-DNM_GEN_GHASH` switch
+are deleted, so the kernel has a single generated build (the S-box, `reverse16`
+and now the multiply all come from Coq). The generated multiply is a little
+slower: this round's wasi-smoke 1 MiB bench measured GHASH strict **36.8 MiB/s**
+(from 37.9), seal **26.8 MiB/s** bytes / **26.5** ABI (from 30.4), `profile
+seal` **26.5 MiB/s (37.7 ms/call)**; CTR is algorithmically unchanged (its path
+has no GHASH multiply) at **114.5 MiB/s** in the same run (run-to-run variance
+from the 125.9 baseline). The isolated `P18 ghash` micro-harness shows the
+attributable drop more clearly — strict 37.6 → 29.8 MiB/s at 1 MiB (~21%). This
+is stated, not hidden, and no hand-written fast path is kept to mask it
+(`KERNELGEN.md` §8). The table below is the P18/P19 release budget and will be
+re-measured in the final P20 round.
 
 | payload | W seal | C seal | W seal ms | C seal ms |
 |---|---|---|---|---|

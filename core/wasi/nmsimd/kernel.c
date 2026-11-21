@@ -379,41 +379,21 @@ static v128_t load_block(u32 off, u32 blk, u32 len) {
 /* 16 bytes in GHASH order at off: lane 1 = bytes 0..7 big-endian. */
 static void store_block(u32 off, v128_t z) { store16(off, nm_gen_reverse16(z)); }
 
-/* The table-free 128-bit multiply: 128 fixed mask iterations, the multiplier
- * bits most significant first (high word's bit 63 down to 0, then the low
- * word's), and mulx as the reflected shift-and-fold.  No array is indexed by
- * anything secret. */
+/* The table-free 128-bit multiply.  It is no longer written here: it is the
+ * Coq program NmGen.ghash_prog (128 fixed mask iterations, the multiplier bits
+ * most significant first, mulx as the reflected shift-and-fold, no
+ * secret-indexed array), proved equal to the independent polynomial spec
+ * NmGen.ghash_spec by NmGen.ghash_prog_correct and emitted as
+ * nm_ghash_mul_gen(). */
 static v128_t gmul(v128_t x, v128_t y) {
-#ifdef NM_GEN_GHASH
-  /* P19: the multiply is generated from the Coq-proven program
-   * NmGen.ghash_prog (NmGen.ghash_prog_correct), docs/KERNELGEN.md.  The
-   * generated code is ~24% slower than the hand-written loop on the C SIMD
-   * kernel, so the hand-written reference below stays the shipped default;
-   * the gate builds -DNM_GEN_GHASH to run the identical vector set through
-   * the generated path. */
+  /* GENERATED: the 128-iteration table-free multiply is the Coq program
+   * NmGen.ghash_prog, proved equal to the independent polynomial spec
+   * NmGen.ghash_spec by NmGen.ghash_prog_correct, and printed into
+   * kernel_gen.h as nm_ghash_mul_gen (docs/KERNELGEN.md).  The hand-written
+   * loop is deleted; the generated multiply is the shipped default.  It is a
+   * little slower than the deleted hand-written loop; docs/KERNELGEN.md §8
+   * records the measured numbers honestly (no hand-written fast path is kept). */
   return nm_ghash_mul_gen(x, y);
-#else
-  v128_t z = wasm_i64x2_splat(0);
-  v128_t v = y;
-  u64 xh = lane1(x), xl = lane0(x);
-  for (u32 i = 0; i < 64; i++) {
-    u64 m = (u64)((long long)xh >> 63);
-    z = vxor(z, vand(v, wasm_i64x2_splat((long long)m)));
-    xh <<= 1;
-    u64 vl = lane0(v), vh = lane1(v);
-    u64 lsb = 0ull - (vl & 1ull);
-    v = mk((vl >> 1) | (vh << 63), (vh >> 1) ^ (RH & lsb));
-  }
-  for (u32 i = 0; i < 64; i++) {
-    u64 m = (u64)((long long)xl >> 63);
-    z = vxor(z, vand(v, wasm_i64x2_splat((long long)m)));
-    xl <<= 1;
-    u64 vl = lane0(v), vh = lane1(v);
-    u64 lsb = 0ull - (vl & 1ull);
-    v = mk((vl >> 1) | (vh << 63), (vh >> 1) ^ (RH & lsb));
-  }
-  return z;
-#endif
 }
 
 /* Four independent multiplies in one loop, so the four dependency chains are
