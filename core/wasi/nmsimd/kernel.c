@@ -144,147 +144,14 @@ static inline v128_t reverse16(v128_t v) {
 }
 
 /* ------------------------------------------------------------------ */
-/* SubBytes: the 115-gate Boyar-Peralta AES S-box, ONE copy           */
+/* SubBytes: GENERATED, not hand-written                              */
 /* ------------------------------------------------------------------ */
 /* Source: J. Boyar and R. Peralta, "A depth-16 circuit for the AES S-box",
- * IACR ePrint 2011/332, in the gate order published there and transcribed in
- * lib/nmcore/aes_bs.ml (`sbox_planes`).  Slice b is bit b of the eight state
- * bytes, so network input x_j is slice 7-j and output s_j lands in slice 7-j;
- * that is the same MSB-first convention as the OCaml bitslice, and the wasm
- * test sweeps all 256 values through caml_nmsimd_abi_subword4 -> nm_subword4,
- * which pins the transcription to nmcore.Aes.sbox. */
-/* The gate list below is a transcription of the same network the WAT carried
- * (and of aes_bs.ml's `sbox_planes`), so it uses the operator names the WAT
- * used: xor/and/not are the v128 boolean operations. */
-#define xor(a, b) vxor((a), (b))
-#define and(a, b) vand((a), (b))
-#define not(a) vnot((a))
-
-static void sbox(v128_t a[8]) {
-  v128_t a0 = a[0], a1 = a[1], a2 = a[2], a3 = a[3];
-  v128_t a4 = a[4], a5 = a[5], a6 = a[6], a7 = a[7];
-  v128_t y1, y2, y3, y4, y5, y6, y7, y8, y9, y10, y11, y12, y13, y14, y15, y16, y17, y18, y19, y20, y21;
-  v128_t t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t19, t20, t21, t22, t23, t24, t25, t26, t27, t28, t29, t30, t31, t32, t33, t34, t35, t36, t37, t38, t39, t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t50, t51, t52, t53, t54, t55, t56, t57, t58, t59, t60, t61, t62, t63, t64, t65, t66, t67;
-  v128_t z0, z1, z2, z3, z4, z5, z6, z7, z8, z9, z10, z11, z12, z13, z14, z15, z16, z17;
-  v128_t s0, s1, s2, s3, s4, s5, s6, s7;
-y14 = xor(a4, a2);
-  y13 = xor(a7, a1);
-  y9 = xor(a7, a4);
-  y8 = xor(a7, a2);
-  t0 = xor(a6, a5);
-  y1 = xor(t0, a0);
-  y4 = xor(y1, a4);
-  y12 = xor(y13, y14);
-  y2 = xor(y1, a7);
-  y5 = xor(y1, a1);
-  y3 = xor(y5, y8);
-  t1 = xor(a3, y12);
-  y15 = xor(t1, a2);
-  y20 = xor(t1, a6);
-  y6 = xor(y15, a0);
-  y10 = xor(y15, t0);
-  y11 = xor(y20, y9);
-  y7 = xor(a0, y11);
-  y17 = xor(y10, y11);
-  y19 = xor(y10, y8);
-  y16 = xor(t0, y11);
-  y21 = xor(y13, y16);
-  y18 = xor(a7, y16);
-  t2 = and(y12, y15);
-  t3 = and(y3, y6);
-  t4 = xor(t3, t2);
-  t5 = and(y4, a0);
-  t6 = xor(t5, t2);
-  t7 = and(y13, y16);
-  t8 = and(y5, y1);
-  t9 = xor(t8, t7);
-  t10 = and(y2, y7);
-  t11 = xor(t10, t7);
-  t12 = and(y9, y11);
-  t13 = and(y14, y17);
-  t14 = xor(t13, t12);
-  t15 = and(y8, y10);
-  t16 = xor(t15, t12);
-  t17 = xor(t4, t14);
-  t18 = xor(t6, t16);
-  t19 = xor(t9, t14);
-  t20 = xor(t11, t16);
-  t21 = xor(t17, y20);
-  t22 = xor(t18, y19);
-  t23 = xor(t19, y21);
-  t24 = xor(t20, y18);
-  t25 = xor(t21, t22);
-  t26 = and(t21, t23);
-  t27 = xor(t24, t26);
-  t28 = and(t25, t27);
-  t29 = xor(t28, t22);
-  t30 = xor(t23, t24);
-  t31 = xor(t22, t26);
-  t32 = and(t31, t30);
-  t33 = xor(t32, t24);
-  t34 = xor(t23, t33);
-  t35 = xor(t27, t33);
-  t36 = and(t24, t35);
-  t37 = xor(t36, t34);
-  t38 = xor(t27, t36);
-  t39 = and(t29, t38);
-  t40 = xor(t25, t39);
-  t41 = xor(t40, t37);
-  t42 = xor(t29, t33);
-  t43 = xor(t29, t40);
-  t44 = xor(t33, t37);
-  t45 = xor(t42, t41);
-  z0 = and(t44, y15);
-  z1 = and(t37, y6);
-  z2 = and(t33, a0);
-  z3 = and(t43, y16);
-  z4 = and(t40, y1);
-  z5 = and(t29, y7);
-  z6 = and(t42, y11);
-  z7 = and(t45, y17);
-  z8 = and(t41, y10);
-  z9 = and(t44, y12);
-  z10 = and(t37, y3);
-  z11 = and(t33, y4);
-  z12 = and(t43, y13);
-  z13 = and(t40, y5);
-  z14 = and(t29, y2);
-  z15 = and(t42, y9);
-  z16 = and(t45, y14);
-  z17 = and(t41, y8);
-  t46 = xor(z15, z16);
-  t47 = xor(z10, z11);
-  t48 = xor(z5, z13);
-  t49 = xor(z9, z10);
-  t50 = xor(z2, z12);
-  t51 = xor(z2, z5);
-  t52 = xor(z7, z8);
-  t53 = xor(z0, z3);
-  t54 = xor(z6, z7);
-  t55 = xor(z16, z17);
-  t56 = xor(z12, t48);
-  t57 = xor(t50, t53);
-  t58 = xor(z4, t46);
-  t59 = xor(z3, t54);
-  t60 = xor(t46, t57);
-  t61 = xor(z14, t57);
-  t62 = xor(t52, t58);
-  t63 = xor(t49, t58);
-  t64 = xor(z4, t59);
-  t65 = xor(t61, t62);
-  t66 = xor(z1, t63);
-  s0 = xor(t59, t63);
-  s6 = xor(t56, not(t62));
-  s7 = xor(t48, not(t60));
-  t67 = xor(t64, t65);
-  s3 = xor(t53, t66);
-  s4 = xor(t51, t66);
-  s5 = xor(t47, t65);
-  s1 = xor(t64, not(s3));
-  s2 = xor(t55, not(t67));
-  a[0] = s7; a[1] = s6; a[2] = s5; a[3] = s4;
-  a[4] = s3; a[5] = s2; a[6] = s1; a[7] = s0;
-}
+ * IACR ePrint 2011/332, transcribed in lib/nmcore/aes_bs.ml (`sbox_planes`).
+ * The gate network itself is no longer written in this file: it is the Coq
+ * program NmGen.sbox_prog, proved equal to the AES S-box permutation by
+ * NmSbox.sbox_prog_correct and printed into kernel_gen.h as nm_gen_sbox()
+ * by tools/gen_kernel (docs/KERNELGEN.md). */
 
 /* ------------------------------------------------------------------ */
 /* The 8-block AES-256 round function                                 */
@@ -308,7 +175,7 @@ static void aes_batch(u32 rk_off, v128_t st[8]) {
   v128_t v[8];
   for (u32 b = 0; b < 8; b++) v[b] = vxor(st[b], load16(rk_off + 16u * b));
   for (u32 round = 1; round <= 14; round++) {
-    sbox(v);
+    nm_gen_sbox(v);
     for (u32 b = 0; b < 8; b++) v[b] = SHR(v[b]);
     if (round < 14) {
       v128_t t[8], u[8], w[8];
@@ -680,7 +547,7 @@ __attribute__((export_name("nm_subword4")))
 u32 nm_subword4(u32 w) {
   v128_t a[8];
   for (u32 p = 0; p < 8; p++) a[p] = wasm_i64x2_splat((long long)plane_of(w, p));
-  sbox(a);
+  nm_gen_sbox(a);
   u32 res = 0;
   for (u32 j = 0; j < 4; j++)
     for (u32 p = 0; p < 8; p++)

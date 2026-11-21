@@ -173,6 +173,27 @@ let emit (p : NmGen.prog) : string =
        emit_instrs buf 4 p;
        Buffer.add_string buf "  }\n");
   Buffer.add_string buf "  return r0;\n}\n\n";
+  (* --- the AES S-box (NmGen.sbox_prog, proved in NmSbox.v) ------------- *)
+  Buffer.add_string buf
+    "/* nm_gen_sbox(a[8]): the 115-gate Boyar-Peralta AES S-box network.\n\
+    \   Generated from NmGen.sbox_prog, whose interpretation NmSbox.sbox_prog_\n\
+    \   correct proves equals the AES S-box permutation (independent algebraic\n\
+    \   spec: GF(2^8) inverse + affine map).  a[0..7] are the eight bit-planes\n\
+    \   (bit p of each byte); the output planes are written back to a[0..7]. */\n";
+  let sp = NmGen.sbox_prog in
+  let maxs = max_reg_prog sp in
+  Buffer.add_string buf "static inline void nm_gen_sbox(v128_t a[8]) {\n";
+  for i = 0 to maxs do
+    if i < 8 then
+      Buffer.add_string buf (Printf.sprintf "  v128_t r%d = a[%d];\n" i i)
+    else
+      Buffer.add_string buf (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_instrs buf 2 sp;
+  for i = 0 to 7 do
+    Buffer.add_string buf (Printf.sprintf "  a[%d] = r%d;\n" i i)
+  done;
+  Buffer.add_string buf "}\n\n";
   Buffer.add_string buf "#endif /* NM_KERNEL_GEN_H */\n";
   Buffer.contents buf
 
