@@ -76,6 +76,15 @@ For comparison, the opt-in `Table` GHASH is now *slower* than `Strict` in the
 artifact (17–25 MiB/s GHASH, 17–20 seal), so nothing ships it; see
 `AEAD.md` §4.3.
 
+**P20 note — the S-box is now generated from Coq.** It is the same 115-gate
+Boyar–Peralta network, emitted from `NmGen.sbox_prog` (`nm_gen_sbox()`); the
+four nested `not` gates become four extra `v128.not` ops, so the instruction
+count is essentially unchanged and no rate moves beyond noise. This round's
+`check-nmsimd-v128.sh` (1 MiB) measured GHASH strict **38.56 MiB/s**, agg4
+**58.49** (1.52x), and staging seal **33.17 ms/MiB** — the same order as the
+P18/P19 figures above. The GHASH multiply itself is still hand-written by
+default (the generated one is ~24% slower); see `KERNELGEN.md` §8.
+
 | payload | W seal | C seal | W seal ms | C seal ms |
 |---|---|---|---|---|
 | 10 KiB | 30.3 MiB/s | 30.4 MiB/s | 0.32 ms | 0.32 ms |

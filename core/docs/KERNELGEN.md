@@ -1,11 +1,22 @@
 # KERNELGEN — generating part of the C SIMD kernel from Coq
 
-> Status: P19. One component of `wasi/nmsimd/kernel.c` — the **GHASH field
-> multiply** — is now generated from a Coq program whose interpretation is
-> proved equal to an independent polynomial specification. The hand-written
-> multiply remains the shipped default because the generated code is ~24%
-> slower (measured below); the generator, the proof and the generated C are
-> committed, and the gate runs the full vector set through **both**.
+> Status: **P20, in progress.** Two components of `wasi/nmsimd/kernel.c` are
+> now generated from Coq programs whose interpretation is proved equal to an
+> independent specification:
+>
+> * **the AES S-box** (P20) — the 115-gate Boyar–Peralta network is the Coq
+>   program `NmGen.sbox_prog`, proved equal to the AES S-box permutation (an
+>   independent algebraic definition: GF(2^8) inverse + affine map) by
+>   `NmSbox.sbox_prog_correct`, and printed into `kernel_gen.h` as
+>   `nm_gen_sbox()`. The hand-written gate network has been **deleted** from
+>   `kernel.c`, and the full vector set passes on the generated S-box.
+> * **the GHASH field multiply** (P19) — generated and proved, but ~24% slower,
+>   so the hand-written multiply is still the default (`-DNM_GEN_GHASH` selects
+>   the generated one).
+>
+> The rest of the kernel — the byte/bit transposes, `aes_batch`, the counter
+> schedule and CTR block loop, and the GHASH `gmul4`/state machine — is **still
+> hand-written**; §10 lists the exact residual and the IR extensions each needs.
 
 ## 1. Why generate the kernel at all
 
@@ -130,6 +141,44 @@ step lemma (`body_step`) is a finite simulation of one body, with the
 representation lemmas `to_poly_v_xor`, `to_poly_shr1`, `to_poly_mulx`,
 `nth127_Xiter`, etc.
 
+## 5b. The AES S-box, generated and proved (P20)
+
+The SubBytes permutation is a fixed boolean circuit. It is written in `NmGen.v`
+as a compact table of `(dst, op, srcs)` triples:
+
+```
+sbox_gates : list (reg * op * list reg)      (* 115 gates + 4 not-temps *)
+build_comp : list (reg * op * list reg) -> comp
+sbox_prog  : prog := trace (build_comp sbox_gates)
+```
+
+Registers 0..7 are the eight input bit-planes (bit `p` of the byte) and also
+receive the eight output planes (`s_i` is written to register `7-i`, the kernel's
+slice convention). Representing the program as data keeps the extracted OCaml
+small and lets the printer emit it without knowing the algorithm.
+
+`lib/nmverified/theories/NmSbox.v` proves the network is *the* AES S-box. Its
+specification is independent and algebraic — `gf_mul`/`gf_inv` (`a^254`) over
+GF(2^8) mod `x^8+x^4+x^3+x+1`, then the affine map
+`b ↦ b ⊕ rotl(b,1) ⊕ rotl(b,2) ⊕ rotl(b,3) ⊕ rotl(b,4) ⊕ 0x63`:
+
+```
+Theorem sbox_prog_correct : forall x, x < 256 ->
+  run_out8 sbox_prog (sbox_init x) = sbox_expected x.
+```
+
+The proof is a finite computation (`vm_compute` over the 256 bytes); there is
+no axiom and no admitted goal, and `Print Assumptions` reports *Closed under the
+global context*. `NmSbox.v` is a **proof-only** theory — it is built by the Coq
+gate but not extracted (NmExtract.v does not list it), so the algebraic spec's
+`Nat.lxor` never reaches the stdlib-only extracted modules.
+
+`tools/gen_kernel` prints `nm_gen_sbox(v128_t a[8])` from `NmGen.sbox_prog` into
+`kernel_gen.h`; `kernel.c` calls it. The ~120-line hand-written Boyar–Peralta
+network and its `xor`/`and`/`not` macros are deleted, and the full vector set
+(the 256-byte S-box sweep and the whole AEAD/Wycheproof/tamper/payload/NMC3 set)
+passes on the generated-only S-box.
+
 ## 6. What is proved vs trusted — honestly
 
 **Proved (Coq, no axioms):**
@@ -138,6 +187,9 @@ representation lemmas `to_poly_v_xor`, `to_poly_shr1`, `to_poly_mulx`,
   computation.
 * `ghash_prog_correct`: the GHASH multiply program computes the independent
   polynomial spec `ghash_spec`.
+* `sbox_prog_correct` (P20, `NmSbox.v`): the emitted S-box program computes the
+  independent algebraic AES S-box (GF(2^8) inverse + affine map) for all 256
+  bytes.
 * All representation lemmas above.
 
 **Trusted:**
@@ -184,9 +236,36 @@ does not yet reproduce `gmul4`'s four-way interleaving.
 
 ## 9. Remaining gap (honest)
 
-* Only the GHASH multiply is generated. AES-256-CTR, the counter schedule, the
-  bitslicing transposes and the block loop are still hand-written C.
-* The composite-op lowering (§6 item 2) is tested, not proved.
-* The generated multiply is slower, so it is not the default.
-* The 8-block bitslicing transpose (24 shuffles + tree) was not generated this
-  phase; it is the natural next component because it exercises `Oshuffle`.
+Generated and proved so far: the **AES S-box** (P20, shipped) and the **GHASH
+multiply** (P19, opt-in). Everything else in `wasi/nmsimd/kernel.c` is still
+hand-written C:
+
+* `transpose8` (SWAR bit transpose), `byte_transpose` (24-shuffle byte
+  transpose) and `slices_to_blocks` (the four-level block reassembly). The
+  permutation identities are already proved in `NmSimd.v` (`tp8`,
+  `v_transpose8*`); generating them needs per-lane shifts `Oshl k`/`Oshr k`
+  (k = 7/14/28), which the printer currently lowers only for k = 1.
+* `aes_batch` — the 14-round bitsliced batch (ShiftRows as one shuffle per
+  slice, the MixColumns xor/xtime network, the round-key XOR). This needs a
+  `Repeat 14` body plus a data-independent `If` for the last round (no
+  MixColumns), and a per-round body proof (the "one generic lemma, per-kernel
+  obligations are computation" pattern already gives `prepeat_sound`).
+* `counter_group`, `nonce_bases` and the CTR block loop in `nm_ctr_xor`. The
+  counter schedule is already proved in `NmSimd.v` (`inc32_*`,
+  `ctr_schedule_*`); the block loop needs a bounded `While`/`Repeat` over the
+  block count.
+* The GHASH `gmul4` (four-way interleaved multiply), the aggregated state
+  machine (`agg_feed`/`agg_flush`/`agg_leftovers`, length dispatch, partial
+  blocks) and `ghash_strict`/`ghash_agg4`. `gmul4` is the hardest proof (four
+  interleaved chains); the state machine needs data-dependent loops over the
+  two input lengths, i.e. the bounded `While` construct.
+
+The IR extensions these need — `If` (data-independent and data-dependent),
+bounded `While`, per-lane shifts, and a `Repeat`-body correctness witness — are
+the remaining proof-infrastructure work. Until each replacement is proved *and*
+passes the vector set, the hand-written body stays.
+
+The generated GHASH multiply is ~24% slower, so it is not the default; the
+generated S-box has the same instruction count as the hand-written one (the
+four nested `not` gates become four extra `v128.not` ops) and is the shipped
+default because it is generated.

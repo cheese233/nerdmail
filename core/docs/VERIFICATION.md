@@ -484,3 +484,26 @@ it; the full GHASH vector set is run through both the hand-written and the
 generated multiply. What stays trusted is clang's lowering of the intrinsics
 (and the fixed lowering of a few composite ops), not a VST-style proof of C.
 See `docs/KERNELGEN.md`.
+
+## P20 — the AES S-box generated from Coq (whole-kernel generation in progress)
+
+`lib/nmverified/theories/NmSbox.v` (new) proves
+
+```
+sbox_prog_correct : forall x, x < 256 ->
+  run_out8 sbox_prog (sbox_init x) = sbox_expected x
+```
+
+where `NmGen.sbox_prog` is the 115-gate Boyar–Peralta network (a compact gate
+table in `NmGen.v`) and `sbox_expected` comes from an *independent algebraic*
+AES S-box — GF(2^8) inverse (`a^254`) modulo `x^8+x^4+x^3+x+1` followed by the
+affine map `b ↦ b ⊕ rotl(b,1..4) ⊕ 0x63`. The proof is a `vm_compute` over the
+256 bytes; `Print Assumptions` is *Closed under the global context*. `NmSbox.v`
+is proof-only and **not** extracted, so the algebraic spec's `Nat.lxor`/PeanoNat
+dependency never enters the stdlib-only extracted modules; `check-coq.sh`
+still covers `NmGen.ml` with the same deterministic, freshness and stdlib-only
+checks. `tools/gen_kernel` emits `nm_gen_sbox()` into the committed
+`kernel_gen.h`, `kernel.c` calls it, and the hand-written gate network is
+deleted. The full vector set (S-box sweep + AEAD/Wycheproof/tamper/payload/NMC3)
+passes on the generated-only S-box; the rest of the kernel is still
+hand-written (`docs/KERNELGEN.md` §9).

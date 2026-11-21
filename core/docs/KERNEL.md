@@ -307,6 +307,18 @@ multiply measured ~24% slower, so the hand-written loop stays the shipped
 default (`-DNM_GEN_GHASH` selects the generated path). See `docs/KERNELGEN.md`
 for the model, the IR, the theorem names and the honest remaining gap.
 
+**P20 update — the S-box is generated *and* proved, and the hand-written network
+is deleted.** The 115-gate Boyar–Peralta circuit is now the Coq program
+`NmGen.sbox_prog`; `NmSbox.sbox_prog_correct` proves (`Print Assumptions`:
+closed) that interpreting it equals an independent algebraic AES S-box (GF(2^8)
+inverse + affine map) for all 256 bytes. `tools/gen_kernel` emits
+`nm_gen_sbox()` into `kernel_gen.h` and `kernel.c` calls it; the hand-written
+network is gone. So the S-box — the part this doc called "ordinary C that no
+proof covers" — is now covered: the operation sequence is proved from a
+specification, and only clang's intrinsic lowering is trusted. The transposes,
+`aes_batch`, the counter/CTR loop and the GHASH `gmul4`/state machine remain
+hand-written C; see `docs/KERNELGEN.md` §9 for the exact residual.
+
 ## 10. Building and gating
 
 ```
