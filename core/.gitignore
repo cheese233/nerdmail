@@ -27,6 +27,8 @@ result
 dist/
 wasi/cloudflare/src/nmcore.wasm
 lib/nmverified/Makefile.coq
+lib/nmverified/Makefile.coq.conf
+lib/nmverified/.Makefile.coq.d
 lib/nmverified/.extract/
 lib/nmverified/.coqdeps.d
 lib/nmverified/theories/.coqdeps.d

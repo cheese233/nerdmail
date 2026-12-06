@@ -89,13 +89,6 @@ let of_uint64_pair = B.of_u64_pair
 
 let to_uint64_pair = B.to_u64_pair
 
-(* --- lane conversions between [int32]/[int64]/[char] and unsigned [int] --- *)
-
-let unsigned_of_int32 (x : int32) : int =
-  let n = Int32.to_int x in
-  if n < 0 then n + (1 lsl 32) else n
-
-
 module Int64x2 = struct
   type nonrec t = t
 
