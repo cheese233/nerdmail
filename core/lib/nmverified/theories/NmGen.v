@@ -337,6 +337,16 @@ Definition v_add64 (a b : Vec128) : Vec128 :=
   bits 64 ((lane0 a + lane0 b) mod pow2 64) ++
   bits 64 ((lane1 a + lane1 b) mod pow2 64).
 
+Definition lane32 (k : nat) (v : Vec128) : word :=
+  of_bits (firstn 32 (skipn (32 * k) v)).
+
+(** per-lane 32-bit wrapping add ([i32x4.add]) *)
+Definition v_add32 (a b : Vec128) : Vec128 :=
+  bits 32 ((lane32 0 a + lane32 0 b) mod pow2 32) ++
+  bits 32 ((lane32 1 a + lane32 1 b) mod pow2 32) ++
+  bits 32 ((lane32 2 a + lane32 2 b) mod pow2 32) ++
+  bits 32 ((lane32 3 a + lane32 3 b) mod pow2 32).
+
 (** per-lane 64-bit equality ([i64x2.eq]) *)
 Definition v_cmpeq64 (a b : Vec128) : Vec128 :=
   bits 64 (if Nat.eqb (lane0 a) (lane0 b) then ones 64 else 0) ++
@@ -397,18 +407,20 @@ Inductive op : Type :=
 | Oshl (k : nat) | Oshr (k : nat)
 | Oshl64 (k : nat) | Oshr64 (k : nat)
 | Osplat64 | Osplat32
-| Oadd64 | Ocmpeq64
+| Oadd64 | Oadd32 | Ocmpeq64
 | Oshuffle (perm : list nat)
 | Oextract (n : nat)
 | Oinsert (n : nat)
 | Oload (off : nat)
+| Oload_rel (stride disp : nat)
 | Osignmask | Olowmask | Omulx
 | Oimm (v : Vec128).
 
-(** Semantics of an operation on its (evaluated) source registers and the
-    arena [mem : nat -> nat] (byte at an address).  Arity errors are
-    impossible in a well-formed program; the fallbacks keep it total. *)
-Definition op_sem (o : op) (args : list Vec128) (mem : nat -> nat) : Vec128 :=
+(** Semantics of an operation on its (evaluated) source registers, loop index
+    [idx], and the arena [mem : nat -> nat] (byte at an address).  Arity errors
+    are impossible in a well-formed program; the fallbacks keep it total. *)
+Definition op_sem_idx (idx : nat) (o : op) (args : list Vec128)
+  (mem : nat -> nat) : Vec128 :=
   match o, args with
   | Oxor, a :: b :: _ => v_xor a b
   | Oand, a :: b :: _ => v_and a b
@@ -422,18 +434,24 @@ Definition op_sem (o : op) (args : list Vec128) (mem : nat -> nat) : Vec128 :=
   | Osplat64, a :: _ => v_splat64 (lane0 a)
   | Osplat32, a :: _ => v_splat32 (lane0 a)
   | Oadd64, a :: b :: _ => v_add64 a b
+  | Oadd32, a :: b :: _ => v_add32 a b
   | Ocmpeq64, a :: b :: _ => v_cmpeq64 a b
   | Oshuffle perm, a :: b :: _ => v_shuffle perm a b
   | Oextract n, a :: _ => v_extract64 n a
   | Oinsert n, x :: v :: _ => v_insert64 n x v
   | Oload off, _ =>
       concat (map (fun k => bits 8 (mem (off + k))) (seq 0 16))
+  | Oload_rel stride disp, _ =>
+      concat (map (fun k => bits 8 (mem (disp + stride * idx + k))) (seq 0 16))
   | Osignmask, a :: _ => v_signmask a
   | Olowmask, a :: _ => v_lowmask a
   | Omulx, a :: _ => v_mulx a
   | Oimm v, _ => v
   | _, _ => v_zero
   end.
+
+Definition op_sem (o : op) (args : list Vec128) (mem : nat -> nat) : Vec128 :=
+  op_sem_idx 0 o args mem.
 
 Inductive instr : Type :=
 | IA (dst : reg) (o : op) (srcs : list reg)
@@ -442,7 +460,9 @@ Inductive instr : Type :=
 Inductive prog : Type :=
 | pnil
 | pcons (i : instr) (p : prog)
-| prepeat (n : nat) (body : prog).
+| prepeat (n : nat) (body : prog)
+| pseq (p1 p2 : prog)
+| pfor (start count : nat) (body : prog).
 
 Record state : Type := mkState {
   regs : list Vec128;
@@ -462,25 +482,38 @@ Definition store16 (off : nat) (v : Vec128) (m : nat -> nat) : nat -> nat :=
   fun a => if andb (Nat.leb off a) (Nat.ltb a (off + 16))
            then of_bits (byte_at (a - off) v) else m a.
 
-Definition step (i : instr) (st : state) : state :=
+Definition step_idx (idx : nat) (i : instr) (st : state) : state :=
   match i with
   | IA d o srcs =>
-      set_reg d (op_sem o (map (fun r => get_reg r st) srcs) (arena st)) st
+      set_reg d (op_sem_idx idx o (map (fun r => get_reg r st) srcs) (arena st)) st
   | IStore off r =>
       mkState (regs st) (store16 off (get_reg r st) (arena st))
   end.
 
-Fixpoint run (p : prog) (st : state) {struct p} : state :=
+Definition step (i : instr) (st : state) : state :=
+  step_idx 0 i st.
+
+Fixpoint run_idx (idx : nat) (p : prog) (st : state) {struct p} : state :=
   match p with
   | pnil => st
-  | pcons i p' => run p' (step i st)
+  | pcons i p' => run_idx idx p' (step_idx idx i st)
   | prepeat n body =>
       (fix loop (k : nat) (s : state) : state :=
          match k with
          | 0 => s
-         | S k' => loop k' (run body s)
+         | S k' => loop k' (run_idx idx body s)
          end) n st
+  | pseq p1 p2 => run_idx idx p2 (run_idx idx p1 st)
+  | pfor start count body =>
+      (fix loop (cur rem : nat) (s : state) : state :=
+         match rem with
+         | 0 => s
+         | S rem' => loop (S cur) rem' (run_idx cur body s)
+         end) start count st
   end.
+
+Definition run (p : prog) (st : state) : state :=
+  run_idx 0 p st.
 
 Definition run_prog (p : prog) (st : state) : Vec128 :=
   get_reg 0 (run p st).
@@ -517,8 +550,8 @@ Theorem trace_sound : forall (e : comp) (m : state),
 Proof.
   intros e. induction e as [|d o srcs k IH|off r k IH]; intros m; simpl.
   - reflexivity.
-  - rewrite IH. reflexivity.
-  - rewrite IH. reflexivity.
+  - apply IH.
+  - apply IH.
 Qed.
 
 (** Corollary in the [run] / [run_prog] form used by the kernel
@@ -1219,3 +1252,273 @@ Definition transpose8_prog : prog :=
 (** The initial state: register 0 holds the input, the rest are zero. *)
 Definition init1 (v : Vec128) : state :=
   mkState (v :: repeat v_zero 15) (fun _ => 0).
+
+(** ** 11b. Generic lemmas for [pseq], [pfor], and [prog_of_list] *)
+
+Lemma run_idx_pseq : forall idx p1 p2 st,
+  run_idx idx (pseq p1 p2) st = run_idx idx p2 (run_idx idx p1 st).
+Proof. reflexivity. Qed.
+
+Lemma run_pseq : forall p1 p2 st,
+  run (pseq p1 p2) st = run p2 (run p1 st).
+Proof. reflexivity. Qed.
+
+Lemma run_idx_prog_of_list_app : forall idx l1 l2 st,
+  run_idx idx (prog_of_list (l1 ++ l2)) st =
+  run_idx idx (prog_of_list l2) (run_idx idx (prog_of_list l1) st).
+Proof.
+  intros idx l1. induction l1 as [|i tl IH]; intros l2 st; simpl.
+  - reflexivity.
+  - apply IH.
+Qed.
+
+Lemma run_prog_of_list_app : forall l1 l2 st,
+  run (prog_of_list (l1 ++ l2)) st =
+  run (prog_of_list l2) (run (prog_of_list l1) st).
+Proof. intros. apply run_idx_prog_of_list_app. Qed.
+
+Lemma run_idx_pfor_zero : forall idx start body st,
+  run_idx idx (pfor start 0 body) st = st.
+Proof. reflexivity. Qed.
+
+Lemma run_idx_pfor_succ : forall idx start count body st,
+  run_idx idx (pfor start (S count) body) st =
+  run_idx idx (pfor (S start) count body) (run_idx start body st).
+Proof. reflexivity. Qed.
+
+(** ** 12. Byte transpose and slice-to-block reassembly (proved in NmS2b.v)
+
+    The 24-shuffle [byte_transpose] network and the 32-shuffle
+    [reassemble_blocks] network that sandwich the 8 [transpose8] calls in
+    [slices_to_blocks].  Registers 0..7 carry the 8 input vectors and receive
+    the 8 output vectors; registers 8..23 are temporaries. *)
+
+Definition sh_lo : list nat :=
+  [0; 16; 1; 17; 2; 18; 3; 19; 4; 20; 5; 21; 6; 22; 7; 23].
+Definition sh_hi : list nat :=
+  [8; 24; 9; 25; 10; 26; 11; 27; 12; 28; 13; 29; 14; 30; 15; 31].
+Definition sh_w0 : list nat :=
+  [0; 1; 16; 17; 2; 3; 18; 19; 4; 5; 20; 21; 6; 7; 22; 23].
+Definition sh_w1 : list nat :=
+  [8; 9; 24; 25; 10; 11; 26; 27; 12; 13; 28; 29; 14; 15; 30; 31].
+Definition sh_d0 : list nat :=
+  [0; 1; 2; 3; 16; 17; 18; 19; 4; 5; 6; 7; 20; 21; 22; 23].
+Definition sh_d1 : list nat :=
+  [8; 9; 10; 11; 24; 25; 26; 27; 12; 13; 14; 15; 28; 29; 30; 31].
+Definition sh_int : list nat :=
+  [0; 8; 1; 9; 2; 10; 3; 11; 4; 12; 5; 13; 6; 14; 7; 15].
+Definition sh_q0 : list nat :=
+  [0; 1; 2; 3; 4; 5; 6; 7; 16; 17; 18; 19; 20; 21; 22; 23].
+Definition sh_q1 : list nat :=
+  [8; 9; 10; 11; 12; 13; 14; 15; 24; 25; 26; 27; 28; 29; 30; 31].
+
+Definition byte_transpose_instrs : list instr := [
+  IA 8  (Oshuffle sh_lo) [0; 1];
+  IA 9  (Oshuffle sh_lo) [2; 3];
+  IA 10 (Oshuffle sh_lo) [4; 5];
+  IA 11 (Oshuffle sh_lo) [6; 7];
+  IA 12 (Oshuffle sh_hi) [0; 1];
+  IA 13 (Oshuffle sh_hi) [2; 3];
+  IA 14 (Oshuffle sh_hi) [4; 5];
+  IA 15 (Oshuffle sh_hi) [6; 7];
+  IA 16 (Oshuffle sh_w0) [8; 9];
+  IA 17 (Oshuffle sh_w1) [8; 9];
+  IA 18 (Oshuffle sh_w0) [10; 11];
+  IA 19 (Oshuffle sh_w1) [10; 11];
+  IA 20 (Oshuffle sh_w0) [12; 13];
+  IA 21 (Oshuffle sh_w1) [12; 13];
+  IA 22 (Oshuffle sh_w0) [14; 15];
+  IA 23 (Oshuffle sh_w1) [14; 15];
+  IA 0  (Oshuffle sh_d0) [16; 18];
+  IA 1  (Oshuffle sh_d1) [16; 18];
+  IA 2  (Oshuffle sh_d0) [17; 19];
+  IA 3  (Oshuffle sh_d1) [17; 19];
+  IA 4  (Oshuffle sh_d0) [20; 22];
+  IA 5  (Oshuffle sh_d1) [20; 22];
+  IA 6  (Oshuffle sh_d0) [21; 23];
+  IA 7  (Oshuffle sh_d1) [21; 23]
+].
+
+Definition byte_transpose_prog : prog := prog_of_list byte_transpose_instrs.
+
+Definition reassemble_blocks_instrs : list instr := [
+  IA 0  (Oshuffle sh_int) [0; 0];
+  IA 1  (Oshuffle sh_int) [1; 1];
+  IA 2  (Oshuffle sh_int) [2; 2];
+  IA 3  (Oshuffle sh_int) [3; 3];
+  IA 4  (Oshuffle sh_int) [4; 4];
+  IA 5  (Oshuffle sh_int) [5; 5];
+  IA 6  (Oshuffle sh_int) [6; 6];
+  IA 7  (Oshuffle sh_int) [7; 7];
+  IA 8  (Oshuffle sh_w0)  [0; 1];
+  IA 9  (Oshuffle sh_w1)  [0; 1];
+  IA 10 (Oshuffle sh_w0)  [2; 3];
+  IA 11 (Oshuffle sh_w1)  [2; 3];
+  IA 12 (Oshuffle sh_w0)  [4; 5];
+  IA 13 (Oshuffle sh_w1)  [4; 5];
+  IA 14 (Oshuffle sh_w0)  [6; 7];
+  IA 15 (Oshuffle sh_w1)  [6; 7];
+  IA 16 (Oshuffle sh_d0)  [8; 10];
+  IA 17 (Oshuffle sh_d1)  [8; 10];
+  IA 18 (Oshuffle sh_d0)  [9; 11];
+  IA 19 (Oshuffle sh_d1)  [9; 11];
+  IA 20 (Oshuffle sh_d0)  [12; 14];
+  IA 21 (Oshuffle sh_d1)  [12; 14];
+  IA 22 (Oshuffle sh_d0)  [13; 15];
+  IA 23 (Oshuffle sh_d1)  [13; 15];
+  IA 0  (Oshuffle sh_q0)  [16; 20];
+  IA 1  (Oshuffle sh_q1)  [16; 20];
+  IA 2  (Oshuffle sh_q0)  [17; 21];
+  IA 3  (Oshuffle sh_q1)  [17; 21];
+  IA 4  (Oshuffle sh_q0)  [18; 22];
+  IA 5  (Oshuffle sh_q1)  [18; 22];
+  IA 6  (Oshuffle sh_q0)  [19; 23];
+  IA 7  (Oshuffle sh_q1)  [19; 23]
+].
+
+Definition reassemble_blocks_prog : prog := prog_of_list reassemble_blocks_instrs.
+
+(** ** 13. AES-256 8-block bitsliced round function (proved in NmAes.v)
+
+    ShiftRows, MixColumns, AddRoundKey (loaded from the 1920-byte bitsliced
+    round-key blob in the arena), and the complete 14-round [aes_batch_prog].
+    Registers 0..7 hold the eight bit-planes; registers 8..118 are temporaries
+    (shared with [sbox_prog]). *)
+
+Definition sh_shr : list nat :=
+  [0; 5; 10; 15; 4; 9; 14; 3; 8; 13; 2; 7; 12; 1; 6; 11].
+Definition sh_rot1 : list nat :=
+  [1; 2; 3; 0; 5; 6; 7; 4; 9; 10; 11; 8; 13; 14; 15; 12].
+Definition sh_rot2 : list nat :=
+  [2; 3; 0; 1; 6; 7; 4; 5; 10; 11; 8; 9; 14; 15; 12; 13].
+Definition sh_rot3 : list nat :=
+  [3; 0; 1; 2; 7; 4; 5; 6; 11; 8; 9; 10; 15; 12; 13; 14].
+
+Definition shiftrows_instrs : list instr :=
+  map (fun b => IA b (Oshuffle sh_shr) [b; b]) (seq 0 8).
+
+Definition shiftrows_prog : prog := prog_of_list shiftrows_instrs.
+
+Definition mc_slice_instrs (b : nat) : list instr := [
+  IA 24 (Oshuffle sh_rot1) [b; b];
+  IA 25 (Oshuffle sh_rot2) [b; b];
+  IA 26 (Oshuffle sh_rot3) [b; b];
+  IA 27 Oxor [24; 25];
+  IA 27 Oxor [27; 26];
+  IA (8 + b)  Oxor [b; 27];
+  IA (16 + b) Oxor [b; 24]
+].
+
+Definition mixcolumns_instrs : list instr :=
+  concat (map mc_slice_instrs (seq 0 8)) ++ [
+    IA 25 Oxor [16; 23];
+    IA 27 Oxor [18; 23];
+    IA 28 Oxor [19; 23];
+    IA 0 Oxor [0; 8];  IA 0 Oxor [0; 23];
+    IA 1 Oxor [1; 9];  IA 1 Oxor [1; 25];
+    IA 2 Oxor [2; 10]; IA 2 Oxor [2; 17];
+    IA 3 Oxor [3; 11]; IA 3 Oxor [3; 27];
+    IA 4 Oxor [4; 12]; IA 4 Oxor [4; 28];
+    IA 5 Oxor [5; 13]; IA 5 Oxor [5; 20];
+    IA 6 Oxor [6; 14]; IA 6 Oxor [6; 21];
+    IA 7 Oxor [7; 15]; IA 7 Oxor [7; 22]
+  ].
+
+Definition mixcolumns_prog : prog := prog_of_list mixcolumns_instrs.
+
+Definition add_rk_instrs (stride disp : nat) : list instr :=
+  concat (map (fun b => [
+    IA 8 (Oload_rel stride (disp + 16 * b)) [];
+    IA b Oxor [b; 8]
+  ]) (seq 0 8)).
+
+Definition add_rk_prog (stride disp : nat) : prog :=
+  prog_of_list (add_rk_instrs stride disp).
+
+Definition aes_batch_prog : prog :=
+  pseq (add_rk_prog 0 0)
+    (pseq (pfor 1 13
+            (pseq sbox_prog
+              (pseq shiftrows_prog
+                (pseq mixcolumns_prog (add_rk_prog 128 0)))))
+          (pseq sbox_prog
+            (pseq shiftrows_prog (add_rk_prog 0 1792)))).
+
+(** ** 14. Counter group generation (proved in NmCtr.v)
+
+    Given [bases[0..7]] in registers 0..7 and [splat32(c0)] in register 8,
+    produces the 8 bitsliced counter blocks for [c0..c0+7] in registers 0..7.
+    Uses [tp8_instrs_at] (relocated [transpose8_prog]) and pure [v128] shuffles
+    — no scalar lane extraction. *)
+
+Definition tp8_instrs_at (r_v r_t r_m r_s r_x : reg) (k : nat) (M : Vec128)
+  : list instr :=
+  [ IA r_m (Oimm M) [];
+    IA r_t (Oshr64 k) [r_v];
+    IA r_t Oxor [r_v; r_t];
+    IA r_t Oand [r_t; r_m];
+    IA r_s (Oshl64 k) [r_t];
+    IA r_x Oxor [r_v; r_t];
+    IA r_v Oxor [r_x; r_s] ].
+
+Definition tp8_at (r_v r_t r_m r_s r_x : reg) : list instr :=
+  tp8_instrs_at r_v r_t r_m r_s r_x 7 tp8_M1 ++
+  tp8_instrs_at r_v r_t r_m r_s r_x 14 tp8_M2 ++
+  tp8_instrs_at r_v r_t r_m r_s r_x 28 tp8_M3.
+
+Definition ctr_off_lo : Vec128 :=
+  mk128 [0; 0; 0; 0; 1; 0; 0; 0; 2; 0; 0; 0; 3; 0; 0; 0].
+Definition ctr_off_hi : Vec128 :=
+  mk128 [4; 0; 0; 0; 5; 0; 0; 0; 6; 0; 0; 0; 7; 0; 0; 0].
+
+Definition sh_ctr_p1 : list nat :=
+  [3; 7; 11; 15; 19; 23; 27; 31; 2; 6; 10; 14; 18; 22; 26; 30].
+Definition sh_ctr_p2 : list nat :=
+  [1; 5; 9; 13; 17; 21; 25; 29; 0; 4; 8; 12; 16; 20; 24; 28].
+
+Definition sh_splice_ctr (k : nat) : list nat :=
+  [0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11;
+   16 + 4 * k; 17 + 4 * k; 18 + 4 * k; 19 + 4 * k].
+
+Definition counter_group_instrs : list instr :=
+  [ IA 9  (Oimm ctr_off_lo) [];
+    IA 10 (Oimm ctr_off_hi) [];
+    IA 11 Oadd32 [8; 9];
+    IA 12 Oadd32 [8; 10];
+    IA 13 (Oshuffle sh_ctr_p1) [11; 12];
+    IA 14 (Oshuffle sh_ctr_p2) [11; 12] ] ++
+  tp8_at 13 15 16 17 18 ++
+  tp8_at 14 15 16 17 18 ++
+  [ IA 15 (Oshuffle sh_int) [13; 13];
+    IA 16 (Oshuffle sh_int) [14; 14];
+    IA 17 (Oshuffle sh_w0)  [15; 16];
+    IA 18 (Oshuffle sh_w1)  [15; 16];
+    IA 0  (Oshuffle (sh_splice_ctr 0)) [0; 17];
+    IA 1  (Oshuffle (sh_splice_ctr 1)) [1; 17];
+    IA 2  (Oshuffle (sh_splice_ctr 2)) [2; 17];
+    IA 3  (Oshuffle (sh_splice_ctr 3)) [3; 17];
+    IA 4  (Oshuffle (sh_splice_ctr 0)) [4; 18];
+    IA 5  (Oshuffle (sh_splice_ctr 1)) [5; 18];
+    IA 6  (Oshuffle (sh_splice_ctr 2)) [6; 18];
+    IA 7  (Oshuffle (sh_splice_ctr 3)) [7; 18] ].
+
+Definition counter_group_prog : prog := prog_of_list counter_group_instrs.
+
+(** ** 15. Four-way interleaved GHASH multiply (proved in NmGmul4.v)
+
+    Four independent instances of [ghash_body] in one [Repeat 128] loop, on
+    disjoint 5-register banks: bank [j] uses registers [5*j + 0..4] for
+    [(Z_j, V_j, X_j, mask_j, tmp_j)].  Outputs land in registers 0, 5, 10, 15. *)
+
+Definition ghash_body_at (base : nat) : list instr :=
+  [ IA (base + 3) Osignmask [base + 2];
+    IA (base + 4) Oand [base + 1; base + 3];
+    IA (base + 0) Oxor [base + 0; base + 4];
+    IA (base + 1) Omulx [base + 1];
+    IA (base + 2) (Oshl 1) [base + 2] ].
+
+Definition gmul4_body : prog :=
+  prog_of_list (ghash_body_at 0 ++ ghash_body_at 5 ++
+                ghash_body_at 10 ++ ghash_body_at 15).
+
+Definition gmul4_prog : prog := prepeat 128 gmul4_body.

@@ -73,7 +73,7 @@ Proof.
   unfold reverse16_prog.
   rewrite run_prog_nonempty by apply init1_ne.
   rewrite get_reg0_init1.
-  cbn [op_sem].
+  cbn [op_sem op_sem_idx].
   unfold v_shuffle, v_byte_reverse.
   erewrite map_ext_in
     with (f := fun p => byte_at p (v ++ v)) (g := fun p => byte_at p v).

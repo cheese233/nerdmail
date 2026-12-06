@@ -26,7 +26,7 @@ subject starts with `core: P<N> —` (find it with `git log --oneline --grep="co
 | P18 — C SIMD kernel, WAT reduced to ABI glue | done | `wasi/nmsimd/kernel.c` (new) is the whole algorithm in C — the 8-block canonical Käsper–Schwabe batch (115-gate Boyar–Peralta SubBytes written once, one `i8x16.shuffle` per slice for ShiftRows, the xor/xtime MixColumns, 14 looped rounds), the counter schedule, the 24-shuffle byte transpose + four-level block reassembly, GHASH strict **and** a four-block aggregated `nm_ghash_agg4`, and the S-box oracle `nm_subword4` — compiled by `clang --target=wasm32 -O3 -msimd128 -nostdlib -Wl,--no-entry -Wl,--import-memory -Wl,--allow-undefined` (457 v128 instructions, 11,148 B, one imported memory, no GC types, no data segments); `wasi/nmsimd/nmsimd.wat` is **290 lines / 42 exports of ABI glue only** (7 `caml_nmbuf_*` GC↔arena loops, 2 kernel call-throughs, 27 one-instruction `caml_nmsimd_v128_*`, 6 `caml_nmsimd_abi_*`) — the `$bytes` CTR/GHASH bodies, the S-box circuit and every transpose are deleted, and `scripts/build-nmsimd-kernel.sh` fails the build if `aes|ghash|sbox|round|transpose|shuffle|gmul|ctr` survives in the shim's code (comments and strings stripped) or if any `i8x16.shuffle` appears; `Nmsimd.ctr_xor`/`ghash` stage through the arena for every size (C cannot read a GC array) and `Nmsimd.ghash_agg4` is the opt-in second GHASH; `Aes_gcm.arena_threshold` 4096 → **0** (measured: the whole-message path wins 1.03–1.08x at every size); the memory rule is enforced and proved by probe 17 (kernel owns `env.memory`, shim imports the same one and declares none → one memory instance, two aliasing import entries); Dockerfile gains `clang lld` (18.1.3) as its own layer; `docs/KERNEL.md` + SIMD/NMSIMD/AEAD/BUDGET/WASI/README rewritten — including the plain statement that the project is no longer pure OCaml; same-host 1 MiB vs P16: CTR 87.7→**125.2**, GHASH 31.9→**37.9** (agg4 **58.6**), seal 24.19→**30.31**, open 23.49→**30.74**, `profile seal` 24.62→**30.32** MiB/s, and 8 MiB seal 24.57→**30.76**; artifacts `228,852 B` / `241,954 B`; seal-only audit PASS |
 
 | P19 — generate (part of) the C SIMD kernel from Coq, with a soundness proof | done | `lib/nmverified/theories/NmGen.v` — `v128` = 16 bytes as a little-endian bit list, every used intrinsic a plain function (no axioms); IR with `dst <- op srcs` and `Repeat`; generic `trace_sound`; `ghash_prog_correct` against independent polynomial `ghash_spec` (`Print Assumptions`: closed); `tools/gen_kernel` + `scripts/gen-kernel.sh` print `NmGen.ghash_prog` into committed `wasi/nmsimd/kernel_gen.h` (included by `kernel.c`), with `build-nmsimd-kernel.sh` regenerating and diffing it; both hand and generated GHASH pass the full vector set; generated ~24% slower so hand stays default (`-DNM_GEN_GHASH` selects generated); `docs/KERNELGEN.md` records model/IR/theorems/op→intrinsic table/trust boundary/remaining gap |
-| P20 — generate the whole C SIMD kernel from Coq; delete hand-written bodies | in progress (round 5/5) | **Round 1:** Generated + proved the AES S-box. `lib/nmverified/theories/NmSbox.v`: `sbox_prog_correct : forall x, x < 256 -> run_out8 sbox_prog (sbox_init x) = sbox_expected x`, against an independent algebraic S-box (GF(2^8) inverse + AES affine map); `Print Assumptions` reports closed, no axioms. The gate network is a compact table in `NmGen.v` (`sbox_gates`/`build_comp`/`sbox_prog`); `tools/gen_kernel` now also prints `nm_gen_sbox()` into `kernel_gen.h`, and `kernel.c` calls it — the hand-written ~120-line Boyar-Peralta network and its xor/and/not macros are deleted. **Round 2:** Generated + proved the v128 byte reversal `reverse16`. `NmGen.reverse16_prog` (one `i8x16.shuffle`, perm `[15;…;0]`); `lib/nmverified/theories/NmRev.v` proves `reverse16_prog_correct : forall v, wf128 v -> run_prog reverse16_prog (init1 v) = v_byte_reverse v` against the independent index spec (byte `i` = byte `15-i`), `Print Assumptions` closed, no axioms; `tools/gen_kernel` prints `nm_gen_reverse16()`, the hand-written shuffle is deleted and both GHASH call sites use it. check-coq green (deterministic extraction), full v128 vector set + seal-only audit + wasi-smoke pass, throughput unchanged (GHASH strict 38.15, seal 28.7–30.8 MiB/s). **Round 3:** Made the P19 generated GHASH multiply the shipped default: deleted the `#ifdef NM_GEN_GHASH`, the hand-written 128-iteration loop in `gmul`, and the switch from `build-nmsimd-kernel.sh`/`check-nmsimd-v128.sh`, so `gmul` is a one-line `nm_ghash_mul_gen()` call and the kernel has a single generated-only build. Full `in-container.sh check` green (Coq gate; full v128 vector set on the generated-only build; seal-only audit; wasi-smoke). Measured honestly (no hand-written fast path kept): isolated `P18 ghash` strict 37.6 → 29.8 MiB/s at 1 MiB (~21% slower); end-to-end GHASH strict 37.9 → 36.8, seal 30.4 → 26.8, profile seal 30.4 → 26.5 MiB/s. **Still hand-written (residual):** `transpose8`/`byte_transpose`/`slices_to_blocks`, `aes_batch` (14 rounds), `counter_group` + the CTR block loop, and the GHASH `gmul4`/aggregation state machine — with `NmGen`'s IR needing `If`/bounded-`While`, per-lane shifts and `Repeat` semantics extended before they can be generated. Intermediate commits are `P20 wip`; the final `core: P20 —` commit is pending. |
+| P20 — generate the whole C SIMD kernel from Coq; delete hand-written bodies | done | All eight SIMD/crypto components of `wasi/nmsimd/kernel.c` are now generated from Coq programs proved equal to independent specifications (zero axioms, `Print Assumptions` closed): AES S-box (`NmSbox.v`), v128 byte reversal (`NmRev.v`), 8x8 bit transpose (`NmTp8.v`), 24+32-shuffle byte transpose & block reassembly (`NmS2b.v`), 14-round FIPS 197 AES-256 batch (`NmAes.v`), pure-`v128` 8-block GCM counter schedule (`NmCtr.v`), GHASH field multiply (`NmGen.v`), and 4-way interleaved GHASH multiply (`NmGmul4.v`). `NmGen.v` IR gained `Oadd32`, `Oload_rel`, `pseq`, and `pfor`; `tools/gen_kernel` emits `wasi/nmsimd/kernel_gen.h` (46,699 B, 1,160 lines); all hand-written SIMD/crypto bodies are deleted from `kernel.c` (only linear-memory I/O plumbing and outer buffer-length loops remain). `kernel.wasm` 10,846 B (583 `v128` instructions), `nmsimd.wasm` 14,249 B (`3ed9d4ea…`), `nmcore.wasm` 228,848 B (`49fe61ea…`), `nmkem.wasm` 241,950 B (`cca0c3a8…`), export-table hash `ceb98ca4…`. Measured 1 MiB: CTR 127.6–128.5, GHASH strict 37.8–38.4 (`P18 ghash` strict 30.2–30.6, `agg4` 31.7–32.1), arena seal 31.0–31.2, `profile seal` 30.8–31.1 MiB/s. Full gate green twice (`nerdmail-work` + pristine `nerdmail-work-p20`); `docs/KERNELGEN.md` updated. |
 
 ## Independent final verification (lead agent, 2026-11-16)
 
@@ -53,32 +53,34 @@ trailer, and no commit touched a path outside `core/`.
 
 ## Final state
 
-All phases P0–P19 are done; **P20 is in progress** (round 5/5 — the AES S-box,
-the v128 byte reversal `reverse16`, and the GHASH field multiply are now
-generated from Coq and proved, all shipped as the default;
-the rest of the kernel is still hand-written).
+All phases P0–P20 are **done**. Every SIMD/crypto component of `wasi/nmsimd/kernel.c`
+is generated from a Coq-proved program (`NmGen`, `NmSbox`, `NmRev`, `NmTp8`,
+`NmS2b`, `NmAes`, `NmCtr`, `NmGmul4`) and shipped as the default, with all
+hand-written SIMD/crypto bodies deleted.
 
 The deliverable is:
 
 * **Libraries**: `nmverified`, `nmsimd`, `nmbuf`, `nmcbor`, `nmcore`,
   `nmproto`, `nmabi` (pure OCaml, no C stubs, no FFI, no `Unix` inside the
-  libraries), plus — since P18 — **one C file**, `wasi/nmsimd/kernel.c`, which
-  holds the SIMD kernels and is compiled to wasm32 by clang.  `nmsimd` ships the proved scalar backend by default; the
-  native `fast` and the `v128` backends are selected with `NMSIMD_BACKEND`,
-  and `nmbuf`'s matching store with `NMBUF_BACKEND` (`v128` in the shipped
-  artifacts, `Bytes` natively).
+  libraries), plus — since P18/P20 — **one C file**, `wasi/nmsimd/kernel.c`
+  (linear-memory I/O plumbing and outer buffer-length loops) including the
+  Coq-generated `wasi/nmsimd/kernel_gen.h`, compiled to wasm32 by clang.
+  `nmsimd` ships the proved scalar backend by default; the native `fast` and
+  the `v128` backends are selected with `NMSIMD_BACKEND`, and `nmbuf`'s
+  matching store with `NMBUF_BACKEND` (`v128` in the shipped artifacts, `Bytes`
+  natively).
 * **Verified core**: Coq proofs + checked-in extraction for time, permissions,
-  certificates, Padmé, the NMC3 nonce schedule, mKEM grouping, log invariants
-  and the 128-bit SIMD primitives; `scripts/check-coq.sh` enforces
-  determinism/freshness and no `Admitted`.
+  certificates, Padmé, the NMC3 nonce schedule, mKEM grouping, log invariants,
+  the 128-bit SIMD primitives, and all eight generated SIMD/crypto kernels;
+  `scripts/check-coq.sh` enforces determinism/freshness and no `Admitted`.
 * **Artifacts** (built, not committed): `dist/nmcore.wasm` (seal-only,
-  228,852 B, sha256 `684174ec5c22cf9255f01b187bdb9bc68e2780ae3f251aca857d3d510d244b95`) and `dist/nmkem.wasm` (full, 241,954 B,
-  sha256 `66ebb9a0f15315a987f744006fb120dcc4ab0f908415ea81c3c48dd57a5caf8b`).
+  228,848 B, sha256 `49fe61eac1989c3ba897c2d99993cb43eb806926ddb6180bf7a46bd51efa3195`) and `dist/nmkem.wasm` (full, 241,950 B,
+  sha256 `cca0c3a84f38d7a4abd021de2777228246eb67d1f762f4339a99bbc335f9c8bb`).
   Imports: the ten `wasi_snapshot_preview1` functions listed in docs/WASI.md §3
   (`clock_time_get` is the P12 `bench` clock); the arena imports the
   artifact's own memory, which the merge resolves (no new import).
   Exports: exactly `_start` and `memory`.  `dist/nmcore.exports.sha256` holds the
-  §4 export-table hash (`af05460d…` in P16).
+  §4 export-table hash (`ceb98ca4…` in P20).
 * **Gates**: `scripts/in-container.sh check` (Coq + extraction + build + the
   alcotest suites incl. `test_nmbuf`, the `nmsimd` selftest + the integration
   flow + seal-only audit + the wasm `check-nmsimd-v128.sh`/`wasi-smoke.sh`),
@@ -106,6 +108,31 @@ Append a short paragraph per round: what was attempted, what landed, what was
 deferred to a later phase. Newest first.
 
 ### P20 (generate the whole C SIMD kernel from Coq; delete the hand-written bodies)
+- **Final round — `byte_transpose`/`slices_to_blocks`, `aes_batch`, `counter_group`, and `gmul4`.**
+  Extended `NmGen.v` with `Oadd32`, `Oload_rel`, `pseq`, `pfor`, and indexed
+  execution `run_idx` (plus generic composition/loop lemmas), and added the
+  four remaining programs and proof-only theories — all axiom-free (`Print
+  Assumptions`: *Closed under the global context*):
+  `NmS2b.v` (`byte_transpose_prog_correct`, `reassemble_blocks_prog_correct`,
+  `slices_to_blocks_correct`), `NmAes.v` (`shiftrows_stage_correct`,
+  `mixcolumns_stage_correct`, `aes_batch_prog_correct` against an independent
+  FIPS 197 AES-256 spec), `NmCtr.v` (`counter_group_prog_correct` for the
+  pure-`v128` 8-block GCM counter schedule), and `NmGmul4.v`
+  (`gmul4_prog_correct` for the 4-way interleaved GHASH multiply). Extended
+  `tools/gen_kernel/gen_kernel.ml` to emit `nm_gen_byte_transpose()`,
+  `nm_gen_reassemble_blocks()`, `nm_gen_slices_to_blocks()`, `nm_gen_aes_batch()`,
+  `nm_gen_counter_group()`, and `nm_gen_gmul4()` into `wasi/nmsimd/kernel_gen.h`
+  (46,699 B, 1,160 lines), and deleted all remaining hand-written SIMD/crypto
+  bodies from `wasi/nmsimd/kernel.c`. Full `in-container.sh check` passed twice
+  (`nerdmail-work` and pristine `nerdmail-work-p20`): Coq gate green,
+  deterministic extraction, `kernel.wasm` 10,846 B (583 `v128` instructions),
+  `nmsimd.wasm` 14,249 B (`3ed9d4ea…`), `nmcore.wasm` 228,848 B (`49fe61ea…`),
+  `nmkem.wasm` 241,950 B (`cca0c3a8…`), export-table hash `ceb98ca4…`,
+  `SELFTEST-OK`, `P18-CHECK-OK`, `wasi-smoke: PASS`, `cloudflare-shim: PASS`.
+  Honest 1 MiB numbers: CTR 127.6–128.5, GHASH strict 37.8–38.4 (`P18 ghash`
+  strict 30.2–30.6, `agg4` 31.7–32.1), arena seal 31.0–31.2, `profile seal`
+  30.8–31.1 MiB/s (`agg4` drops from hand-written ~58.6 to ~31.7–32.1 MiB/s
+  because `gmul4` now runs the proved `v128` multiply loop). P20 marked `done`.
 - **Round 1 — the AES S-box.** Wrote the 115-gate Boyar–Peralta network as a
   compact `(dst, op, srcs)` table `NmGen.sbox_gates` (with `build_comp`/`trace`
   to a `prog`), and proved in `lib/nmverified/theories/NmSbox.v` that its

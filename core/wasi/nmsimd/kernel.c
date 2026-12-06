@@ -64,12 +64,10 @@
  */
 
 #include <wasm_simd128.h>
-#include "kernel_gen.h" /* GENERATED from NmGen.ghash_prog (docs/KERNELGEN.md) */
+#include "kernel_gen.h" /* GENERATED from Coq (NmGen, docs/KERNELGEN.md) */
 
 typedef unsigned u32;
 typedef unsigned long long u64;
-
-#define RH 0xE100000000000000ull /* GHASH reduction polynomial, high word */
 
 /* Every arena access goes through an inttoptr of the offset.
  *
@@ -86,15 +84,12 @@ static inline const unsigned char *cmem(u32 off) {
 }
 
 static inline v128_t vxor(v128_t a, v128_t b) { return wasm_v128_xor(a, b); }
-static inline v128_t vand(v128_t a, v128_t b) { return wasm_v128_and(a, b); }
-static inline v128_t vnot(v128_t a) { return wasm_v128_not(a); }
 
 /* a v128 from its two 64-bit halves (lane 0 = the low half) */
 static inline v128_t mk(u64 lo, u64 hi) {
   return wasm_i64x2_make((long long)lo, (long long)hi);
 }
 static inline u64 lane0(v128_t v) { return (u64)wasm_i64x2_extract_lane(v, 0); }
-static inline u64 lane1(v128_t v) { return (u64)wasm_i64x2_extract_lane(v, 1); }
 
 static inline v128_t load16(u32 off) {
   return wasm_v128_load((const void *)cmem(off));
@@ -121,16 +116,13 @@ u32 nm_arena_init(u32 pages) {
 }
 
 /* ------------------------------------------------------------------ */
-/* The 8x8 bit-matrix transpose (NmSimd.v §13)                        */
+/* The 8x8 bit-matrix transpose (NmSimd.v §13): GENERATED             */
 /* ------------------------------------------------------------------ */
 /* Bit 8*i+j of the result is bit 8*j+i of the input, on both 64-bit lanes
- * at once.  It is an involution and is used in both directions.
- * GENERATED: nm_gen_transpose8() from NmGen.transpose8_prog, proved equal to
- * the two-lane permutation NmTp8.v_tp8x2 (NmSimd.v_transpose8 on each lane)
- * by NmTp8.transpose8_prog_correct.  The hand-written three-mask SWAR body is
- * deleted; this wrapper only renames the generated function for the callers
- * below (it has no algorithm of its own). */
-static inline v128_t transpose8(v128_t v) { return nm_gen_transpose8(v); }
+ * at once.  GENERATED: nm_gen_transpose8() from NmGen.transpose8_prog, proved
+ * equal to the two-lane permutation NmTp8.v_tp8x2 (NmSimd.v_transpose8 on each
+ * lane) by NmTp8.transpose8_prog_correct, and called directly by the generated
+ * nm_gen_slices_to_blocks() and nm_gen_counter_group(). */
 
 /* byte 15-i of the result is byte i of v (GHASH's big-endian convention).
  * GENERATED: nm_gen_reverse16() from NmGen.reverse16_prog, proved equal to the
@@ -148,53 +140,15 @@ static inline v128_t transpose8(v128_t v) { return nm_gen_transpose8(v); }
  * by tools/gen_kernel (docs/KERNELGEN.md). */
 
 /* ------------------------------------------------------------------ */
-/* The 8-block AES-256 round function                                 */
+/* The 8-block AES-256 round function: GENERATED, not hand-written    */
 /* ------------------------------------------------------------------ */
-/* ShiftRows: byte 4*c+r <- byte 4*((c+r) mod 4)+r, one shuffle per slice. */
-#define SHR(v) \
-  wasm_i8x16_shuffle((v), (v), 0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11)
-/* MixColumns: the three per-column rotations, then the xor/xtime network. */
-#define ROT1(v) \
-  wasm_i8x16_shuffle((v), (v), 1, 2, 3, 0, 5, 6, 7, 4, 9, 10, 11, 8, 13, 14, 15, 12)
-#define ROT2(v) \
-  wasm_i8x16_shuffle((v), (v), 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13)
-#define ROT3(v) \
-  wasm_i8x16_shuffle((v), (v), 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14)
-
-/* st[0..8) holds the input slices and receives the ciphertext slices;
- * rk_off is the 1920-byte bitsliced round-key blob (15 x 8 x 16), which
- * stays in linear memory - each slice is one v128.load.  This is the whole
- * cipher: init key, 14 looped rounds (the last has no MixColumns). */
+/* GENERATED: nm_gen_aes_batch() from NmGen.aes_batch_prog (14 rounds of
+ * SubBytes + ShiftRows + MixColumns + AddRoundKey over 8 parallel blocks),
+ * proved equal to FIPS 197 AES-256 by NmAes.aes_batch_prog_correct
+ * (docs/KERNELGEN.md).  The hand-written ShiftRows/MixColumns/round loop
+ * is deleted. */
 static void aes_batch(u32 rk_off, v128_t st[8]) {
-  v128_t v[8];
-  for (u32 b = 0; b < 8; b++) v[b] = vxor(st[b], load16(rk_off + 16u * b));
-  for (u32 round = 1; round <= 14; round++) {
-    nm_gen_sbox(v);
-    for (u32 b = 0; b < 8; b++) v[b] = SHR(v[b]);
-    if (round < 14) {
-      v128_t t[8], u[8], w[8];
-      for (u32 b = 0; b < 8; b++) {
-        v128_t r0 = ROT1(v[b]), r1 = ROT2(v[b]), r2 = ROT3(v[b]);
-        t[b] = vxor(v[b], vxor(vxor(r0, r1), r2));
-        u[b] = vxor(v[b], r0);
-      }
-      /* xtime across the bit planes: w0=u7, w1=u0^u7, w2=u1, w3=u2^u7,
-       * w4=u3^u7, w5=u4, w6=u5, w7=u6 (slices are bit planes, so there is
-       * no per-byte carry). */
-      w[0] = u[7];
-      w[1] = vxor(u[0], u[7]);
-      w[2] = u[1];
-      w[3] = vxor(u[2], u[7]);
-      w[4] = vxor(u[3], u[7]);
-      w[5] = u[4];
-      w[6] = u[5];
-      w[7] = u[6];
-      for (u32 b = 0; b < 8; b++) v[b] = vxor(vxor(v[b], t[b]), w[b]);
-    }
-    for (u32 b = 0; b < 8; b++)
-      v[b] = vxor(v[b], load16(rk_off + 16u * (round * 8u + b)));
-  }
-  for (u32 b = 0; b < 8; b++) st[b] = v[b];
+  nm_gen_aes_batch(rk_off, st);
 }
 
 /* ------------------------------------------------------------------ */
@@ -213,91 +167,22 @@ static void nonce_bases(const unsigned char *iv, v128_t bases[8]) {
   for (u32 b = 0; b < 8; b++) bases[b] = wasm_v128_load(mb[b]);
 }
 
-/* The counter bytes (12..15 of each block, big-endian) for counters c0..c0+7.
- * Two shuffles gather the 16 counter bytes into two v128 (lane 0 = byte 12,
- * lane 1 = byte 13, then 14/15) and one transpose8 each turns the
- * block-index bits into slice order; the masks land in slice bytes 12..15,
- * the positions J0 reserves for the counter. */
+/* GENERATED: nm_gen_counter_group() from NmGen.counter_group_prog, proved
+ * equal to the 8-block GCM counter schedule by NmCtr.counter_group_prog_correct
+ * (docs/KERNELGEN.md).  The hand-written counter gather is deleted. */
 static void counter_group(const v128_t bases[8], u32 c0, v128_t st[8]) {
-  v128_t cL = wasm_i32x4_add(wasm_i32x4_splat((int)c0),
-                             wasm_i32x4_make(0, 1, 2, 3));
-  v128_t cH = wasm_i32x4_add(wasm_i32x4_splat((int)c0),
-                             wasm_i32x4_make(4, 5, 6, 7));
-  v128_t p1 = wasm_i8x16_shuffle(cL, cH, 3, 7, 11, 15, 19, 23, 27, 31, 2, 6, 10,
-                                 14, 18, 22, 26, 30);
-  v128_t p2 = wasm_i8x16_shuffle(cL, cH, 1, 5, 9, 13, 17, 21, 25, 29, 0, 4, 8,
-                                 12, 16, 20, 24, 28);
-  v128_t t1 = transpose8(p1), t2 = transpose8(p2);
-  u64 tl1 = lane0(t1), th1 = lane1(t1), tl2 = lane0(t2), th2 = lane1(t2);
-  for (u32 b = 0; b < 8; b++) {
-    u64 x = (((tl1 >> (8u * b)) & 0xFF) << 32) |
-            (((th1 >> (8u * b)) & 0xFF) << 40) |
-            (((tl2 >> (8u * b)) & 0xFF) << 48) |
-            (((th2 >> (8u * b)) & 0xFF) << 56);
-    st[b] = wasm_v128_or(bases[b], mk(0, x));
-  }
+  nm_gen_counter_group(bases, c0, st);
 }
 
 /* ------------------------------------------------------------------ */
-/* Ciphertext slices -> per-block bytes                               */
+/* Ciphertext slices -> per-block bytes: GENERATED, not hand-written  */
 /* ------------------------------------------------------------------ */
-/* The 24-shuffle byte transpose below is the inverse of the counter gather's
- * byte order: afterwards o[k] holds, in its low half, column k and, in its
- * high half, column k+1 of the 8x16 byte matrix.  Each column word then needs
- * the 8x8 *bit* transpose (the same SWAR identity), and a four-level
- * 2-source shuffle tree at 2, 4, 8 and 16 bytes reassembles the per-block
- * 16-byte registers. */
-#define SH_LO(a, b) \
-  wasm_i8x16_shuffle((a), (b), 0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23)
-#define SH_HI(a, b) \
-  wasm_i8x16_shuffle((a), (b), 8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31)
-#define SH_W0(a, b) \
-  wasm_i8x16_shuffle((a), (b), 0, 1, 16, 17, 2, 3, 18, 19, 4, 5, 20, 21, 6, 7, 22, 23)
-#define SH_W1(a, b) \
-  wasm_i8x16_shuffle((a), (b), 8, 9, 24, 25, 10, 11, 26, 27, 12, 13, 28, 29, 14, 15, 30, 31)
-#define SH_D0(a, b) \
-  wasm_i8x16_shuffle((a), (b), 0, 1, 2, 3, 16, 17, 18, 19, 4, 5, 6, 7, 20, 21, 22, 23)
-#define SH_D1(a, b) \
-  wasm_i8x16_shuffle((a), (b), 8, 9, 10, 11, 24, 25, 26, 27, 12, 13, 14, 15, 28, 29, 30, 31)
-
-static void byte_transpose(const v128_t a[8], v128_t o[8]) {
-  v128_t t[16];
-  t[0] = SH_LO(a[0], a[1]); t[1] = SH_LO(a[2], a[3]);
-  t[2] = SH_LO(a[4], a[5]); t[3] = SH_LO(a[6], a[7]);
-  t[4] = SH_HI(a[0], a[1]); t[5] = SH_HI(a[2], a[3]);
-  t[6] = SH_HI(a[4], a[5]); t[7] = SH_HI(a[6], a[7]);
-  t[8] = SH_W0(t[0], t[1]); t[9] = SH_W1(t[0], t[1]);
-  t[10] = SH_W0(t[2], t[3]); t[11] = SH_W1(t[2], t[3]);
-  t[12] = SH_W0(t[4], t[5]); t[13] = SH_W1(t[4], t[5]);
-  t[14] = SH_W0(t[6], t[7]); t[15] = SH_W1(t[6], t[7]);
-  o[0] = SH_D0(t[8], t[10]); o[1] = SH_D1(t[8], t[10]);
-  o[2] = SH_D0(t[9], t[11]); o[3] = SH_D1(t[9], t[11]);
-  o[4] = SH_D0(t[12], t[14]); o[5] = SH_D1(t[12], t[14]);
-  o[6] = SH_D0(t[13], t[15]); o[7] = SH_D1(t[13], t[15]);
-}
-
+/* GENERATED: nm_gen_slices_to_blocks() composes nm_gen_byte_transpose,
+ * 8x nm_gen_transpose8, and nm_gen_reassemble_blocks, proved end-to-end by
+ * NmS2b.slices_to_blocks_correct (docs/KERNELGEN.md).  The hand-written
+ * 24-shuffle byte_transpose and 4-level shuffle tree are deleted. */
 static void slices_to_blocks(const v128_t st[8], v128_t out[8]) {
-  v128_t u[8], z[8], w[8], x[8];
-  byte_transpose(st, u);
-  for (u32 i = 0; i < 8; i++) u[i] = transpose8(u[i]);
-  for (u32 i = 0; i < 8; i++)
-    u[i] = wasm_i8x16_shuffle(u[i], u[i], 0, 8, 1, 9, 2, 10, 3, 11, 4, 12, 5, 13,
-                              6, 14, 7, 15);
-  for (u32 p = 0; p < 4; p++) {
-    u32 q = 2u * p;
-    z[q] = SH_W0(u[q], u[q + 1]);
-    z[q + 1] = SH_W1(u[q], u[q + 1]);
-  }
-  x[0] = SH_D0(z[0], z[2]); x[1] = SH_D1(z[0], z[2]);
-  x[2] = SH_D0(z[1], z[3]); x[3] = SH_D1(z[1], z[3]);
-  x[4] = SH_D0(z[4], z[6]); x[5] = SH_D1(z[4], z[6]);
-  x[6] = SH_D0(z[5], z[7]); x[7] = SH_D1(z[5], z[7]);
-  for (u32 p = 0; p < 4; p++) {
-    out[2u * p] = wasm_i8x16_shuffle(x[p], x[p + 4], 0, 1, 2, 3, 4, 5, 6, 7, 16,
-                                     17, 18, 19, 20, 21, 22, 23);
-    out[2u * p + 1] = wasm_i8x16_shuffle(x[p], x[p + 4], 8, 9, 10, 11, 12, 13, 14,
-                                         15, 24, 25, 26, 27, 28, 29, 30, 31);
-  }
+  nm_gen_slices_to_blocks(st, out);
 }
 
 /* Store one group of <= 8 blocks, XORing the source in.  A full block is one
@@ -391,28 +276,12 @@ static v128_t gmul(v128_t x, v128_t y) {
   return nm_ghash_mul_gen(x, y);
 }
 
-/* Four independent multiplies in one loop, so the four dependency chains are
- * interleaved instead of one chain stalling.  out[j] = x[j] * y[j]. */
+/* Four independent multiplies in one loop: GENERATED, not hand-written.
+ * Generated from NmGen.gmul4_prog, proved equal to four independent
+ * NmGen.ghash_spec products by NmGmul4.gmul4_prog_correct (docs/KERNELGEN.md).
+ * The hand-written 4-way loop is deleted. */
 static void gmul4(const v128_t x[4], const v128_t y[4], v128_t out[4]) {
-  v128_t z[4], v[4];
-  u64 xw[4][2];
-  for (u32 j = 0; j < 4; j++) {
-    z[j] = wasm_i64x2_splat(0);
-    v[j] = y[j];
-    xw[j][0] = lane1(x[j]);
-    xw[j][1] = lane0(x[j]);
-  }
-  for (u32 h = 0; h < 2; h++)
-    for (u32 i = 0; i < 64; i++)
-      for (u32 j = 0; j < 4; j++) {
-        u64 m = (u64)((long long)xw[j][h] >> 63);
-        z[j] = vxor(z[j], vand(v[j], wasm_i64x2_splat((long long)m)));
-        xw[j][h] <<= 1;
-        u64 vl = lane0(v[j]), vh = lane1(v[j]);
-        u64 lsb = 0ull - (vl & 1ull);
-        v[j] = mk((vl >> 1) | (vh << 63), (vh >> 1) ^ (RH & lsb));
-      }
-  for (u32 j = 0; j < 4; j++) out[j] = z[j];
+  nm_gen_gmul4(x, y, out);
 }
 
 /* The four-block aggregation state.  Blocks are consumed in order across the

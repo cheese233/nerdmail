@@ -61,6 +61,7 @@ let expr (o : NmGen.op) (srcs : int list) : string =
   | NmGen.Osplat32, [ a ] ->
       Printf.sprintf "wasm_i32x4_splat(wasm_i32x4_extract_lane(%s, 0))" (reg a)
   | NmGen.Oadd64, [ a; b ] -> Printf.sprintf "wasm_i64x2_add(%s, %s)" (reg a) (reg b)
+  | NmGen.Oadd32, [ a; b ] -> Printf.sprintf "wasm_i32x4_add(%s, %s)" (reg a) (reg b)
   | NmGen.Ocmpeq64, [ a; b ] -> Printf.sprintf "wasm_i64x2_eq(%s, %s)" (reg a) (reg b)
   | NmGen.Oshuffle perm, [ a; b ] ->
       Printf.sprintf "wasm_i8x16_shuffle(%s, %s, %s)" (reg a) (reg b)
@@ -72,6 +73,11 @@ let expr (o : NmGen.op) (srcs : int list) : string =
         (reg v) n (reg x)
   | NmGen.Oload off, _ ->
       Printf.sprintf "wasm_v128_load((const void *)(nm_u64)0x%xULL)" off
+  | NmGen.Oload_rel (0, disp), _ ->
+      Printf.sprintf "wasm_v128_load((const void *)(nm_u64)(nm_base + %du))" disp
+  | NmGen.Oload_rel (stride, disp), _ ->
+      Printf.sprintf "wasm_v128_load((const void *)(nm_u64)(nm_base + %du + %du * (unsigned)nm_i))"
+        disp stride
   | NmGen.Osignmask, [ a ] -> Printf.sprintf "nm_gen_signmask(%s)" (reg a)
   | NmGen.Olowmask, [ a ] -> Printf.sprintf "nm_gen_lowmask(%s)" (reg a)
   | NmGen.Omulx, [ a ] -> Printf.sprintf "nm_gen_mulx(%s)" (reg a)
@@ -86,25 +92,37 @@ let max_reg_prog p =
         go rest (List.fold_left (fun m r -> max m r) (max m d) srcs)
     | NmGen.Coq_pcons (NmGen.IStore (_, r), rest) -> go rest (max m r)
     | NmGen.Coq_prepeat (_, body) -> go body m
+    | NmGen.Coq_pseq (p1, p2) -> go p2 (go p1 m)
+    | NmGen.Coq_pfor (_, _, body) -> go body m
   in
   go p 0
 
-(* print instructions of one straight-line block (a body or the whole program) *)
-let emit_instrs buf indent p =
+(* print a program (straight-line, Repeat, Seq, For) *)
+let rec emit_prog buf indent p =
   let pad = String.make indent ' ' in
-  let rec go p =
-    match p with
-    | NmGen.Coq_pnil -> ()
-    | NmGen.Coq_pcons (NmGen.IA (d, o, srcs), rest) ->
-        Buffer.add_string buf (Printf.sprintf "%s%s = %s;\n" pad (reg d) (expr o srcs));
-        go rest
-    | NmGen.Coq_pcons (NmGen.IStore (off, r), rest) ->
-        Buffer.add_string buf
-          (Printf.sprintf "%swasm_v128_store((void *)(nm_u64)0x%xULL, %s);\n" pad off (reg r));
-        go rest
-    | NmGen.Coq_prepeat _ -> die "nested Repeat not supported"
-  in
-  go p
+  match p with
+  | NmGen.Coq_pnil -> ()
+  | NmGen.Coq_pcons (NmGen.IA (d, o, srcs), rest) ->
+      Buffer.add_string buf (Printf.sprintf "%s%s = %s;\n" pad (reg d) (expr o srcs));
+      emit_prog buf indent rest
+  | NmGen.Coq_pcons (NmGen.IStore (off, r), rest) ->
+      Buffer.add_string buf
+        (Printf.sprintf "%swasm_v128_store((void *)(nm_u64)0x%xULL, %s);\n" pad off (reg r));
+      emit_prog buf indent rest
+  | NmGen.Coq_prepeat (n, body) ->
+      Buffer.add_string buf (Printf.sprintf "%sfor (int nm_it = 0; nm_it < %d; ++nm_it) {\n" pad n);
+      emit_prog buf (indent + 2) body;
+      Buffer.add_string buf (Printf.sprintf "%s}\n" pad)
+  | NmGen.Coq_pseq (p1, p2) ->
+      emit_prog buf indent p1;
+      emit_prog buf indent p2
+  | NmGen.Coq_pfor (start, count, body) ->
+      Buffer.add_string buf
+        (Printf.sprintf "%sfor (int nm_i = %d; nm_i < %d; ++nm_i) {\n" pad start (start + count));
+      emit_prog buf (indent + 2) body;
+      Buffer.add_string buf (Printf.sprintf "%s}\n" pad)
+
+let emit_instrs = emit_prog
 
 let emit (p : NmGen.prog) : string =
   let buf = Buffer.create 4096 in
@@ -231,6 +249,101 @@ let emit (p : NmGen.prog) : string =
   done;
   emit_instrs buf 2 tp;
   Buffer.add_string buf "  return r0;\n}\n\n";
+  (* --- byte_transpose + reassemble_blocks + slices_to_blocks (NmS2b.v) --- *)
+  Buffer.add_string buf
+    "/* nm_gen_byte_transpose(a[8], o[8]): 24-shuffle byte transpose.\n\
+    \   Generated from NmGen.byte_transpose_prog (NmS2b.byte_transpose_prog_correct). */\n";
+  let btp = NmGen.byte_transpose_prog in
+  let maxbt = max_reg_prog btp in
+  Buffer.add_string buf "static inline void nm_gen_byte_transpose(const v128_t a[8], v128_t o[8]) {\n";
+  for i = 0 to maxbt do
+    if i < 8 then Buffer.add_string buf (Printf.sprintf "  v128_t r%d = a[%d];\n" i i)
+    else Buffer.add_string buf (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_prog buf 2 btp;
+  for i = 0 to 7 do
+    Buffer.add_string buf (Printf.sprintf "  o[%d] = r%d;\n" i i)
+  done;
+  Buffer.add_string buf "}\n\n";
+  Buffer.add_string buf
+    "/* nm_gen_reassemble_blocks(u[8], out[8]): 32-shuffle block reassembly.\n\
+    \   Generated from NmGen.reassemble_blocks_prog (NmS2b.reassemble_blocks_prog_correct). */\n";
+  let rbp = NmGen.reassemble_blocks_prog in
+  let maxrb = max_reg_prog rbp in
+  Buffer.add_string buf "static inline void nm_gen_reassemble_blocks(const v128_t u[8], v128_t out[8]) {\n";
+  for i = 0 to maxrb do
+    if i < 8 then Buffer.add_string buf (Printf.sprintf "  v128_t r%d = u[%d];\n" i i)
+    else Buffer.add_string buf (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_prog buf 2 rbp;
+  for i = 0 to 7 do
+    Buffer.add_string buf (Printf.sprintf "  out[%d] = r%d;\n" i i)
+  done;
+  Buffer.add_string buf "}\n\n";
+  Buffer.add_string buf
+    "/* nm_gen_slices_to_blocks(st[8], out[8]): end-to-end un-bitslicing.\n\
+    \   Proved by NmS2b.slices_to_blocks_correct. */\n\
+     static inline void nm_gen_slices_to_blocks(const v128_t st[8], v128_t out[8]) {\n\
+    \  v128_t u[8];\n\
+    \  nm_gen_byte_transpose(st, u);\n\
+    \  for (int i = 0; i < 8; ++i) u[i] = nm_gen_transpose8(u[i]);\n\
+    \  nm_gen_reassemble_blocks(u, out);\n\
+     }\n\n";
+  (* --- AES-256 8-block batch (NmGen.aes_batch_prog, proved in NmAes.v) --- *)
+  Buffer.add_string buf
+    "/* nm_gen_aes_batch(rk_off, st[8]): 14-round bitsliced AES-256 over 8 blocks.\n\
+    \   Generated from NmGen.aes_batch_prog (NmAes.aes_batch_prog_correct). */\n";
+  let ap = NmGen.aes_batch_prog in
+  let maxa = max_reg_prog ap in
+  Buffer.add_string buf "static inline void nm_gen_aes_batch(unsigned nm_base, v128_t st[8]) {\n";
+  for i = 0 to maxa do
+    if i < 8 then Buffer.add_string buf (Printf.sprintf "  v128_t r%d = st[%d];\n" i i)
+    else Buffer.add_string buf (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_prog buf 2 ap;
+  for i = 0 to 7 do
+    Buffer.add_string buf (Printf.sprintf "  st[%d] = r%d;\n" i i)
+  done;
+  Buffer.add_string buf "}\n\n";
+  (* --- counter_group (NmGen.counter_group_prog, proved in NmCtr.v) --- *)
+  Buffer.add_string buf
+    "/* nm_gen_counter_group(bases[8], c0, st[8]): 8 bitsliced GCM counter blocks.\n\
+    \   Generated from NmGen.counter_group_prog (NmCtr.counter_group_prog_correct). */\n";
+  let cp = NmGen.counter_group_prog in
+  let maxc = max_reg_prog cp in
+  Buffer.add_string buf
+    "static inline void nm_gen_counter_group(const v128_t bases[8], unsigned c0, v128_t st[8]) {\n";
+  for i = 0 to maxc do
+    if i < 8 then Buffer.add_string buf (Printf.sprintf "  v128_t r%d = bases[%d];\n" i i)
+    else if i = 8 then Buffer.add_string buf "  v128_t r8 = wasm_i32x4_splat((int)c0);\n"
+    else Buffer.add_string buf (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_prog buf 2 cp;
+  for i = 0 to 7 do
+    Buffer.add_string buf (Printf.sprintf "  st[%d] = r%d;\n" i i)
+  done;
+  Buffer.add_string buf "}\n\n";
+  (* --- gmul4 (NmGen.gmul4_prog, proved in NmGmul4.v) --- *)
+  Buffer.add_string buf
+    "/* nm_gen_gmul4(x[4], y[4], out[4]): 4-way interleaved GHASH multiply.\n\
+    \   Generated from NmGen.gmul4_prog (NmGmul4.gmul4_prog_correct). */\n";
+  let g4p = NmGen.gmul4_prog in
+  let maxg4 = max_reg_prog g4p in
+  Buffer.add_string buf
+    "static inline void nm_gen_gmul4(const v128_t x[4], const v128_t y[4], v128_t out[4]) {\n";
+  for i = 0 to maxg4 do
+    if i = 1 then Buffer.add_string buf "  v128_t r1 = y[0];\n"
+    else if i = 2 then Buffer.add_string buf "  v128_t r2 = x[0];\n"
+    else if i = 6 then Buffer.add_string buf "  v128_t r6 = y[1];\n"
+    else if i = 7 then Buffer.add_string buf "  v128_t r7 = x[1];\n"
+    else if i = 11 then Buffer.add_string buf "  v128_t r11 = y[2];\n"
+    else if i = 12 then Buffer.add_string buf "  v128_t r12 = x[2];\n"
+    else if i = 16 then Buffer.add_string buf "  v128_t r16 = y[3];\n"
+    else if i = 17 then Buffer.add_string buf "  v128_t r17 = x[3];\n"
+    else Buffer.add_string buf (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_prog buf 2 g4p;
+  Buffer.add_string buf "  out[0] = r0;\n  out[1] = r5;\n  out[2] = r10;\n  out[3] = r15;\n}\n\n";
   Buffer.add_string buf "#endif /* NM_KERNEL_GEN_H */\n";
   Buffer.contents buf
 

@@ -26,4 +26,8 @@ theories/NmGen.v
 theories/NmSbox.v
 theories/NmRev.v
 theories/NmTp8.v
+theories/NmS2b.v
+theories/NmAes.v
+theories/NmCtr.v
+theories/NmGmul4.v
 theories/NmExtract.v

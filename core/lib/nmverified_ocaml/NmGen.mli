@@ -49,6 +49,10 @@ val v_shr64 : int -> coq_Vec128 -> coq_Vec128
 
 val v_add64 : coq_Vec128 -> coq_Vec128 -> coq_Vec128
 
+val lane32 : int -> coq_Vec128 -> word
+
+val v_add32 : coq_Vec128 -> coq_Vec128 -> coq_Vec128
+
 val v_cmpeq64 : coq_Vec128 -> coq_Vec128 -> coq_Vec128
 
 val v_extract64 : int -> coq_Vec128 -> coq_Vec128
@@ -88,11 +92,13 @@ type op =
 | Osplat64
 | Osplat32
 | Oadd64
+| Oadd32
 | Ocmpeq64
 | Oshuffle of int list
 | Oextract of int
 | Oinsert of int
 | Oload of int
+| Oload_rel of int * int
 | Osignmask
 | Olowmask
 | Omulx
@@ -100,15 +106,17 @@ type op =
 
 val op_rect :
   'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> (int ->
-  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list -> 'a1) ->
-  (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 ->
-  (coq_Vec128 -> 'a1) -> op -> 'a1
+  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list ->
+  'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> int -> 'a1)
+  -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1) -> op -> 'a1
 
 val op_rec :
   'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> (int ->
-  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list -> 'a1) ->
-  (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 ->
-  (coq_Vec128 -> 'a1) -> op -> 'a1
+  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list ->
+  'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> int -> 'a1)
+  -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1) -> op -> 'a1
+
+val op_sem_idx : int -> op -> coq_Vec128 list -> (int -> int) -> coq_Vec128
 
 val op_sem : op -> coq_Vec128 list -> (int -> int) -> coq_Vec128
 
@@ -126,14 +134,18 @@ type prog =
 | Coq_pnil
 | Coq_pcons of instr * prog
 | Coq_prepeat of int * prog
+| Coq_pseq of prog * prog
+| Coq_pfor of int * int * prog
 
 val prog_rect :
-  'a1 -> (instr -> prog -> 'a1 -> 'a1) -> (int -> prog -> 'a1 -> 'a1) -> prog
-  -> 'a1
+  'a1 -> (instr -> prog -> 'a1 -> 'a1) -> (int -> prog -> 'a1 -> 'a1) ->
+  (prog -> 'a1 -> prog -> 'a1 -> 'a1) -> (int -> int -> prog -> 'a1 -> 'a1)
+  -> prog -> 'a1
 
 val prog_rec :
-  'a1 -> (instr -> prog -> 'a1 -> 'a1) -> (int -> prog -> 'a1 -> 'a1) -> prog
-  -> 'a1
+  'a1 -> (instr -> prog -> 'a1 -> 'a1) -> (int -> prog -> 'a1 -> 'a1) ->
+  (prog -> 'a1 -> prog -> 'a1 -> 'a1) -> (int -> int -> prog -> 'a1 -> 'a1)
+  -> prog -> 'a1
 
 type state = { regs : coq_Vec128 list; arena : (int -> int) }
 
@@ -149,7 +161,11 @@ val set_reg : reg -> coq_Vec128 -> state -> state
 
 val store16 : int -> coq_Vec128 -> (int -> int) -> int -> int
 
+val step_idx : int -> instr -> state -> state
+
 val step : instr -> state -> state
+
+val run_idx : int -> prog -> state -> state
 
 val run : prog -> state -> state
 
@@ -225,3 +241,78 @@ val tp8_stage : int -> coq_Vec128 -> prog
 val transpose8_prog : prog
 
 val init1 : coq_Vec128 -> state
+
+val sh_lo : int list
+
+val sh_hi : int list
+
+val sh_w0 : int list
+
+val sh_w1 : int list
+
+val sh_d0 : int list
+
+val sh_d1 : int list
+
+val sh_int : int list
+
+val sh_q0 : int list
+
+val sh_q1 : int list
+
+val byte_transpose_instrs : instr list
+
+val byte_transpose_prog : prog
+
+val reassemble_blocks_instrs : instr list
+
+val reassemble_blocks_prog : prog
+
+val sh_shr : int list
+
+val sh_rot1 : int list
+
+val sh_rot2 : int list
+
+val sh_rot3 : int list
+
+val shiftrows_instrs : instr list
+
+val shiftrows_prog : prog
+
+val mc_slice_instrs : int -> instr list
+
+val mixcolumns_instrs : instr list
+
+val mixcolumns_prog : prog
+
+val add_rk_instrs : int -> int -> instr list
+
+val add_rk_prog : int -> int -> prog
+
+val aes_batch_prog : prog
+
+val tp8_instrs_at :
+  reg -> reg -> reg -> reg -> reg -> int -> coq_Vec128 -> instr list
+
+val tp8_at : reg -> reg -> reg -> reg -> reg -> instr list
+
+val ctr_off_lo : coq_Vec128
+
+val ctr_off_hi : coq_Vec128
+
+val sh_ctr_p1 : int list
+
+val sh_ctr_p2 : int list
+
+val sh_splice_ctr : int -> int list
+
+val counter_group_instrs : instr list
+
+val counter_group_prog : prog
+
+val ghash_body_at : int -> instr list
+
+val gmul4_body : prog
+
+val gmul4_prog : prog

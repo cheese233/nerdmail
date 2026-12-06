@@ -397,17 +397,14 @@ Lemma run_list_length_regs : forall l st,
 Proof.
   intros l. induction l as [|i t IH]; intros st; simpl.
   - reflexivity.
-  - rewrite IH. apply length_regs_step.
+  - change (length (regs (run (prog_of_list t) (step i st))) = length (regs st)).
+    rewrite IH. apply length_regs_step.
 Qed.
 
 Lemma run_prog_of_list_app : forall l1 l2 st,
   run (prog_of_list (l1 ++ l2)) st =
   run (prog_of_list l2) (run (prog_of_list l1) st).
-Proof.
-  intros l1. induction l1 as [|i t IH]; intros l2 st; simpl.
-  - reflexivity.
-  - simpl. rewrite IH. reflexivity.
-Qed.
+Proof. intros. apply NmGen.run_prog_of_list_app. Qed.
 
 Lemma init1_len : forall v, length (regs (init1 v)) = 16.
 Proof. intros v. unfold init1. cbn. reflexivity. Qed.

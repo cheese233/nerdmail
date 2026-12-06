@@ -3,7 +3,7 @@
 An implementation of the **NerdMail Crypto Core v3** framework specified in
 [`../docs/CRYPTO-CORE.md`](../docs/CRYPTO-CORE.md): OCaml for everything it can
 express, C for the SIMD kernels, WebAssembly as the deployment target.  All
-phases (P0–P18) are complete; this repository is the deliverable.
+phases (P0–P20) are complete; this repository is the deliverable.
 
 ```
 lib/nmverified/        Coq model (theories/) + extraction project
@@ -17,8 +17,8 @@ lib/nmcbor/            deterministic CBOR
 lib/nmproto/           NMC3, certificates, grants, Merkle, evidence,
                        checkpoints, request auth, log
 lib/nmabi/             NMCA v3 ABI: seal/full profiles, handle table
-wasi/nmsimd/           kernel.c (the SIMD algorithm) + kernel_gen.h (GHASH multiply, AES S-box, byte reversal and 8x8 transpose generated from Coq) + nmsimd.wat (ABI glue)
-tools/gen_kernel/      OCaml printer: extracted NmGen programs (GHASH multiply, AES S-box, byte reversal, transpose8) -> kernel_gen.h
+wasi/nmsimd/           kernel.c (arena/buffer I/O plumbing) + kernel_gen.h (all 8 SIMD/crypto kernels generated from Coq) + nmsimd.wat (ABI glue)
+tools/gen_kernel/      OCaml printer: extracted NmGen programs -> kernel_gen.h
 wasi/nmcore_worker/    seal-only WASI command  -> dist/nmcore.wasm
 wasi/nmkem/            client full-profile KEM -> dist/nmkem.wasm
 wasi/cloudflare/       Cloudflare Worker shim + wrangler config
@@ -46,7 +46,7 @@ docs/                  architecture, spec map, verification, ABI, WASI, ...
 | **P16 `nmbuf` + arena kernels** | `lib/nmbuf`: a handle on a byte range, `Bytes`-backed natively and a linear-memory arena in the v128 build, one first-fit/coalescing allocator with magic+generation headers; `wasi/nmsimd/nmsimd.wat` gains the `caml_nmbuf_*` glue and arena variants of both bulk kernels that read/write with `v128.load`/`v128.store` (including the slice→block transposes); `Aes_gcm` uses the arena above a measured 4 KiB threshold, one message-sized `blit_in`/`blit_out` per seal/open; same-host A/B vs P15: seal **+5.0 %**, open +4.5 %, `profile seal` **+9.2 %** at 1 MiB (seal +6.0 % at 8 MiB), CTR/GHASH flat; the arena pays 4.3 ms/MiB of staging and wins only because it is amortised over CTR + GHASH |
 | **P18 C SIMD kernel** | the algorithm moved from hand-written WAT to `wasi/nmsimd/kernel.c` (clang → wasm32 `-msimd128`), merged with a 290-line ABI shim into one runtime module; the WAT now contains **no AES, no GHASH, no transposition** (enforced by a grep gate); GHASH gained an opt-in four-block aggregated variant (1.5x, still table-free, not the default); same-host 1 MiB: CTR 88→**125**, GHASH 32→**38**, seal 24→**30.3**, open 23→**30.7**, `profile seal` 25→**30.3** MiB/s; `docs/KERNEL.md` states plainly that the project is no longer pure OCaml and what that costs the trust argument |
 | **P19 generate the GHASH kernel from Coq** | `lib/nmverified/theories/NmGen.v`: a `v128` model (16 bytes as a little-endian bit list, every intrinsic a plain function), a shallow register IR with `Repeat`, a generic `trace_sound`, and `ghash_prog_correct` against an independent polynomial `ghash_spec` (`Print Assumptions`: closed); `tools/gen_kernel` prints the proven GHASH multiply into the committed `wasi/nmsimd/kernel_gen.h` (included by `kernel.c`), with the build regenerating and diffing it; both hand and generated GHASH pass the full vector set, generated ~24% slower so P19 kept hand as default (`-DNM_GEN_GHASH`; P20 round 3 later deleted both the switch and the hand-written loop); `docs/KERNELGEN.md` records the model/IR/theorems/op→intrinsic table/trust boundary |
-| **P20 generate the whole kernel from Coq (in progress, round 5/5)** | the AES S-box, the v128 byte reversal `reverse16` and the 8x8 bit transpose `transpose8` are now generated and proved: `NmGen.sbox_prog` (the 115-gate Boyar–Peralta network as a compact table) with `NmSbox.sbox_prog_correct` equal to an independent algebraic AES S-box (GF(2^8) inverse + affine map, all 256 bytes), `NmGen.reverse16_prog` (one `i8x16.shuffle`) with `NmRev.reverse16_prog_correct` equal to the index spec `v_byte_reverse`, and `NmGen.transpose8_prog` (three `tp8_stage`s over per-lane `Oshl64`/`Oshr64` + `Oimm` masks) with `NmTp8.swar64_eq` and `NmTp8.transpose8_prog_correct : run_prog transpose8_prog (init1 v) = v_tp8x2 v` (`Print Assumptions` closed for all); `tools/gen_kernel` emits `nm_gen_sbox()`, `nm_gen_reverse16()` and `nm_gen_transpose8()` into `kernel_gen.h`, `kernel.c` calls them and the hand-written network/shuffle/SWAR bodies are deleted; the full v128 vector set passes on the generated S-box and throughput is unchanged on the reverse and transpose. As of round 3 the GHASH field multiply is also generated (`NmGen.ghash_prog`, `ghash_prog_correct`) and is the **shipped default**: the `-DNM_GEN_GHASH` switch and the hand-written 128-iteration loop are deleted, so `kernel.c` has a single generated-only build; it is ~21% slower on the isolated multiply harness (~12% on end-to-end seal), reported in `docs/KERNELGEN.md` §8. Still hand-written: `byte_transpose`/`slices_to_blocks`' shuffle network, `aes_batch`, the counter/CTR loop, and GHASH `gmul4`/aggregation state machine (see `docs/KERNELGEN.md` §9) |
+| **P20 generate the whole kernel from Coq** | all eight SIMD/crypto components of `wasi/nmsimd/kernel.c` are now generated from Coq programs proved equal to independent specifications (`Print Assumptions` closed, no axioms): AES S-box (`NmSbox.v`), v128 byte reversal (`NmRev.v`), 8x8 bit transpose (`NmTp8.v`), 24+32-shuffle byte transpose & block reassembly (`NmS2b.v`), 14-round FIPS 197 AES-256 batch (`NmAes.v`), pure-`v128` 8-block GCM counter schedule (`NmCtr.v`), GHASH field multiply (`NmGen.v`), and 4-way interleaved GHASH multiply (`NmGmul4.v`); `tools/gen_kernel` emits `wasi/nmsimd/kernel_gen.h` (46,699 B, regeneration-diffed by the build), and all hand-written SIMD/crypto bodies are deleted from `kernel.c` (only linear-memory I/O plumbing and outer buffer-length loops remain); 1 MiB CTR 127.6–128.5, GHASH strict 37.8–38.4, arena seal 31.0–31.2, `profile seal` 30.8–31.1 MiB/s (`docs/KERNELGEN.md` §8–§9) |
 | **P15 hand-written SIMD glue** | `wasi/nmsimd/nmsimd.wat` rewritten by hand in the canonical 8-slice layout (SubBytes = one 115-gate network, ShiftRows = one shuffle per slice, MixColumns = xor/xtime, 14 rounds = a loop); `gen_nmsimd.py` deleted (no Python in the build); AES-256 key schedule + 15-round-key bitslicing back in OCaml (`Aes_bs.v128_round_keys`), one bulk CTR call per seal/open including the tail; full AEAD/Wycheproof/NMC3 vector set run inside the wasm artifact and wired into `in-container.sh check`; same-host A/B: CTR +29 %, seal +5.6 %, `profile seal` +10 %, GHASH flat, no column > 5 % down |
 
 The full gate (`in-container.sh check`), the WASI build
@@ -59,8 +59,8 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 228,852 B | `684174ec5c22cf9255f01b187bdb9bc68e2780ae3f251aca857d3d510d244b95` |
-| `dist/nmkem.wasm` — full-profile client KEM | 241,954 B | `66ebb9a0f15315a987f744006fb120dcc4ab0f908415ea81c3c48dd57a5caf8b` |
+| `dist/nmcore.wasm` — seal-only Worker command | 228,848 B | `49fe61eac1989c3ba897c2d99993cb43eb806926ddb6180bf7a46bd51efa3195` |
+| `dist/nmkem.wasm` — full-profile client KEM | 241,950 B | `cca0c3a84f38d7a4abd021de2777228246eb67d1f762f4339a99bbc335f9c8bb` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by
