@@ -397,3 +397,50 @@ u32 nm_subword4(u32 w) {
       res |= ((u32)(lane0(a[p]) >> j) & 1u) << (8u * j + p);
   return res;
 }
+
+/* ------------------------------------------------------------------ */
+/* ChaCha20-CTR XOR (RFC 8439 §2.4): block function GENERATED          */
+/* ------------------------------------------------------------------ */
+/* The 20-round ChaCha20 block function is nm_gen_chacha20_block() from
+ * NmGen.chacha20_block_prog, proved equal to the RFC 8439 scalar spec by
+ * NmChaCha.chacha20_block_prog_correct.  Only linear-memory I/O plumbing and
+ * the outer block counter loop live here. */
+static inline u32 load_le32(const unsigned char *p) {
+  return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
+}
+
+__attribute__((export_name("nm_chacha20_xor")))
+void nm_chacha20_xor(u32 key_off, u32 nonce_off, u32 counter,
+                     u32 src_off, u32 dst_off, u32 len) {
+  const unsigned char *np = cmem(nonce_off);
+  v128_t init[4];
+  init[0] = wasm_i32x4_make(0x61707865, 0x3320646e, 0x79622d32, 0x6b206574);
+  init[1] = load16(key_off);
+  init[2] = load16(key_off + 16u);
+  init[3] = wasm_i32x4_make((int)counter, (int)load_le32(np),
+                            (int)load_le32(np + 4u), (int)load_le32(np + 8u));
+  u32 pos = 0u;
+  v128_t out[4];
+  while (pos + 64u <= len) {
+    nm_gen_chacha20_block(init, out);
+    store16(dst_off + pos,       vxor(load16(src_off + pos),       out[0]));
+    store16(dst_off + pos + 16u, vxor(load16(src_off + pos + 16u), out[1]));
+    store16(dst_off + pos + 32u, vxor(load16(src_off + pos + 32u), out[2]));
+    store16(dst_off + pos + 48u, vxor(load16(src_off + pos + 48u), out[3]));
+    pos += 64u;
+    counter += 1u;
+    init[3] = wasm_i32x4_replace_lane(init[3], 0, (int)counter);
+  }
+  u32 rem = len - pos;
+  if (rem > 0u) {
+    nm_gen_chacha20_block(init, out);
+    unsigned char ks[64];
+    wasm_v128_store(ks,      out[0]);
+    wasm_v128_store(ks + 16, out[1]);
+    wasm_v128_store(ks + 32, out[2]);
+    wasm_v128_store(ks + 48, out[3]);
+    const unsigned char *sp = cmem(src_off + pos);
+    unsigned char *dp = mem(dst_off + pos);
+    for (u32 i = 0u; i < rem; i++) dp[i] = sp[i] ^ ks[i];
+  }
+}

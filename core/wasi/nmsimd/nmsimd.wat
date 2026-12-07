@@ -61,6 +61,8 @@
     (func $nm_ctr_xor (param i32 i32 i32 i32 i32 i32 i32)))
   (import "kernel" "nm_ghash"
     (func $nm_ghash (param i32 i32 i32 i32 i32 i32 i32)))
+  (import "kernel" "nm_chacha20_xor"
+    (func $nm_chacha20_xor (param i32 i32 i32 i32 i32 i32)))
   (import "kernel" "nm_subword4" (func $nm_subword4 (param i32) (result i32)))
   (func $i31 (param $x (ref eq)) (result i32)   ;; an OCaml int, never Int32_val
     (i31.get_s (ref.cast (ref i31) (local.get $x))))
@@ -165,6 +167,11 @@
       (call $i31 (local.get $aadlen)) (call $i31 (local.get $ct))
       (call $i31 (local.get $ctlen)) (call $i31 (local.get $out))
       (call $i31 (local.get $mode)))
+    (call $v31 (i32.const 0)))
+  (func (export "caml_nmsimd_chacha20_xor_buf") (param $key (ref eq)) (param $nonce (ref eq)) (param $c0 (ref eq)) (param $src (ref eq)) (param $dst (ref eq)) (param $len (ref eq)) (result (ref eq))
+    (call $nm_chacha20_xor (call $i31 (local.get $key)) (call $i31 (local.get $nonce))
+      (call $Int32_val (local.get $c0)) (call $i31 (local.get $src))
+      (call $i31 (local.get $dst)) (call $i31 (local.get $len)))
     (call $v31 (i32.const 0)))
   (func $shuf8 (param $a0 (ref eq)) (param $a1 (ref eq))
         (param $i0 i32) (param $i1 i32) (param $i2 i32) (param $i3 i32)

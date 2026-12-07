@@ -119,7 +119,7 @@ let chacha20_block ~key ~counter ~nonce : string =
   chacha20_block_into init work out;
   Bytes.unsafe_to_string out
 
-let chacha20_xor ~key ~counter ~nonce (data : string) : string =
+let chacha20_xor_scalar ~key ~counter ~nonce (data : string) : string =
   let init = make_state ~key ~counter ~nonce in
   let work = Array.make 16 0l in
   let block = Bytes.create 64 in
@@ -139,6 +139,19 @@ let chacha20_xor ~key ~counter ~nonce (data : string) : string =
   done;
   Bytes.fill block 0 64 '\000';
   Bytes.unsafe_to_string out
+
+let chacha20_xor ~key ~counter ~nonce (data : string) : string =
+  if String.length key <> key_size then
+    invalid_arg "Chacha20_poly1305: key must be 32 bytes";
+  if String.length nonce <> nonce_size then
+    invalid_arg "Chacha20_poly1305: nonce must be 12 bytes";
+  let len = String.length data in
+  if len = 0 then ""
+  else if Nmsimd.bulk_available then (
+    let dst = Bytes.create len in
+    Nmsimd.chacha20_xor ~key ~nonce ~counter ~src:data ~dst ~len;
+    Bytes.unsafe_to_string dst)
+  else chacha20_xor_scalar ~key ~counter ~nonce data
 
 (* ------------------------------------------------------------------ *)
 (* Poly1305 (RFC 8439 §2.5)                                            *)

@@ -799,6 +799,51 @@ let nmc3_roundtrip () =
              if kid = sym_kid then Some (mk 32 (fun i -> 0x90 + i)) else None)
            ~verify))
 
+(* ---- P25: ChaCha20 Coq-generated v128 kernel vs scalar oracle + bench ---- *)
+let chacha20_v128_check () =
+  let module CC = Nmcore.Chacha20_poly1305 in
+  let key242 = hex "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" in
+  let nonce242 = hex "000000000000004a00000000" in
+  let pt242 =
+    "Ladies and Gentlemen of the class of '99: If I could offer you only one \
+     tip for the future, sunscreen would be it."
+  in
+  let want242 =
+    hex
+      ("6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b"
+      ^ "f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8"
+      ^ "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736"
+      ^ "5af90bbf74a35be6b40b8eedf2785e42874d")
+  in
+  check "chacha20-rfc8439-2.4.2"
+    (CC.chacha20_xor ~key:key242 ~counter:1l ~nonce:nonce242 pt242) want242;
+  let key282 = hex "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f" in
+  let nonce282 = hex "070000004041424344454647" in
+  let aad282 = hex "50515253c0c1c2c3c4c5c6c7" in
+  let sealed = CC.seal ~key:key282 ~nonce:nonce282 ~aad:aad282 pt242 in
+  (match CC.open_ ~key:key282 ~nonce:nonce282 ~aad:aad282 sealed with
+   | Ok got -> check "chacha20-rfc8439-2.8.2-open" got pt242
+   | Error `Auth -> incr fails; print_string "FAIL chacha20-2.8.2-open\n");
+  List.iter
+    (fun n ->
+      let pt = mk n (fun i -> (i * 29 + 7) land 0xff) in
+      let got = CC.chacha20_xor ~key:key282 ~counter:7l ~nonce:nonce282 pt in
+      let want = CC.chacha20_xor_scalar ~key:key282 ~counter:7l ~nonce:nonce282 pt in
+      check (Printf.sprintf "chacha20-diff-%d" n) got want)
+    [ 0; 1; 15; 63; 64; 65; 127; 128; 129; 4096 ];
+  let len = 1 lsl 20 in
+  let msg = String.make len 'C' in
+  let t0 = Sys.time () in
+  let _ = CC.chacha20_xor_scalar ~key:key282 ~counter:1l ~nonce:nonce282 msg in
+  let t1 = Sys.time () in
+  let _ = CC.chacha20_xor ~key:key282 ~counter:1l ~nonce:nonce282 msg in
+  let t2 = Sys.time () in
+  let scalar_s = max 1e-6 (t1 -. t0) in
+  let simd_s = max 1e-6 (t2 -. t1) in
+  Printf.printf
+    "P25 chacha20 1 MiB: scalar %.2f MiB/s vs v128 %.2f MiB/s (%.2fx)\n%!"
+    (1.0 /. scalar_s) (1.0 /. simd_s) (scalar_s /. simd_s)
+
 let () =
   Printf.printf "nmsimd backend = %s (bulk = %b)\n%!" Nmsimd.backend_name
     Nmsimd.bulk_available;
@@ -822,6 +867,7 @@ let () =
   ghash_agg4_diff ();
   staging_measurement ();
   ghash_rate_measurement ();
+  chacha20_v128_check ();
   nmc3_roundtrip ();
   arena_stats_clean "suite-end";
   (try

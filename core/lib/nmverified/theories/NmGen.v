@@ -332,6 +332,26 @@ Definition v_shr64 (k : nat) (v : Vec128) : Vec128 :=
   (skipn k (firstn 64 v) ++ repeat false k) ++
   (skipn k (firstn 64 (skipn 64 v)) ++ repeat false k).
 
+(** per-lane 32-bit logical shift left by [k] ([i32x4.shl]) *)
+Definition shl32_lane (k : nat) (l : list bool) : list bool :=
+  repeat false k ++ firstn (32 - k) l.
+
+Definition v_shl32 (k : nat) (v : Vec128) : Vec128 :=
+  shl32_lane k (firstn 32 v) ++
+  shl32_lane k (firstn 32 (skipn 32 v)) ++
+  shl32_lane k (firstn 32 (skipn 64 v)) ++
+  shl32_lane k (firstn 32 (skipn 96 v)).
+
+(** per-lane 32-bit logical shift right by [k] ([i32x4.shr_u]) *)
+Definition shr32_lane (k : nat) (l : list bool) : list bool :=
+  skipn k l ++ repeat false k.
+
+Definition v_shr32 (k : nat) (v : Vec128) : Vec128 :=
+  shr32_lane k (firstn 32 v) ++
+  shr32_lane k (firstn 32 (skipn 32 v)) ++
+  shr32_lane k (firstn 32 (skipn 64 v)) ++
+  shr32_lane k (firstn 32 (skipn 96 v)).
+
 (** per-lane 64-bit wrapping add ([i64x2.add]) *)
 Definition v_add64 (a b : Vec128) : Vec128 :=
   bits 64 ((lane0 a + lane0 b) mod pow2 64) ++
@@ -406,6 +426,7 @@ Inductive op : Type :=
 | Oxor | Oand | Oor | Oandnot | Onot
 | Oshl (k : nat) | Oshr (k : nat)
 | Oshl64 (k : nat) | Oshr64 (k : nat)
+| Oshl32 (k : nat) | Oshr32 (k : nat)
 | Osplat64 | Osplat32
 | Oadd64 | Oadd32 | Ocmpeq64
 | Oshuffle (perm : list nat)
@@ -431,6 +452,8 @@ Definition op_sem_idx (idx : nat) (o : op) (args : list Vec128)
   | Oshr k, a :: _ => v_shr_v k a
   | Oshl64 k, a :: _ => v_shl64 k a
   | Oshr64 k, a :: _ => v_shr64 k a
+  | Oshl32 k, a :: _ => v_shl32 k a
+  | Oshr32 k, a :: _ => v_shr32 k a
   | Osplat64, a :: _ => v_splat64 (lane0 a)
   | Osplat32, a :: _ => v_splat32 (lane0 a)
   | Oadd64, a :: b :: _ => v_add64 a b
@@ -1522,3 +1545,62 @@ Definition gmul4_body : prog :=
                 ghash_body_at 10 ++ ghash_body_at 15).
 
 Definition gmul4_prog : prog := prepeat 128 gmul4_body.
+
+(** ** 16. ChaCha20 20-round v128 block function (RFC 8439 §2.3, proved in NmChaCha.v)
+
+    Four rows of the 4x4 32-bit state live in [r0..r3] (working state) and
+    [r4..r7] (saved initial state); [r8..r9] are temporaries for the 12-bit
+    and 7-bit rotations.  16-bit and 8-bit rotations use a single
+    [i8x16.shuffle].  Outputs land in [r0..r3]. *)
+
+Definition sh_rotl32_16 : list nat :=
+  [2; 3; 0; 1; 6; 7; 4; 5; 10; 11; 8; 9; 14; 15; 12; 13].
+
+Definition sh_rotl32_8 : list nat :=
+  [3; 0; 1; 2; 7; 4; 5; 6; 11; 8; 9; 10; 15; 12; 13; 14].
+
+Definition sh_rot_words1 : list nat :=
+  [4; 5; 6; 7; 8; 9; 10; 11; 12; 13; 14; 15; 0; 1; 2; 3].
+
+Definition sh_rot_words2 : list nat :=
+  [8; 9; 10; 11; 12; 13; 14; 15; 0; 1; 2; 3; 4; 5; 6; 7].
+
+Definition sh_rot_words3 : list nat :=
+  [12; 13; 14; 15; 0; 1; 2; 3; 4; 5; 6; 7; 8; 9; 10; 11].
+
+Definition chacha_qr_instrs : list instr :=
+  [ IA 0 Oadd32 [0; 1];
+    IA 3 Oxor [3; 0];
+    IA 3 (Oshuffle sh_rotl32_16) [3; 3];
+    IA 2 Oadd32 [2; 3];
+    IA 1 Oxor [1; 2];
+    IA 8 (Oshl32 12) [1];
+    IA 9 (Oshr32 20) [1];
+    IA 1 Oor [8; 9];
+    IA 0 Oadd32 [0; 1];
+    IA 3 Oxor [3; 0];
+    IA 3 (Oshuffle sh_rotl32_8) [3; 3];
+    IA 2 Oadd32 [2; 3];
+    IA 1 Oxor [1; 2];
+    IA 8 (Oshl32 7) [1];
+    IA 9 (Oshr32 25) [1];
+    IA 1 Oor [8; 9] ].
+
+Definition chacha_double_round_prog : prog :=
+  prog_of_list (
+    chacha_qr_instrs ++
+    [ IA 1 (Oshuffle sh_rot_words1) [1; 1];
+      IA 2 (Oshuffle sh_rot_words2) [2; 2];
+      IA 3 (Oshuffle sh_rot_words3) [3; 3] ] ++
+    chacha_qr_instrs ++
+    [ IA 1 (Oshuffle sh_rot_words3) [1; 1];
+      IA 2 (Oshuffle sh_rot_words2) [2; 2];
+      IA 3 (Oshuffle sh_rot_words1) [3; 3] ]).
+
+Definition chacha20_block_prog : prog :=
+  pseq (prepeat 10 chacha_double_round_prog)
+       (prog_of_list
+          [ IA 0 Oadd32 [0; 4];
+            IA 1 Oadd32 [1; 5];
+            IA 2 Oadd32 [2; 6];
+            IA 3 Oadd32 [3; 7] ]).

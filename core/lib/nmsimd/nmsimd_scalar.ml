@@ -40,6 +40,12 @@ let ctr_xor_buf ~rk:_ ~iv:_ ~src:_ ~dst:_ ~first_block:_ ~len:_ =
 let ghash_buf ~h:_ ~aad:_ ~ct:_ ~out:_ =
   invalid_arg "Nmsimd.ghash_buf: the v128 arena backend is not compiled in"
 
+let chacha20_xor ~key:_ ~nonce:_ ~counter:_ ~src:_ ~dst:_ ~len:_ =
+  invalid_arg "Nmsimd.chacha20_xor: the v128 backend is not compiled in"
+
+let chacha20_xor_buf ~key:_ ~nonce:_ ~counter:_ ~src:_ ~dst:_ ~len:_ =
+  invalid_arg "Nmsimd.chacha20_xor_buf: the v128 arena backend is not compiled in"
+
 let of_bits (l : bool list) : t =
   if List.length l <> Nmsimd_ref.n128 then
     invalid_arg "Nmsimd.Scalar.of_bits: 128 bits expected";

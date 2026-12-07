@@ -56,6 +56,10 @@ let expr (o : NmGen.op) (srcs : int list) : string =
   | NmGen.Oshr64 k, [ a ] -> Printf.sprintf "wasm_u64x2_shr(%s, %d)" (reg a) k
   | NmGen.Oshl64 _, _ | NmGen.Oshr64 _, _ ->
       die "per-lane 64-bit shift expects exactly one source"
+  | NmGen.Oshl32 k, [ a ] -> Printf.sprintf "wasm_i32x4_shl(%s, %d)" (reg a) k
+  | NmGen.Oshr32 k, [ a ] -> Printf.sprintf "wasm_u32x4_shr(%s, %d)" (reg a) k
+  | NmGen.Oshl32 _, _ | NmGen.Oshr32 _, _ ->
+      die "per-lane 32-bit shift expects exactly one source"
   | NmGen.Osplat64, [ a ] ->
       Printf.sprintf "wasm_i64x2_splat(wasm_i64x2_extract_lane(%s, 0))" (reg a)
   | NmGen.Osplat32, [ a ] ->
@@ -344,6 +348,24 @@ let emit (p : NmGen.prog) : string =
   done;
   emit_prog buf 2 g4p;
   Buffer.add_string buf "  out[0] = r0;\n  out[1] = r5;\n  out[2] = r10;\n  out[3] = r15;\n}\n\n";
+  (* --- ChaCha20 20-round block (NmGen.chacha20_block_prog, proved in NmChaCha.v) --- *)
+  Buffer.add_string buf
+    "/* nm_gen_chacha20_block(init[4], out[4]): 20-round RFC 8439 ChaCha20 block.\n\
+    \   Generated from NmGen.chacha20_block_prog (NmChaCha.chacha20_block_prog_correct). */\n";
+  let ccp = NmGen.chacha20_block_prog in
+  let maxcc = max_reg_prog ccp in
+  Buffer.add_string buf
+    "static inline void nm_gen_chacha20_block(const v128_t init[4], v128_t out[4]) {\n";
+  for i = 0 to maxcc do
+    if i < 4 then Buffer.add_string buf (Printf.sprintf "  v128_t r%d = init[%d];\n" i i)
+    else if i < 8 then Buffer.add_string buf (Printf.sprintf "  v128_t r%d = init[%d];\n" i (i - 4))
+    else Buffer.add_string buf (Printf.sprintf "  v128_t r%d = wasm_i64x2_splat(0);\n" i)
+  done;
+  emit_prog buf 2 ccp;
+  for i = 0 to 3 do
+    Buffer.add_string buf (Printf.sprintf "  out[%d] = r%d;\n" i i)
+  done;
+  Buffer.add_string buf "}\n\n";
   Buffer.add_string buf "#endif /* NM_KERNEL_GEN_H */\n";
   Buffer.contents buf
 

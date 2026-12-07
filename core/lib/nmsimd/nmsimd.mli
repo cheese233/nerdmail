@@ -68,6 +68,24 @@ val ctr_xor :
   first:int32 ->
   len:int ->
   unit
+
+val chacha20_xor :
+  key:string ->
+  nonce:string ->
+  counter:int32 ->
+  src:string ->
+  dst:bytes ->
+  len:int ->
+  unit
+
+val chacha20_xor_buf :
+  key:Nmbuf.t ->
+  nonce:Nmbuf.t ->
+  counter:int32 ->
+  src:Nmbuf.t ->
+  dst:Nmbuf.t ->
+  len:int ->
+  unit
 (** [ctr_xor ~round_keys ~iv ~src ~dst ~first ~len] XORs the AES-256-CTR
     keystream for the counter blocks whose 32-bit counters are [first],
     [first+1], ... into [dst] at offset 0, taking [len] bytes from [src].

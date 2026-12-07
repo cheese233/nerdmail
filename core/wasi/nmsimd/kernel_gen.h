@@ -1157,4 +1157,67 @@ static inline void nm_gen_gmul4(const v128_t x[4], const v128_t y[4], v128_t out
   out[3] = r15;
 }
 
+/* nm_gen_chacha20_block(init[4], out[4]): 20-round RFC 8439 ChaCha20 block.
+   Generated from NmGen.chacha20_block_prog (NmChaCha.chacha20_block_prog_correct). */
+static inline void nm_gen_chacha20_block(const v128_t init[4], v128_t out[4]) {
+  v128_t r0 = init[0];
+  v128_t r1 = init[1];
+  v128_t r2 = init[2];
+  v128_t r3 = init[3];
+  v128_t r4 = init[0];
+  v128_t r5 = init[1];
+  v128_t r6 = init[2];
+  v128_t r7 = init[3];
+  v128_t r8 = wasm_i64x2_splat(0);
+  v128_t r9 = wasm_i64x2_splat(0);
+  for (int nm_it = 0; nm_it < 10; ++nm_it) {
+    r0 = wasm_i32x4_add(r0, r1);
+    r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_i8x16_shuffle(r3, r3, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+    r2 = wasm_i32x4_add(r2, r3);
+    r1 = wasm_v128_xor(r1, r2);
+    r8 = wasm_i32x4_shl(r1, 12);
+    r9 = wasm_u32x4_shr(r1, 20);
+    r1 = wasm_v128_or(r8, r9);
+    r0 = wasm_i32x4_add(r0, r1);
+    r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_i8x16_shuffle(r3, r3, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14);
+    r2 = wasm_i32x4_add(r2, r3);
+    r1 = wasm_v128_xor(r1, r2);
+    r8 = wasm_i32x4_shl(r1, 7);
+    r9 = wasm_u32x4_shr(r1, 25);
+    r1 = wasm_v128_or(r8, r9);
+    r1 = wasm_i8x16_shuffle(r1, r1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3);
+    r2 = wasm_i8x16_shuffle(r2, r2, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7);
+    r3 = wasm_i8x16_shuffle(r3, r3, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    r0 = wasm_i32x4_add(r0, r1);
+    r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_i8x16_shuffle(r3, r3, 2, 3, 0, 1, 6, 7, 4, 5, 10, 11, 8, 9, 14, 15, 12, 13);
+    r2 = wasm_i32x4_add(r2, r3);
+    r1 = wasm_v128_xor(r1, r2);
+    r8 = wasm_i32x4_shl(r1, 12);
+    r9 = wasm_u32x4_shr(r1, 20);
+    r1 = wasm_v128_or(r8, r9);
+    r0 = wasm_i32x4_add(r0, r1);
+    r3 = wasm_v128_xor(r3, r0);
+    r3 = wasm_i8x16_shuffle(r3, r3, 3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10, 15, 12, 13, 14);
+    r2 = wasm_i32x4_add(r2, r3);
+    r1 = wasm_v128_xor(r1, r2);
+    r8 = wasm_i32x4_shl(r1, 7);
+    r9 = wasm_u32x4_shr(r1, 25);
+    r1 = wasm_v128_or(r8, r9);
+    r1 = wasm_i8x16_shuffle(r1, r1, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+    r2 = wasm_i8x16_shuffle(r2, r2, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7);
+    r3 = wasm_i8x16_shuffle(r3, r3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3);
+  }
+  r0 = wasm_i32x4_add(r0, r4);
+  r1 = wasm_i32x4_add(r1, r5);
+  r2 = wasm_i32x4_add(r2, r6);
+  r3 = wasm_i32x4_add(r3, r7);
+  out[0] = r0;
+  out[1] = r1;
+  out[2] = r2;
+  out[3] = r3;
+}
+
 #endif /* NM_KERNEL_GEN_H */

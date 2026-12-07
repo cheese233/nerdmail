@@ -47,6 +47,14 @@ val v_shl64 : int -> coq_Vec128 -> coq_Vec128
 
 val v_shr64 : int -> coq_Vec128 -> coq_Vec128
 
+val shl32_lane : int -> bool list -> bool list
+
+val v_shl32 : int -> coq_Vec128 -> coq_Vec128
+
+val shr32_lane : int -> bool list -> bool list
+
+val v_shr32 : int -> coq_Vec128 -> coq_Vec128
+
 val v_add64 : coq_Vec128 -> coq_Vec128 -> coq_Vec128
 
 val lane32 : int -> coq_Vec128 -> word
@@ -89,6 +97,8 @@ type op =
 | Oshr of int
 | Oshl64 of int
 | Oshr64 of int
+| Oshl32 of int
+| Oshr32 of int
 | Osplat64
 | Osplat32
 | Oadd64
@@ -106,15 +116,17 @@ type op =
 
 val op_rect :
   'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> (int ->
-  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list ->
-  'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> int -> 'a1)
-  -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1) -> op -> 'a1
+  'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1
+  -> 'a1 -> 'a1 -> (int list -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int
+  -> 'a1) -> (int -> int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1)
+  -> op -> 'a1
 
 val op_rec :
   'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int -> 'a1) -> (int -> 'a1) -> (int ->
-  'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> 'a1 -> (int list ->
-  'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> int -> 'a1)
-  -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1) -> op -> 'a1
+  'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> 'a1 -> 'a1 -> 'a1
+  -> 'a1 -> 'a1 -> (int list -> 'a1) -> (int -> 'a1) -> (int -> 'a1) -> (int
+  -> 'a1) -> (int -> int -> 'a1) -> 'a1 -> 'a1 -> 'a1 -> (coq_Vec128 -> 'a1)
+  -> op -> 'a1
 
 val op_sem_idx : int -> op -> coq_Vec128 list -> (int -> int) -> coq_Vec128
 
@@ -316,3 +328,19 @@ val ghash_body_at : int -> instr list
 val gmul4_body : prog
 
 val gmul4_prog : prog
+
+val sh_rotl32_16 : int list
+
+val sh_rotl32_8 : int list
+
+val sh_rot_words1 : int list
+
+val sh_rot_words2 : int list
+
+val sh_rot_words3 : int list
+
+val chacha_qr_instrs : instr list
+
+val chacha_double_round_prog : prog
+
+val chacha20_block_prog : prog

@@ -20,7 +20,11 @@ val chacha20_block : key:string -> counter:int32 -> nonce:string -> string
 
 val chacha20_xor : key:string -> counter:int32 -> nonce:string -> string -> string
 (** [chacha20_xor ~key ~counter ~nonce data] XORs [data] with the ChaCha20
-    keystream starting at [counter] (RFC 8439 §2.4). *)
+    keystream starting at [counter] (RFC 8439 §2.4).  Dispatches to the
+    Coq-generated [v128] SIMD kernel when [Nmsimd.bulk_available] is [true]. *)
+
+val chacha20_xor_scalar : key:string -> counter:int32 -> nonce:string -> string -> string
+(** Pure-OCaml scalar ChaCha20-CTR oracle (used for differential checks). *)
 
 val poly1305 : key:string -> string -> string
 (** [poly1305 ~key msg] computes the 16-byte Poly1305 MAC of [msg] under the

@@ -105,7 +105,7 @@ grep -q '^Memory\[' "$WORK/kernel.dump" &&
 if grep -qE '^Data\[|struct\.new|array\.new|\(type \(struct|\(type \(array' "$WORK/kernel.dump"; then
   fail "the kernel carries data segments or WasmGC types; it must be a plain module"
 fi
-for sym in nm_arena_init nm_ctr_xor nm_ghash nm_subword4; do
+for sym in nm_arena_init nm_ctr_xor nm_ghash nm_chacha20_xor nm_subword4; do
   grep -q "<$sym> -> \"$sym\"" "$WORK/kernel.dump" ||
     fail "the kernel does not export $sym"
 done
@@ -128,7 +128,7 @@ echo "nmsimd.wasm $merged_size B, $mem_imports memory imports, $mem_decls memory
 REQUIRED_EXPORTS=(
   caml_nmbuf_grow caml_nmbuf_memory_bytes caml_nmbuf_get8 caml_nmbuf_set8
   caml_nmbuf_fill caml_nmbuf_blit_in caml_nmbuf_blit_out
-  caml_nmsimd_ctr_xor_buf caml_nmsimd_ghash_buf
+  caml_nmsimd_ctr_xor_buf caml_nmsimd_ghash_buf caml_nmsimd_chacha20_xor_buf
   caml_nmsimd_v128_logand_lo caml_nmsimd_v128_logand_hi
   caml_nmsimd_v128_logor_lo caml_nmsimd_v128_logor_hi
   caml_nmsimd_v128_logxor_lo caml_nmsimd_v128_logxor_hi

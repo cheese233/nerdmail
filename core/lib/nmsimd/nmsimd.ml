@@ -53,6 +53,8 @@ let ghash_agg4 = B.ghash_agg4
 let buf_available = B.buf_available
 let ctr_xor_buf = B.ctr_xor_buf
 let ghash_buf = B.ghash_buf
+let chacha20_xor = B.chacha20_xor
+let chacha20_xor_buf = B.chacha20_xor_buf
 
 let of_bits = B.of_bits
 

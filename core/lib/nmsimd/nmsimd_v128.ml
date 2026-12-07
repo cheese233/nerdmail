@@ -280,6 +280,10 @@ external ctr_xor_buf_stub :
 external ghash_buf_stub : int -> int -> int -> int -> int -> int -> int -> unit =
   "caml_nmsimd_ghash_buf"
 
+external chacha20_xor_buf_stub :
+  int -> int -> int32 -> int -> int -> int -> unit =
+  "caml_nmsimd_chacha20_xor_buf"
+
 let ctr_xor_buf ~rk ~iv ~src ~dst ~first_block ~len =
   if Nmbuf.length rk <> round_keys_size then
     invalid_arg
@@ -378,6 +382,37 @@ let ghash ~h ~aad ~ct ~out = ghash_staged ~mode:0 ~h ~aad ~ct ~out
    still the table-free multiply, so it is still constant time.  Not the
    default: `Aes_gcm.default_ghash` stays [Strict]. *)
 let ghash_agg4 ~h ~aad ~ct ~out = ghash_staged ~mode:1 ~h ~aad ~ct ~out
+
+let chacha20_xor_buf ~key ~nonce ~counter ~src ~dst ~len =
+  if Nmbuf.length key <> 32 then
+    invalid_arg "Nmsimd.chacha20_xor_buf: key must be 32 bytes";
+  if Nmbuf.length nonce <> 12 then
+    invalid_arg "Nmsimd.chacha20_xor_buf: nonce must be 12 bytes";
+  if len < 0 || len > Nmbuf.length src || len > Nmbuf.length dst then
+    invalid_arg "Nmsimd.chacha20_xor_buf: buffer shorter than len";
+  if len > 0 then
+    chacha20_xor_buf_stub (Nmbuf.unsafe_off key) (Nmbuf.unsafe_off nonce)
+      counter (Nmbuf.unsafe_off src) (Nmbuf.unsafe_off dst) len
+
+let chacha20_xor ~key ~nonce ~counter ~src ~dst ~len =
+  if String.length key <> 32 then
+    invalid_arg "Nmsimd.chacha20_xor: key must be 32 bytes";
+  if String.length nonce <> 12 then
+    invalid_arg "Nmsimd.chacha20_xor: nonce must be 12 bytes";
+  if len < 0 || String.length src < len || Bytes.length dst < len then
+    invalid_arg "Nmsimd.chacha20_xor: buffer shorter than len";
+  if len > 0 then begin
+    require_arena "Nmsimd.chacha20_xor";
+    Nmbuf.with_buffers [ 32; 12; len ] (fun bufs ->
+        match bufs with
+        | [ kb; nb; mb ] ->
+            Nmbuf.blit_in kb ~dst_off:0 ~src:(Bytes.of_string key) ~src_off:0 ~len:32;
+            Nmbuf.blit_in nb ~dst_off:0 ~src:(Bytes.of_string nonce) ~src_off:0 ~len:12;
+            Nmbuf.blit_in mb ~dst_off:0 ~src:(Bytes.unsafe_of_string src) ~src_off:0 ~len;
+            chacha20_xor_buf ~key:kb ~nonce:nb ~counter ~src:mb ~dst:mb ~len;
+            Nmbuf.blit_out mb ~src_off:0 ~dst ~dst_off:0 ~len
+        | _ -> assert false)
+  end
 
 (* 32-bit splat as one [i32x4.splat]-shaped value: w = the lane, both halves. *)
 let splat32_i32 (x : int32) : t =
