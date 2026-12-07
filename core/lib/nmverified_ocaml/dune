@@ -13,5 +13,5 @@
  (name nmverified)
  (public_name nmverified)
  (wrapped false)
- (modules NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog Nmsimd_ref NmGen)
+ (modules NmTime NmPerms NmCert NmPad NmNonce NmMkem NmLog Nmsimd_ref NmGen NmLc)
  (flags (:standard -w -a)))

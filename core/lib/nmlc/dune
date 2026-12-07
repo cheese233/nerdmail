@@ -1,0 +1,12 @@
+; Ethereum Beacon Chain Light Client library (docs/CRYPTO-CORE.md §15.2, §3.0).
+;
+; Pure OCaml (no C stubs, no Bigarray, no Unix): compiles natively and to
+; dist/nmlc.wasm via wasm_of_ocaml --enable wasi.  Processes public consensus
+; data only (BLS12-381 sync committee signatures, SSZ Merkle branches, fork
+; gindex tables extracted from Coq NmLc.v).
+
+(library
+ (name nmlc)
+ (public_name nmlc)
+ (libraries nmverified nmcore nmcbor nmproto)
+ (modules bls12_381_fp bls12_381_ext bls12_381 ssz light_client))

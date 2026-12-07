@@ -87,3 +87,16 @@
   nmcore
   nmproto))
 
+(package
+ (name nmlc)
+ (synopsis "Ethereum Beacon Chain Light Client (BLS12-381, SSZ, fork gindex proofs)")
+ (description
+  "Pure-OCaml BLS12-381 signature verification, SSZ Merkleization, multi-fork\nlight client updates (Altair..Electra), and block_roots/historical_summaries\nproofs over the Coq-extracted NmLc rules. Builds to dist/nmlc.wasm.")
+ (depends
+  (ocaml (>= 5.2))
+  dune
+  nmverified
+  nmcore
+  nmcbor
+  nmproto))
+

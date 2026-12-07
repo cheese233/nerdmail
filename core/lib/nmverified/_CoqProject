@@ -30,4 +30,5 @@ theories/NmS2b.v
 theories/NmAes.v
 theories/NmCtr.v
 theories/NmGmul4.v
+theories/NmLc.v
 theories/NmExtract.v
