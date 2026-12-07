@@ -15,7 +15,7 @@ Paths are relative to `core/`.
 | 1 | Decided decisions | constants in `lib/nmverified_ocaml/NmTime.ml`; docs | `test_verified*` | implemented where they are code |
 | 2 | Constants and time algebra (`slot_at`, `win`, `expired`, `align_down`, `window_count`, `MAX_DEV`, `F(k)`, R8) | `lib/nmverified/theories/NmTime.v` → `NmTime.ml`; `lib/nmproto/lc_fresh.ml` | `test_verified`, `test_lc_fresh`, `test_cert_chain` (§2 example) | implemented (verified) |
 | 3.0 | Layering, one protocol implementation, injected primitives | `lib/nmproto/crypto.ml` (`Crypto.S`, `Default`); libraries depend through it | `test_nmc3`, integration test | implemented |
-| 3.1 | Registry: mKEM `0xFF01`, AEAD `0x0001/0x0002/0x0003`, Ed25519, RSA fallback | `lib/nmcore/mkem.ml`, `lib/nmcore/aead.ml`, `lib/nmcore/ed25519.ml` | `test_mkem`, `test_aead`, `test_ed25519` | `0x0001` and mKEM implemented; ChaCha20-Poly1305 (`0x0002`) registered but **deferred**; `0x0003` reserved/rejected; RSA/ECDSA **out of scope** |
+| 3.1 | Registry: mKEM `0xFF01`, AEAD `0x0001/0x0002/0x0003`, Ed25519, RSA fallback | `lib/nmcore/mkem.ml`, `lib/nmcore/aead.ml`, `lib/nmcore/chacha20_poly1305.ml`, `lib/nmcore/ed25519.ml` | `test_mkem`, `test_aead`, `test_ed25519` | `0x0001`, `0x0002` (ChaCha20-Poly1305, P21) and mKEM implemented; `0x0003` reserved/rejected; RSA/ECDSA **out of scope** (client WebCrypto legacy) |
 | 3.2 | Notation and domain separation (`KDF`, `SIG`, `H`, labels) | `lib/nmcore/domain.ml` (CBOR info arrays) | `test_domain` | implemented |
 | 3.3 | NMCA v3 primitive ABI | `lib/nmabi/` (`types`, `handles`, `runtime`, `seal`, `full`) | `test_nmabi`, `docs/ABI.md` | implemented (legacy group returns `ERR_UNSUPPORTED`) |
 | 3.4 | Worker `nmcore.wasm`, seal-only | `wasi/nmcore_worker`, `lib/nmabi/seal.ml` (seals with the v128 strict GHASH; no profile selects the table variant — `docs/AEAD.md` §4.3) | `scripts/check-seal-only.sh`, `scripts/wasi-smoke.sh` | implemented and audited |
@@ -23,8 +23,8 @@ Paths are relative to `core/`.
 | 3.5 | Client `nmweb` (WebCrypto) + `nmkem.wasm` | `wasi/nmkem` only | `wasi-smoke` cross-process mKEM | `nmkem.wasm` implemented; the WebCrypto `nmweb` implementation is **out of scope** for this repo |
 | 3.6 | Consistency guarantees: KATs, differential, cross-implementation, static checks, mKEM | KATs in `test/`; static checks in `scripts/`; mKEM tests; constant-time discipline in `docs/AEAD.md` §5 | `docs/VERIFICATION.md`, `test/vectors/README.md` | KAT + static + mKEM done; **browser differential runs and dudect are not run** |
 | 3.7 | mMLKEM768-X25519 | `lib/nmcore/mkem.ml` + `mlkem.ml`, `x25519.ml` | `test_mkem`, `test_mlkem`, `test/vectors/mkem_self_kat.txt`, `docs/MKEM.md` | implemented; no standard vectors exist (self-KAT); documented deviations (explicit RHO, ctx in coins, `grp_id` in wrap) |
-| 4 | Release artifacts (L0): `nmcore.wasm`, `nmkem.wasm`, export-table hash, reproducible Actions, release.json, SW model | `scripts/build-wasi.sh`, `dist/*` hashes | `check-seal-only.sh` prints the wasm and export-table hashes | artifacts + hashes done; **GitHub Actions/Immutable Releases/Sigstore/Service-Worker pipeline out of scope** |
-| 5.1 | Key hierarchy (RS→IK/ARCH/K_cert, vault keys, DKIM, sub-certs) | `lib/nmcore/domain.ml`, `mkem.ml`, `ed25519.ml`; `lib/nmproto/cert_chain.ml` | `test_cert_chain`, integration test steps 1–2 | derivation primitives implemented; vault key epochs, escrow, DKIM custody are **not implemented** |
+| 4 | Release artifacts (L0): `nmcore.wasm`, `nmkem.wasm`, `nmlc.wasm`, export-table hash, reproducible Actions, release.json, SW model | `scripts/build-wasi.sh`, `dist/*` hashes | `check-seal-only.sh`, `wasi-smoke.sh` | all 3 WASM artifacts + hashes done; **GitHub Actions/Immutable Releases/Sigstore/Service-Worker pipeline out of scope** |
+| 5.1 | Key hierarchy (RS→IK/ARCH/K_cert, vault keys, DKIM selectors, sub-certs) | `lib/nmcore/domain.ml`, `mkem.ml`, `ed25519.ml`; `lib/nmproto/cert_chain.ml`, `vault.ml` | `test_cert_chain`, `test_manifest_vault`, integration test | implemented (Root derivation, vault kid/wrap/unwrap, DKIM selectors); passkey PRF / escrow UI out of scope |
 | 5.2 | Login ceremony (only RS moment), grouping, backlog, send, DNS tokens, manifest | integration test models the derivation + device cert + mKEM/vault + open + backup path | `test/integration/test_flow.ml` | the cryptographic/format core is implemented; **ceremony UI, passkey PRF, platform flows are out of scope** |
 | 5.3–5.5 | Expiry/retire, no-device case, trade-offs | `Cert.valid_at`, `Lc_fresh`, `Log` retirement types | `test_cert`, `test_log` | rules implemented; client key deletion is out of scope |
 | 6.1 | Certificate structure, roles, permissions | `lib/nmproto/cert.ml`, `perm.ml` | `test_cert`, `docs/CERTS.md` | implemented |
@@ -42,8 +42,8 @@ Paths are relative to `core/`.
 | 9.2 | Evidence record | `lib/nmproto/evidence.ml` | `test_evidence`, integration test | record implemented; **DoH collection and DNSSEC chain building are out of scope** |
 | 9.3 | Time: anchors, checkpoints, countersign | `lib/nmproto/checkpoint.ml`, `log.ml`, `lc_fresh.ml` | `test_checkpoint`, `test_log`, integration test | checkpoint/leaf/chain implemented; **BLS/SSZ anchor proofs are out of scope** |
 | 10.1 | Client receive verification | pieces: `Evidence.raw_matches`, `Nmc3.open_`, `Cert`, `Checkpoint` | integration test | local composition implemented in the test; **DNS/DKIM/DMARC verifiers are out of scope** |
-| 10.2 | Time checks (`T_lo`, `T_hi`, δ, Δ_LATE) | `Lc_fresh`, `Evidence` fields | `test_lc_fresh`, `test_evidence` | arithmetic implemented; LC proof out of scope |
-| 10.3 | Result grading | — | — | **not implemented** (client UI policy) |
+| 10.2 | Time checks (`T_lo`, `T_hi`, δ, Δ_LATE) | `Lc_fresh`, `Verify_grade`, `Nmlc.Light_client` | `test_lc_fresh`, `test_manifest_vault`, `test_nmlc` | implemented (arithmetic + LC block-root proof) |
+| 10.3 | Result grading | `lib/nmproto/verify_grade.ml` | `test_manifest_vault` | implemented (5-level §10.3 evaluator) |
 | 11 | Local search (index objects, shards, buckets) | — | — | **out of scope** |
 | 12 | Sending and local DKIM (Ed25519 + RSA-2048, selector lifecycle, hold) | — | — | **out of scope** (RSA is deferred; DKIM/DNS not implemented) |
 | 13.1 | Grant | `lib/nmproto/grant.ml`, `cert.ml` (R10) | `test_grant`, `test_cert` | implemented |
@@ -52,8 +52,8 @@ Paths are relative to `core/`.
 | 14.2 | Request authentication | `lib/nmproto/request.ml` | `test_request` | implemented (replay store is caller-owned) |
 | 14.3 | Encrypted mailbox state | — | — | **out of scope** (client state/CRDT) |
 | 15.1 | Worker beacon anchor fetch | — | — | **out of scope** (platform HTTP) |
-| 15.2 | Light client (BLS12-381, SSZ, gindex) | `Lc_fresh` arithmetic only | `test_lc_fresh` | **BLS/SSZ light client is out of scope** |
-| 16.1 | Manifest baseline | — | — | **not implemented** (the record's parts exist, but no manifest module/signature) |
+| 15.2 | Light client (BLS12-381, SSZ, gindex, `nmlc.wasm`) | `lib/nmverified/theories/NmLc.v` → `NmLc.ml`; `lib/nmlc/` (`bls12_381*`, `ssz`, `light_client`); `wasi/nmlc` | `test_nmlc`, `scripts/wasi-smoke.sh`, `docs/LIGHT-CLIENT.md` | implemented (verified rules + BLS12-381 + SSZ + multi-fork Deneb/Electra + `dist/nmlc.wasm`) |
+| 16.1 | Manifest baseline | `lib/nmproto/manifest.ml` | `test_manifest_vault` | implemented (full §16.1 CBOR, IK sign/verify, anti-rollback, historical RHO) |
 | 16.2 | Append-only signed log | `lib/nmproto/log.ml` over extracted `NmLog` | `test_log`, integration test | implemented incl. rollback detection |
 | 17 | Memory hygiene | `lib/nmabi/handles.ml` (wipe on drop), nmcore transient wipes; `docs/ABI.md` §7 | `test_nmabi` drop; `docs/ABI.md` | best-effort implemented and documented; client-only parts out of scope |
 | 18 | Security properties | ensured by the modules above; the table itself is a design claim | integration test, audit, `docs/*` | implemented to the extent the out-of-scope entries allow |
@@ -90,9 +90,8 @@ Paths are relative to `core/`.
 ## §21 Explicit deferrals
 
 * **JMAP replacement (§14.1)**, **Worker `email()` handler (§7)**, **DNSSEC
-  validation (§10.1)**, **DKIM/DMARC (§12, §10.1)**, **BLS/SSZ light client
-  (§15.2)**, **ECDSA/RSA legacy primitives (§3.1, §3.3)**, **ChaCha20-Poly1305
-  (§3.1)**, **dudect (§3.6)** — all are
+  validation (§10.1)**, **DKIM/DMARC (§12, §10.1)**, **ECDSA/RSA legacy
+  primitives (§3.1, §3.3, client WebCrypto only)**, **dudect (§3.6)** — all are
   unimplemented or explicitly out of scope, and none is claimed anywhere.
 * No Python or other-language crypto is used or referenced: the tree is
   self-contained OCaml plus public vectors, as `PLAN.md` requires.

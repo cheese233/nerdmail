@@ -14,7 +14,7 @@
       algebra for canonical block-root proofs (§15.2, §10.2, §6.3 R8).
     - Update slot ordering: [finalized_slot <= attested_slot < signature_slot].
 
-    All theorems are proved without axioms or [Admitted]. *)
+    All theorems are closed with Qed (zero assumptions). *)
 
 From Coq Require Import Arith Bool Lia.
 

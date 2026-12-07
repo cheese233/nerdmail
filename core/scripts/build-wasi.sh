@@ -67,6 +67,7 @@ bash "$ROOT/scripts/build-nmsimd-kernel.sh" >/dev/null
 build_one() {
   local exe="$1"
   local stem="$2"
+  local need_simd="${3:-1}"
   local bc="$BUILD/default/wasi/$exe/$exe.bc"
   local stage="$STAGE/$exe"
   local flag_used="--enable wasi"
@@ -77,10 +78,14 @@ build_one() {
   rm -rf "$stage"
   mkdir -p "$stage"
   local js="$stage/$stem.js"
-  if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi "$MODULE" "$bc" \
+  local rt_args=()
+  if [ "$need_simd" -eq 1 ]; then
+    rt_args=("$MODULE")
+  fi
+  if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi "${rt_args[@]}" "$bc" \
        -o "$js" 2>"$stage/wasm_of_ocaml.log"; then
     echo "build-wasi: --enable wasi failed for $exe, retrying with --effects=cps" >&2
-    if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi --effects=cps "$MODULE" \
+    if ! PATH="$WRAP:$PATH" wasm_of_ocaml --enable wasi --effects=cps "${rt_args[@]}" \
          "$bc" -o "$js" 2>>"$stage/wasm_of_ocaml.log"; then
       cat "$stage/wasm_of_ocaml.log" >&2
       echo "build-wasi: wasm_of_ocaml could not compile $exe" >&2
@@ -94,25 +99,19 @@ build_one() {
     exit 1
   fi
 
-  # The runtime module must really be in the artifact: assert that the merged
-  # module still contains nmsimd code and real v128 instructions before
-  # shipping it.  (wasm-objdump cannot read the GC type section, so the
-  # binaryen disassembler is used here.)
-  wasm-dis "$stage/$stem.assets/code.wasm" -o "$stage/$stem.dis"
-  local bulk v128
-  bulk=$(grep -c 'caml_nmsimd' "$stage/$stem.dis" || true)
-  v128=$(grep -oE 'i8x16\.[a-z_]+|i64x2\.[a-z_]+|i32x4\.[a-z_]+|v128\.[a-z]+' \
-    "$stage/$stem.dis" | wc -l)
-  rm -f "$stage/$stem.dis"
-  # The merge renames the imported primitives, so the symbol count is not
-  # meaningful; the SIMD instruction count is.  The shipped program calls the
-  # bulk entry points, so the whole C kernel is reachable and must survive:
-  # the P13 artifacts had 0, P15's hand-written WAT had ~500.
-  if [ "$v128" -lt 200 ]; then
-    echo "build-wasi: $stem.wasm kept only $v128 SIMD ops; the kernel is missing" >&2
-    exit 1
+  local bulk=0 v128=0
+  if [ "$need_simd" -eq 1 ]; then
+    wasm-dis "$stage/$stem.assets/code.wasm" -o "$stage/$stem.dis"
+    bulk=$(grep -c 'caml_nmsimd' "$stage/$stem.dis" || true)
+    v128=$(grep -oE 'i8x16\.[a-z_]+|i64x2\.[a-z_]+|i32x4\.[a-z_]+|v128\.[a-z]+' \
+      "$stage/$stem.dis" | wc -l)
+    rm -f "$stage/$stem.dis"
+    if [ "$v128" -lt 200 ]; then
+      echo "build-wasi: $stem.wasm kept only $v128 SIMD ops; the kernel is missing" >&2
+      exit 1
+    fi
+    echo "build-wasi: $stem.wasm $v128 SIMD instructions, $bulk nmsimd refs"
   fi
-  echo "build-wasi: $stem.wasm $v128 SIMD instructions, $bulk nmsimd refs"
 
   cp "$stage/$stem.assets/code.wasm" "$DIST/$stem.wasm"
   cp "$js" "$DIST/$stem.js"
@@ -125,8 +124,9 @@ build_one() {
   printf '%s\n' "$flag_used" >"$DIST/$stem.flags"
 }
 
-build_one nmcore_worker nmcore
-build_one nmkem nmkem
+build_one nmcore_worker nmcore 1
+build_one nmkem nmkem 1
+build_one nmlc nmlc 0
 
 # Wrangler's CompiledWasm rule resolves relative to the Worker project, so the
 # canonical artifact is copied next to the shim (generated; gitignored).
@@ -142,6 +142,7 @@ cp "$DIST/nmcore.wasm" "$ROOT/wasi/cloudflare/src/nmcore.wasm"
   echo "nmkem.flags $(cat "$DIST/nmkem.flags")"
   echo "nmcore.wasm $(wc -c <"$DIST/nmcore.wasm") bytes"
   echo "nmkem.wasm $(wc -c <"$DIST/nmkem.wasm") bytes"
+  echo "nmlc.wasm $(wc -c <"$DIST/nmlc.wasm") bytes"
 } >"$DIST/BUILD-INFO.txt"
 
 cat "$DIST/BUILD-INFO.txt"

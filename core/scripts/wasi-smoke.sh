@@ -20,7 +20,7 @@ DIST="$ROOT/dist"
 WASMTIME="${WASMTIME:-wasmtime}"
 WASMTIME_FLAGS=(-W=all-proposals=y)
 
-if [ ! -f "$DIST/nmcore.wasm" ] || [ ! -f "$DIST/nmkem.wasm" ]; then
+if [ ! -f "$DIST/nmcore.wasm" ] || [ ! -f "$DIST/nmkem.wasm" ] || [ ! -f "$DIST/nmlc.wasm" ]; then
   echo "wasi-smoke: artifacts absent, building"
   bash "$ROOT/scripts/build-wasi.sh"
 fi
@@ -279,6 +279,75 @@ then
   pass "cross-process mKEM roundtrip"
 else
   fail "cross-process mKEM roundtrip"
+fi
+
+echo "== nmlc.wasm (Light Client: BLS12-381 + SSZ + fork gindex)"
+lc_ver=$(run nmlc.wasm version)
+echo "$lc_ver" | sed 's/^/  /'
+for expected in "impl nmlc-wasm" "abi 3" "profile light-client" "op bls_fast_aggregate_verify" "op lc_verify_block_root"; do
+  if echo "$lc_ver" | grep -qx -- "$expected"; then
+    pass "nmlc version: $expected"
+  else
+    fail "nmlc version lacks '$expected'"
+  fi
+done
+if [ "$(run nmlc.wasm selftest)" = "selftest ok" ]; then
+  pass "nmlc selftest (BLS12-381 + SSZ + Electra gindex)"
+else
+  fail "nmlc selftest did not print 'selftest ok'"
+fi
+if python3 - "$DIST/nmlc.wasm" <<'PY'
+import os, subprocess, sys
+NMLC = sys.argv[1]
+WASMTIME = os.environ.get("WASMTIME", "wasmtime")
+def head(major, n):
+    if n < 24: return bytes([major << 5 | n])
+    if n < 256: return bytes([major << 5 | 24, n])
+    return bytes([major << 5 | 25]) + n.to_bytes(2, "big")
+def enc(v):
+    if isinstance(v, bool): return b"\xf5" if v else b"\xf4"
+    if isinstance(v, int): return head(0, v)
+    if isinstance(v, (bytes, bytearray)): return head(2, len(v)) + bytes(v)
+    if isinstance(v, str): b = v.encode(); return head(3, len(b)) + b
+    if isinstance(v, list): return head(4, len(v)) + b"".join(enc(x) for x in v)
+    if isinstance(v, dict):
+        items = sorted(((enc(k), enc(val)) for k, val in v.items()), key=lambda kv: kv[0])
+        return head(5, len(items)) + b"".join(k + val for k, val in items)
+def dec(b, i=0):
+    ib = b[i]; major, ai = ib >> 5, ib & 31; i += 1
+    if ai < 24: n = ai
+    elif ai == 24: n = b[i]; i += 1
+    elif ai == 25: n = int.from_bytes(b[i:i+2], "big"); i += 2
+    else: raise ValueError(ai)
+    if major == 0: return n, i
+    if major == 2: return b[i:i+n], i + n
+    if major == 3: return b[i:i+n].decode(), i + n
+    if major == 5:
+        out = {}
+        for _ in range(n): k, i = dec(b, i); v, i = dec(b, i); out[k] = v
+        return out, i
+    if major == 7: return {20: False, 21: True}[n], i
+    raise ValueError(major)
+def invoke(op, *args):
+    req = enc({"op": op, "args": list(args)})
+    proc = subprocess.run([WASMTIME, "-W=all-proposals=y", NMLC, "invoke", req.hex()], capture_output=True)
+    if proc.returncode != 0: raise SystemExit(proc.stderr.decode())
+    val, _ = dec(bytes.fromhex(proc.stdout.decode().strip()))
+    assert val.get("ok"), val
+    return val["out"]
+g, _ = dec(invoke("lc_gindex", b"electra"))
+assert g["finalized_root"] == 169 and g["current_sc"] == 86 and g["next_sc"] == 87, g
+sk = bytes.fromhex("00"*31 + "05")
+pk = invoke("bls_sk_to_pk", sk)
+sig = invoke("bls_sign", sk, b"beacon-head")
+assert invoke("bls_fast_aggregate_verify", b"beacon-head", sig, pk) == b"\x01"
+assert invoke("bls_fast_aggregate_verify", b"wrong-head", sig, pk) == b"\x00"
+print("NMLC WASI INVOKE OK")
+PY
+then
+  pass "nmlc invoke (Electra gindex + BLS12-381 FastAggregateVerify)"
+else
+  fail "nmlc invoke"
 fi
 
 echo "== Cloudflare shim (Node, same wasm)"

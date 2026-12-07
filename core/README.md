@@ -11,16 +11,19 @@ lib/nmverified_ocaml/  extracted OCaml, checked in (generated)
 lib/nmsimd/            128-bit SIMD primitives (OxCaml-shaped: `Int64x2`, `Int32x4`, `Int8x16`); proved extracted-Coq backend (default), native-word `fast` backend, and a v128 ABI over the C kernel
 lib/nmbuf/             bigstringaf-style buffers: `Bytes`-backed natively, a
                        linear-memory arena in the v128 build
-lib/nmcore/            primitives: hash, KDF, AES-256-GCM, X25519, Ed25519,
-                       ML-KEM-768, mMLKEM768-X25519
+lib/nmcore/            primitives: hash, KDF, AES-256-GCM, ChaCha20-Poly1305,
+                       X25519, Ed25519, ML-KEM-768, mMLKEM768-X25519
 lib/nmcbor/            deterministic CBOR
 lib/nmproto/           NMC3, certificates, grants, Merkle, evidence,
-                       checkpoints, request auth, log
+                       checkpoints, request auth, log, manifest, vault, grading
 lib/nmabi/             NMCA v3 ABI: seal/full profiles, handle table
+lib/nmlc/              Ethereum Beacon Chain Light Client (BLS12-381, SSZ,
+                       multi-fork Altair..Electra updates, block-root proofs)
 wasi/nmsimd/           kernel.c (arena/buffer I/O plumbing) + kernel_gen.h (all 8 SIMD/crypto kernels generated from Coq) + nmsimd.wat (ABI glue)
 tools/gen_kernel/      OCaml printer: extracted NmGen programs -> kernel_gen.h
 wasi/nmcore_worker/    seal-only WASI command  -> dist/nmcore.wasm
 wasi/nmkem/            client full-profile KEM -> dist/nmkem.wasm
+wasi/nmlc/             client Light Client     -> dist/nmlc.wasm
 wasi/cloudflare/       Cloudflare Worker shim + wrangler config
 test/unit/             alcotest suites (23)
 test/integration/      the end-to-end story (§5.2/§7.1/§8/§9/§16.2)
@@ -59,8 +62,9 @@ Built by `scripts/build-wasi.sh` (not committed; `dist/` is gitignored):
 
 | artifact | size | SHA-256 |
 |---|---|---|
-| `dist/nmcore.wasm` — seal-only Worker command | 228,848 B | `49fe61eac1989c3ba897c2d99993cb43eb806926ddb6180bf7a46bd51efa3195` |
-| `dist/nmkem.wasm` — full-profile client KEM | 241,950 B | `cca0c3a84f38d7a4abd021de2777228246eb67d1f762f4339a99bbc335f9c8bb` |
+| `dist/nmcore.wasm` — seal-only Worker command | 232,717 B | `986571dbe0b5d23d5672677a777d5abc64a27c3598ee36dcf4918461d9ae8222` |
+| `dist/nmkem.wasm` — full-profile client KEM | 246,282 B | `025ab7724bf3a8f657fa69a3201062989279cac292a15d485e8e010fe4930b59` |
+| `dist/nmlc.wasm` — client Light Client (BLS12-381 / SSZ) | 144,563 B | built by `scripts/build-wasi.sh` |
 
 `dist/nmcore.wasm.sha256` and the export-table hash
 (`dist/nmcore.exports.txt` + `.sha256`, §4's `release.json` value) are written by

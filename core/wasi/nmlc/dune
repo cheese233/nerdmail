@@ -1,0 +1,9 @@
+; Client-side Ethereum Beacon Chain Light Client WASI command (dist/nmlc.wasm).
+;
+; Processes public consensus data only (BLS12-381, SSZ, fork gindex proofs).
+; Built to dist/nmlc.wasm by scripts/build-wasi.sh via wasm_of_ocaml --enable wasi.
+
+(executable
+ (name nmlc)
+ (modes byte)
+ (libraries nmlc nmcbor nmcore nmverified))
