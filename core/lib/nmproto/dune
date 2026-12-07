@@ -22,4 +22,5 @@
  (libraries nmcbor nmcore nmverified)
 
  (modules crypto padme nmc3 perm merkle grant cert cert_chain
-          wire evidence checkpoint request log lc_fresh))
+          wire evidence checkpoint request log lc_fresh
+          manifest vault verify_grade))

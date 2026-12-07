@@ -194,6 +194,11 @@
  (modules test_nmabi)
  (libraries alcotest nmabi nmcore nmcbor))
 
+(test
+ (name test_manifest_vault)
+ (modules test_manifest_vault)
+ (libraries alcotest nmproto nmcore nmcbor))
+
 
 
 ; The v128 kernel harness: a byte-only program with no alcotest, linked against
