@@ -193,19 +193,16 @@ let test_chunks () =
   run 65536 [ 0; 65536; 65537 ]
 
 let test_suites () =
-  (* ChaCha20-Poly1305 (0x0002) is registered but deferred: sealing must fail
-     closed, not mis-encrypt. *)
-  (match do_seal ~suite:Aead.Chacha20_poly1305 () with
-  | Error e -> same_error N.Suite_unsupported e
-  | Ok _ -> Alcotest.fail "sealed with the deferred ChaCha suite");
-  (* An object whose header carries suite 2 parses (the registry knows it) but
-     opening rejects it before any key derivation. *)
+  (* ChaCha20-Poly1305 (0x0002) is compiled in P21: seal & open round-trip. *)
+  let t2 = roundtrip ~suite:Aead.Chacha20_poly1305 "chacha payload" in
+  Alcotest.(check int) "suite 0x0002" 2 (Aead.to_int t2.header.suite);
+  (* Mutating suite 1 -> 2 in an existing object's header breaks AAD/wrap. *)
   let t = roundtrip "suite check" in
   let t_chacha = { t with header = { t.header with suite = Aead.Chacha20_poly1305 } } in
   let b = obj_bytes t_chacha in
   let parsed = expect_ok (T.parse b) in
   Alcotest.(check int) "suite parsed" 2 (Aead.to_int parsed.header.suite);
-  expect_open_failure N.Suite_unsupported parsed;
+  expect_open_failure N.No_dek parsed;
   (* 0x0003 and unknown values are rejected by the header decoder. *)
   let h = t.header in
   let cbor = T.header_to_cbor h in

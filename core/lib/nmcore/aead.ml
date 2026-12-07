@@ -43,7 +43,7 @@ let tag_size = 16
 let seal ?(ghash = Aes_gcm.default_ghash) ~suite ~key ~nonce ~aad pt =
   match suite with
   | Aes256_gcm -> Ok (Aes_gcm.seal ~ghash ~key ~nonce ~aad pt)
-  | Chacha20_poly1305 -> Error `Unsupported
+  | Chacha20_poly1305 -> Ok (Chacha20_poly1305.seal ~key ~nonce ~aad pt)
 
 let open_ ?(ghash = Aes_gcm.default_ghash) ~suite ~key ~nonce ~aad ct =
   match suite with
@@ -51,4 +51,7 @@ let open_ ?(ghash = Aes_gcm.default_ghash) ~suite ~key ~nonce ~aad ct =
       match Aes_gcm.open_ ~ghash ~key ~nonce ~aad ct with
       | Ok pt -> Ok pt
       | Error `Auth -> Error `Auth)
-  | Chacha20_poly1305 -> Error `Unsupported
+  | Chacha20_poly1305 -> (
+      match Chacha20_poly1305.open_ ~key ~nonce ~aad ct with
+      | Ok pt -> Ok pt
+      | Error `Auth -> Error `Auth)

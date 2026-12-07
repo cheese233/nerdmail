@@ -19,4 +19,5 @@
  (public_name nmcore)
  (libraries nmsimd nmcbor nmverified nmbuf)
  (modules bytes_util sha256 sha512 sha3 hmac hkdf domain field25519 x25519
-   scalar25519 ed25519 aes aes_bs aes_gcm aead mlkem mkem bench_aead))
+   scalar25519 ed25519 aes aes_bs aes_gcm chacha20_poly1305 aead mlkem mkem
+   bench_aead))

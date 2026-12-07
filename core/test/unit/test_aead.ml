@@ -514,14 +514,140 @@ let aead_dispatch () =
    | Error `Auth -> ()
    | Ok _ -> Alcotest.fail "dispatcher must return Auth on tampering"
    | Error `Unsupported -> Alcotest.fail "unexpected Unsupported");
-  (* 0x0002 is registered but deferred: it must not silently use AES. *)
-  (match Aead.seal ~suite:Aead.Chacha20_poly1305 ~key ~nonce ~aad pt with
-   | Error `Unsupported -> ()
-   | Ok _ -> Alcotest.fail "ChaCha20-Poly1305 must report Unsupported");
-  (match Aead.open_ ~suite:Aead.Chacha20_poly1305 ~key ~nonce ~aad sealed with
-   | Error `Unsupported -> ()
-   | Ok _ -> Alcotest.fail "ChaCha20-Poly1305 open must report Unsupported"
-   | Error `Auth -> Alcotest.fail "deferred suite must not report Auth")
+  (* 0x0002 (ChaCha20-Poly1305) is compiled in P21: seal & open round-trip
+     and produce distinct ciphertext from AES-256-GCM. *)
+  let sealed_cc =
+    match Aead.seal ~suite:Aead.Chacha20_poly1305 ~key ~nonce ~aad pt with
+    | Ok v -> v
+    | Error `Unsupported -> Alcotest.fail "ChaCha20-Poly1305 must be compiled in"
+  in
+  Alcotest.(check bool) "ChaCha20 != AES-GCM ciphertext" true (sealed_cc <> sealed);
+  (match Aead.open_ ~suite:Aead.Chacha20_poly1305 ~key ~nonce ~aad sealed_cc with
+   | Ok got -> Alcotest.(check string) "ChaCha20 dispatcher open" pt got
+   | Error `Auth | Error `Unsupported -> Alcotest.fail "ChaCha20 dispatcher open failed");
+  (match Aead.open_ ~suite:Aead.Chacha20_poly1305 ~key ~nonce ~aad (flip sealed_cc 0) with
+   | Error `Auth -> ()
+   | Ok _ -> Alcotest.fail "ChaCha20 dispatcher must return Auth on tampering"
+   | Error `Unsupported -> Alcotest.fail "unexpected Unsupported")
+
+(* ------------------------------------------------------------------ *)
+(* ChaCha20-Poly1305 (RFC 8439, P21)                                   *)
+(* ------------------------------------------------------------------ *)
+
+let chacha20_rfc8439 () =
+  let module CC = Nmcore.Chacha20_poly1305 in
+  (* RFC 8439 §2.3.2: ChaCha20 block function *)
+  let key_232 =
+    of_hex "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  in
+  let nonce_232 = of_hex "000000090000004a00000000" in
+  let want_232 =
+    "10f1e7e4d13b5915500fdd1fa32071c4c7d1f4c733c068030422aa9ac3d46c4e"
+    ^ "d2826446079faa0914c2d705d98b02a2b5129cd1de164eb9cbd083e8a2503c4e"
+  in
+  check_hex "RFC 8439 §2.3.2 block" want_232
+    (CC.chacha20_block ~key:key_232 ~counter:1l ~nonce:nonce_232);
+  (* RFC 8439 §2.4.2: ChaCha20 encryption (sunscreen) *)
+  let nonce_242 = of_hex "000000000000004a00000000" in
+  let pt_242 =
+    "Ladies and Gentlemen of the class of '99: If I could offer you only one \
+     tip for the future, sunscreen would be it."
+  in
+  let want_242 =
+    "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0b"
+    ^ "f91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d8"
+    ^ "07ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab7793736"
+    ^ "5af90bbf74a35be6b40b8eedf2785e42874d"
+  in
+  check_hex "RFC 8439 §2.4.2 encrypt" want_242
+    (CC.chacha20_xor ~key:key_232 ~counter:1l ~nonce:nonce_242 pt_242);
+  (* RFC 8439 §2.5.2: Poly1305 MAC *)
+  let key_252 =
+    of_hex "85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b"
+  in
+  let msg_252 = "Cryptographic Forum Research Group" in
+  check_hex "RFC 8439 §2.5.2 Poly1305" "a8061dc1305136c6c22b8baf0c0127a9"
+    (CC.poly1305 ~key:key_252 msg_252);
+  (* RFC 8439 §2.8.2: AEAD_CHACHA20_POLY1305 sunscreen *)
+  let key_282 =
+    of_hex "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+  in
+  let nonce_282 = of_hex "070000004041424344454647" in
+  let aad_282 = of_hex "50515253c0c1c2c3c4c5c6c7" in
+  let want_ct_282 =
+    "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d6"
+    ^ "3dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b36"
+    ^ "92ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc"
+    ^ "3ff4def08e4b7a9de576d26586cec64b6116"
+  in
+  let want_tag_282 = "1ae10b594f09e26a7e902ecbd0600691" in
+  let sealed = CC.seal ~key:key_282 ~nonce:nonce_282 ~aad:aad_282 pt_242 in
+  check_hex "RFC 8439 §2.8.2 AEAD ct||tag" (want_ct_282 ^ want_tag_282) sealed;
+  (match CC.open_ ~key:key_282 ~nonce:nonce_282 ~aad:aad_282 sealed with
+   | Ok got -> Alcotest.(check string) "RFC 8439 §2.8.2 open" pt_242 got
+   | Error `Auth -> Alcotest.fail "RFC 8439 §2.8.2 open failed");
+  (* RFC 8439 Appendix A.5: AEAD *)
+  let key_a5 =
+    of_hex "1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0"
+  in
+  let nonce_a5 = of_hex "000000000102030405060708" in
+  let aad_a5 = of_hex "f33388860000000000004e91" in
+  let pt_a5 =
+    of_hex
+      ("496e7465726e65742d4472616674732061726520647261667420646f63756d65"
+      ^ "6e74732076616c696420666f722061206d6178696d756d206f6620736978206d"
+      ^ "6f6e74687320616e64206d617920626520757064617465642c207265706c6163"
+      ^ "65642c206f72206f62736f6c65746564206279206f7468657220646f63756d65"
+      ^ "6e747320617420616e792074696d652e20497420697320696e617070726f7072"
+      ^ "6961746520746f2075736520496e7465726e65742d4472616674732061732072"
+      ^ "65666572656e6365206d6174657269616c206f7220746f206369746520746865"
+      ^ "6d206f74686572207468616e206173202fe2809c776f726b20696e2070726f67"
+      ^ "726573732e2fe2809d")
+  in
+  let want_a5 =
+    "64a0861575861af460f062c79be643bd5e805cfd345cf389f108670ac76c8cb2"
+    ^ "4c6cfc18755d43eea09ee94e382d26b0bdb7b73c321b0100d4f03b7f355894cf"
+    ^ "332f830e710b97ce98c8a84abd0b948114ad176e008d33bd60f982b1ff37c855"
+    ^ "9797a06ef4f0ef61c186324e2b3506383606907b6a7c02b0f9f6157b53c867e4"
+    ^ "b9166c767b804d46a59b5216cde7a4e99040c5a40433225ee282a1b0a06c523e"
+    ^ "af4534d7f83fa1155b0047718cbc546a0d072b04b3564eea1b422273f548271a"
+    ^ "0bb2316053fa76991955ebd63159434ecebb4e466dae5a1073a6727627097a10"
+    ^ "49e617d91d361094fa68f0ff77987130305beaba2eda04df997b714d6c6f2c29"
+    ^ "a6ad5cb4022b02709b"
+    ^ "eead9d67890cbb22392336fea1851f38"
+  in
+  check_hex "RFC 8439 A.5 AEAD ct||tag" want_a5
+    (CC.seal ~key:key_a5 ~nonce:nonce_a5 ~aad:aad_a5 pt_a5);
+  (* Tamper matrix & length policy *)
+  check_auth "ChaCha20 tag flip"
+    (CC.open_ ~key:key_282 ~nonce:nonce_282 ~aad:aad_282 (flip sealed (String.length sealed - 1)));
+  check_auth "ChaCha20 ct flip"
+    (CC.open_ ~key:key_282 ~nonce:nonce_282 ~aad:aad_282 (flip sealed 0));
+  check_auth "ChaCha20 aad flip"
+    (CC.open_ ~key:key_282 ~nonce:nonce_282 ~aad:(flip aad_282 0) sealed);
+  check_auth "ChaCha20 wrong key"
+    (CC.open_ ~key:(flip key_282 0) ~nonce:nonce_282 ~aad:aad_282 sealed);
+  check_auth "ChaCha20 wrong nonce"
+    (CC.open_ ~key:key_282 ~nonce:(flip nonce_282 0) ~aad:aad_282 sealed);
+  check_auth "ChaCha20 short input"
+    (CC.open_ ~key:key_282 ~nonce:nonce_282 ~aad:aad_282 (String.make 15 '\000'));
+  Alcotest.(check bool) "ChaCha20 short key rejected" true
+    (raises_invalid_arg (fun () ->
+         CC.seal ~key:(String.make 31 '\000') ~nonce:nonce_282 ~aad:"" "x"));
+  Alcotest.(check bool) "ChaCha20 short nonce rejected" true
+    (raises_invalid_arg (fun () ->
+         CC.seal ~key:key_282 ~nonce:(String.make 11 '\000') ~aad:"" "x"));
+  (* Edge sizes: empty, 1, 15, 16, 17, 63, 64, 65, 257 *)
+  let st = Random.State.make [| 0xCC20 |] in
+  List.iter
+    (fun n ->
+      let pt = rnd_bytes st n and aad = rnd_bytes st (n mod 33) in
+      let s = CC.seal ~key:key_282 ~nonce:nonce_282 ~aad pt in
+      Alcotest.(check int) "ct||tag len" (n + 16) (String.length s);
+      match CC.open_ ~key:key_282 ~nonce:nonce_282 ~aad s with
+      | Ok got -> Alcotest.(check string) "roundtrip" pt got
+      | Error `Auth -> Alcotest.failf "ChaCha20 n=%d roundtrip failed" n)
+    [ 0; 1; 15; 16; 17; 63; 64; 65; 257 ]
 
 (* ------------------------------------------------------------------ *)
 (* GHASH mode selection: Table and Strict must agree byte for byte     *)
@@ -653,6 +779,8 @@ let () =
           Alcotest.test_case "P16 arena is unavailable natively" `Quick
             arena_native;
         ] );
+      ( "chacha20-poly1305",
+        [ Alcotest.test_case "RFC 8439 KATs, tamper & sizes" `Quick chacha20_rfc8439 ] );
       ("aead", [ Alcotest.test_case "suite dispatcher" `Quick aead_dispatch ]);
       ("bench", [ Alcotest.test_case "throughput" `Slow throughput ]);
     ]

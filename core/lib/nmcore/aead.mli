@@ -4,7 +4,7 @@
     | suite    | algorithm            | status                       |
     |----------|----------------------|------------------------------|
     | [0x0001] | AES-256-GCM          | required, default, compiled  |
-    | [0x0002] | ChaCha20-Poly1305    | optional, deferred (P6)      |
+    | [0x0002] | ChaCha20-Poly1305    | optional, compiled (P21)     |
     | [0x0003] | AES-256-GCM-SIV      | reserved, rejected           |
 
     Any value other than 0x0001/0x0002 -- the reserved 0x0003 included -- is

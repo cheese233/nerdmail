@@ -231,7 +231,12 @@ let test_aead () =
   expect_error Types.Err_unsupported
     (Seal.aead_import ~suite:0x0003 ~key:key32 ~usage:Types.Nmc);
   let h2 = ok (Seal.aead_import ~suite:0x0002 ~key:key32 ~usage:Types.Nmc) in
-  expect_error Types.Err_unsupported (Seal.aead_seal ~handle:h2 ~nonce ~aad pt)
+  let ct2 = ok (Seal.aead_seal ~handle:h2 ~nonce ~aad pt) in
+  let hf2 = ok (Full.aead_import ~suite:0x0002 ~key:key32 ~usage:Types.Nmc) in
+  Alcotest.(check string) "full open recovers ChaCha20 plaintext" pt
+    (ok (Full.aead_open ~handle:hf2 ~nonce ~aad ct2));
+  let tampered2 = String.init (String.length ct2) (fun i -> if i = 0 then '\255' else ct2.[i]) in
+  expect_error Types.Err_auth (Full.aead_open ~handle:hf2 ~nonce ~aad tampered2)
 
 let test_ed () =
   fresh ();
