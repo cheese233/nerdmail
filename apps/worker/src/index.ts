@@ -1,0 +1,148 @@
+import {
+  createBackendApp,
+  type ClockPort,
+  type OutboundQueueMessage,
+} from "@nerdmail/backend-core";
+import { SesMailSender } from "@nerdmail/mail-ses";
+import { createDevSealNmCrypto, createWasmNmCrypto } from "@nerdmail/nmca-wasm";
+import { decodeManifestBase, hexEncode, type NmCrypto } from "@nerdmail/nmproto";
+import openApiYaml from "../../../docs/openapi.yaml?raw";
+import { CloudflareCacheAdapter } from "./adapters/cf-cache.ts";
+import { CloudflareQueueAdapter } from "./adapters/cf-queue.ts";
+import { CoordinatorDO, DoCoordinatorAdapter } from "./adapters/coordinator-do.ts";
+import { D1MetadataStore } from "./adapters/d1-metadata-store.ts";
+import { R2ObjectStore } from "./adapters/r2-object-store.ts";
+import { DoRealtimeHubAdapter, RealtimeHubDO } from "./adapters/realtime-hub-do.ts";
+
+export { CoordinatorDO, RealtimeHubDO };
+
+export interface Env {
+  OBJECTS: R2Bucket;
+  DB: D1Database;
+  COORDINATOR: DurableObjectNamespace;
+  REALTIME_HUB: DurableObjectNamespace;
+  OUTBOUND_QUEUE?: Queue<OutboundQueueMessage>;
+  NMCORE_WASM?: WebAssembly.Module;
+
+  MAIL_DOMAINS: string;
+  BEACON_ENDPOINTS: string;
+  DOH_ENDPOINTS: string;
+  AWS_SES_REGION: string;
+  AWS_SES_CONFIGURATION_SET?: string;
+  AWS_ACCESS_KEY_ID?: string;
+  AWS_SECRET_ACCESS_KEY?: string;
+  ALLOW_DEV_CRYPTO?: string;
+}
+
+class SystemClock implements ClockPort {
+  nowUnixSec(): number {
+    return Math.floor(Date.now() / 1000);
+  }
+}
+
+async function resolveNmCrypto(
+  env: Env,
+  coordinator: DoCoordinatorAdapter,
+): Promise<NmCrypto> {
+  const rhos = new Map<string, Uint8Array>();
+  const storedManifest = await coordinator.getManifest();
+  if (storedManifest) {
+    const base = decodeManifestBase(storedManifest.manifestBytes);
+    for (const r of base.mkem.rhos) {
+      rhos.set(hexEncode(r.rho_id), r.rho);
+    }
+  }
+
+  if (env.NMCORE_WASM) {
+    return createWasmNmCrypto(env.NMCORE_WASM, rhos);
+  }
+  if (env.ALLOW_DEV_CRYPTO === "true") {
+    return createDevSealNmCrypto(rhos);
+  }
+  throw new Error(
+    "NMCORE_WASM binding is required unless ALLOW_DEV_CRYPTO=true is explicitly configured",
+  );
+}
+
+async function createAppForEnv(env: Env) {
+  const coordinator = new DoCoordinatorAdapter(env.COORDINATOR);
+  const crypto = await resolveNmCrypto(env, coordinator);
+  const objectStore = new R2ObjectStore(env.OBJECTS);
+  const metadata = new D1MetadataStore(env.DB);
+  const realtime = new DoRealtimeHubAdapter(env.REALTIME_HUB);
+  const cache = new CloudflareCacheAdapter();
+  const mailSender = new SesMailSender({
+    region: env.AWS_SES_REGION || "us-east-1",
+    credentials: {
+      accessKeyId: env.AWS_ACCESS_KEY_ID ?? "",
+      secretAccessKey: env.AWS_SECRET_ACCESS_KEY ?? "",
+    },
+    configurationSetName: env.AWS_SES_CONFIGURATION_SET,
+  });
+
+  const splitList = (raw: string | undefined) =>
+    (raw ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  return createBackendApp({
+    crypto,
+    objectStore,
+    metadata,
+    coordinator,
+    realtime,
+    mailSender,
+    outboundQueue: env.OUTBOUND_QUEUE
+      ? new CloudflareQueueAdapter(env.OUTBOUND_QUEUE)
+      : undefined,
+    clock: new SystemClock(),
+    cache,
+    allowedDomains: splitList(env.MAIL_DOMAINS),
+    beaconEndpoints: splitList(env.BEACON_ENDPOINTS),
+    dohEndpoints: splitList(env.DOH_ENDPOINTS),
+    openApiYaml,
+  });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/ws" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName("global"));
+      return stub.fetch(request);
+    }
+    const app = await createAppForEnv(env);
+    return app.fetch(request);
+  },
+
+  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+    const app = await createAppForEnv(env);
+    const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
+    await app.handleInboundEmail({
+      mailFrom: message.from,
+      rcptTo: [message.to],
+      raw,
+      clientIp: message.headers.get("x-originating-ip") ?? "0.0.0.0",
+      helo: "cloudflare-email-routing",
+    });
+  },
+
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    const app = await createAppForEnv(env);
+    await app.handleScheduled();
+  },
+
+  async queue(batch: MessageBatch<OutboundQueueMessage>, env: Env): Promise<void> {
+    const app = await createAppForEnv(env);
+    for (const msg of batch.messages) {
+      try {
+        await app.handleOutboundQueueMessage(msg.body);
+        msg.ack();
+      } catch {
+        const delaySeconds = Math.min(300, 15 * 2 ** Math.min(msg.attempts, 5));
+        msg.retry({ delaySeconds });
+      }
+    }
+  },
+};

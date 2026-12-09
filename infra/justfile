@@ -1,0 +1,44 @@
+# NerdMail Pulumi TypeScript IaC recipes (mounted as `mod infra` from root justfile).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+infra_dir := source_directory()
+
+# List all infra recipes
+default:
+    @just --list --justfile "{{source_file()}}"
+
+# Typecheck Pulumi TypeScript infrastructure code
+typecheck:
+    pnpm --filter @nerdmail/infra typecheck
+
+# Initialize a Pulumi stack (default: dev)
+stack-init stack="dev":
+    pulumi -C "{{infra_dir}}" stack init {{stack}}
+
+# Select an active Pulumi stack
+stack-select stack:
+    pulumi -C "{{infra_dir}}" stack select {{stack}}
+
+# Build Worker bundle and preview Pulumi changes
+preview *args:
+    pnpm --filter @nerdmail/worker build
+    pulumi -C "{{infra_dir}}" preview {{args}}
+
+# Build Worker bundle and deploy via Pulumi
+up *args:
+    pnpm --filter @nerdmail/worker build
+    pulumi -C "{{infra_dir}}" up {{args}}
+
+# Refresh Pulumi stack state against cloud providers
+refresh *args:
+    pulumi -C "{{infra_dir}}" refresh {{args}}
+
+# Destroy Pulumi stack resources
+destroy *args:
+    pulumi -C "{{infra_dir}}" destroy {{args}}
+
+# Show Pulumi stack outputs
+outputs *args:
+    pulumi -C "{{infra_dir}}" stack output {{args}}

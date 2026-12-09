@@ -1,0 +1,6 @@
+name: nerdmail-infra
+runtime:
+  name: nodejs
+  options:
+    packagemanager: pnpm
+description: NerdMail v3 Cloudflare Workers + AWS SES infrastructure

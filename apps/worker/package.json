@@ -1,0 +1,25 @@
+{
+  "name": "@nerdmail/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "check": "vp check",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@nerdmail/backend-core": "workspace:*",
+    "@nerdmail/mail-ses": "workspace:*",
+    "@nerdmail/nmca-wasm": "workspace:*",
+    "@nerdmail/nmproto": "workspace:*"
+  },
+  "devDependencies": {
+    "@cloudflare/config": "^1.0.0",
+    "@cloudflare/vite-plugin": "^2.0.1",
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "typescript": "^5.9.3",
+    "vite-plus": "^1.9.0"
+  }
+}

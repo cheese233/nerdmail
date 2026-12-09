@@ -1,0 +1,35 @@
+# NerdMail Cloudflare Worker recipes (mounted as `mod worker` from root justfile).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+worker_dir := source_directory()
+
+# List all worker recipes
+default:
+    @just --list --justfile "{{source_file()}}"
+
+# Run local Cloudflare Worker dev server with Vite+
+dev:
+    pnpm --filter @nerdmail/worker dev
+
+# Build Cloudflare Worker bundle with Vite+ and @cloudflare/vite-plugin
+build:
+    pnpm --filter @nerdmail/worker build
+
+# Run Vite+ checks (lint/format/type) in worker
+check:
+    pnpm --filter @nerdmail/worker check
+
+# Typecheck worker TypeScript sources
+typecheck:
+    pnpm --filter @nerdmail/worker typecheck
+
+# Remove worker build artifacts
+[windows]
+clean:
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "{{worker_dir}}/.cloudflare", "{{worker_dir}}/dist"
+
+[unix]
+clean:
+    rm -rf "{{worker_dir}}/.cloudflare" "{{worker_dir}}/dist"

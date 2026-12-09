@@ -1,0 +1,759 @@
+openapi: 3.1.0
+info:
+  title: NerdMail v3 Object API
+  version: 0.1.0
+  summary: Minimal opaque-object REST API and WebSocket notification endpoint for NerdMail Crypto Core v3.
+  description: |
+    Stateless REST object API replacing JMAP (per `docs/CRYPTO-CORE.md` §14).
+    The server stores only opaque NMC3/CBOR objects, signed append-only logs,
+    IK-signed manifest baselines, and metadata indices; all decryption and DKIM
+    verification happen exclusively on the client.
+
+    ### Authentication (§14.2)
+    Authenticated endpoints require two headers:
+    - `X-NM-Auth`: base64url-encoded deterministic CBOR map
+      `{ cert: bstr(16|32), method: tstr, path: tstr, body_hash: bstr(32), s: uint, nonce: bstr(16..64) }`
+    - `X-NM-Sig`: base64url-encoded 64-byte Ed25519 signature over
+      `CBOR(["nm/v3/sig/req", Bytes(auth_cbor)])`
+
+    The server enforces `|s - worker_slot| <= 32`, `SHA-256(body) == body_hash`,
+    certificate validity/permissions (§6.4), and atomic per-certificate nonce replay
+    protection via Durable Object (`CoordinatorDO`).
+
+    ### Realtime WebSocket (`/ws`)
+    `GET /ws` upgrades to a WebSocket (Cloudflare WebSocket Hibernation) and pushes
+    JSON events without plaintext or secrets:
+    - `{"type":"object","ns":"mail/meta","id":"...","sCreated":15608491}`
+    - `{"type":"log","seq":1,"headHex":"..."}`
+
+servers:
+  - url: https://api.example.com
+    description: Production Cloudflare Workers API
+  - url: http://localhost:5173
+    description: Local Vite+ (`just dev`) server
+
+tags:
+  - name: System
+    description: Health and public discovery endpoints
+  - name: Beacon
+    description: Cached Ethereum Beacon REST proxy (§14.1, §15.2)
+  - name: Manifest & Log
+    description: IK-signed manifest baseline and append-only signed log (§16)
+  - name: Objects
+    description: Opaque NMC3/CBOR object storage, listing, and recipient append (§14.1)
+  - name: Outbound
+    description: Client-signed raw MIME outbound delivery via AWS SES (§12.2, §12.4)
+  - name: Realtime
+    description: WebSocket push notifications
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Health check and active seal-only crypto profile
+      operationId: getHealth
+      responses:
+        "200":
+          description: Backend status and active Beacon slot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+
+  /.well-known/nerdmail/dkim/{gen}/{sel}.json:
+    get:
+      tags: [System]
+      summary: Retrieve published retired DKIM private key for deniability (§12.3)
+      operationId: getPublishedDkimKey
+      parameters:
+        - name: gen
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 0
+        - name: sel
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[A-Za-z0-9]+$"
+      responses:
+        "200":
+          description: Published DKIM key JSON
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "404":
+          $ref: "#/components/responses/Error404"
+
+  /api/beacon/{subpath}:
+    get:
+      tags: [Beacon]
+      summary: Cached proxy to Ethereum Beacon Node REST API (§14.1, §15.2)
+      description: |
+        Proxies requests to configured upstream Beacon REST endpoints and caches
+        200 responses (`Cache-Control: public, max-age=12`). Clients verify returned
+        headers/proofs locally using `nmlc.wasm`.
+      operationId: proxyBeacon
+      parameters:
+        - name: subpath
+          in: path
+          required: true
+          description: Beacon REST subpath, e.g. `eth/v1/beacon/light_client/updates`
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Upstream Beacon REST JSON/SSZ payload
+          headers:
+            Eth-Consensus-Version:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "502":
+          description: All upstream Beacon endpoints failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/ingest/csr:
+    get:
+      tags: [System]
+      summary: Get current Worker ingest Ed25519 CSR (§9.1)
+      operationId: getIngestCsr
+      responses:
+        "200":
+          description: Current Worker ingest public key and 2-of-3 Beacon anchor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IngestCsrResponse"
+
+  /api/manifest:
+    get:
+      tags: [Manifest & Log]
+      summary: Fetch current IK-signed manifest baseline (§16.1)
+      operationId: getManifest
+      responses:
+        "200":
+          description: Signed manifest baseline
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManifestGetResponse"
+        "404":
+          $ref: "#/components/responses/Error404"
+    put:
+      tags: [Manifest & Log]
+      summary: Publish or advance IK-signed manifest baseline (§16.1)
+      description: Must be signed by the 32-byte Root Identity Key (`ik_pub`) with monotonic `(gen, seq)`.
+      operationId: putManifest
+      security:
+        - NmAuth: []
+          NmSig: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManifestPutRequest"
+      responses:
+        "200":
+          description: Manifest accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManifestPutResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "409":
+          description: Monotonicity check failed (gen rollback, seq not advancing, or replayed nonce)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /api/list/{ns}:
+    get:
+      tags: [Objects]
+      summary: List objects in a namespace ordered by creation slot (§14.1)
+      operationId: listObjects
+      security:
+        - NmAuth: []
+          NmSig: []
+      parameters:
+        - name: ns
+          in: path
+          required: true
+          description: URL-encoded namespace (e.g. `mail%2Fmeta`, `draft`, `idx%2Fdelta`)
+          schema:
+            type: string
+        - name: after
+          in: query
+          required: false
+          description: Pagination cursor (`id` of last returned item)
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Paginated object metadata list
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListObjectsResponse"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "409":
+          $ref: "#/components/responses/Error409"
+
+  /api/log:
+    get:
+      tags: [Manifest & Log]
+      summary: Read append-only signed log entries (§16.2)
+      operationId: getLogEntries
+      security:
+        - NmAuth: []
+          NmSig: []
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+      responses:
+        "200":
+          description: Ordered log entries and current head
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogGetResponse"
+        "401":
+          $ref: "#/components/responses/Error401"
+    post:
+      tags: [Manifest & Log]
+      summary: Append a signed entry to the log (§16.2)
+      description: |
+        Validates deterministic CBOR entry, Ed25519 signature, R1–R11 cert chain rules
+        for `cert_add`, and hash-chain linkage (`prev == head_hash`, `s >= prev.s`).
+      operationId: appendLogEntry
+      security:
+        - NmAuth: []
+          NmSig: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogPostRequest"
+      responses:
+        "200":
+          description: Entry appended
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LogPostResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "409":
+          $ref: "#/components/responses/Error409"
+
+  /api/o/{ns}/{id}:
+    parameters:
+      - name: ns
+        in: path
+        required: true
+        description: |
+          Object namespace: `mail`, `draft`, `idx`, `state`, `vault`, `cert`,
+          `relay`, `out`, `mkem`, `key`, `dkim`. Multi-segment ids (e.g.
+          `/api/o/mail/{id}/body`, `/api/o/mail/sent/{id}`, `/api/o/cert/{hash}/pk/{w}`)
+          are supported.
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        description: Object identifier (may contain slashes)
+        schema:
+          type: string
+    get:
+      tags: [Objects]
+      summary: Fetch an opaque object (§14.1)
+      operationId: getObject
+      security:
+        - NmAuth: []
+          NmSig: []
+      responses:
+        "200":
+          description: Raw NMC3 or CBOR bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Error401"
+        "404":
+          $ref: "#/components/responses/Error404"
+    put:
+      tags: [Objects, Outbound]
+      summary: Store an opaque object or submit outbound mail (§14.1, §12.2, §12.4)
+      description: |
+        - For `ns=out` (`PUT /api/o/out/{id}`): accepts JSON `OutboundSubmission`
+          with client-signed raw MIME; enforces `device` + `send` permission and
+          authorized `From` domain. Immediate sends are staged and queued to
+          Cloudflare Queues (`OUTBOUND_QUEUE`) for AWS SES delivery; scheduled sends
+          (`hold_until`) are persisted in D1 `outbound_queue` up to `cert.not_after + G_REV - 3d`.
+        - For all other namespaces: accepts raw binary NMC3/CBOR payload and checks
+          §6.4 write permissions.
+      operationId: putObject
+      security:
+        - NmAuth: []
+          NmSig: []
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OutboundSubmission"
+      responses:
+        "200":
+          description: Object stored, outbound queued/sent, or scheduled
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/ObjectPutResponse"
+                  - $ref: "#/components/schemas/OutboundSubmitResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+        "429":
+          description: Agent relay rate limit exceeded (§13.1, §13.2)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      tags: [Objects]
+      summary: Delete an object (§14.1)
+      operationId: deleteObject
+      security:
+        - NmAuth: []
+          NmSig: []
+      responses:
+        "200":
+          description: Object deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ObjectDeleteResponse"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "403":
+          $ref: "#/components/responses/Error403"
+
+  /api/o/{ns}/{id}/rcpt:
+    parameters:
+      - name: ns
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [Objects]
+      summary: Append recipient entries to an existing NMC3 object (§14.1, §8.1)
+      description: |
+        Appends validated CBOR recipient entries (`t=1` sym vault wrap or `t=2`
+        mKEM wrap) to the NMC3 envelope without altering header, payload, or trailer.
+      operationId: appendObjectRecipients
+      security:
+        - NmAuth: []
+          NmSig: []
+      requestBody:
+        required: true
+        content:
+          application/cbor:
+            schema:
+              type: string
+              format: binary
+              description: Deterministic CBOR array of NMC3 recipient maps
+      responses:
+        "200":
+          description: Recipients appended
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppendRcptResponse"
+        "400":
+          $ref: "#/components/responses/Error400"
+        "401":
+          $ref: "#/components/responses/Error401"
+        "404":
+          $ref: "#/components/responses/Error404"
+        "429":
+          description: Agent objects-per-hour rate limit exceeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
+  /ws:
+    get:
+      tags: [Realtime]
+      summary: WebSocket endpoint pushing new object IDs and log heads (§14.1)
+      description: "Requires `Upgrade: websocket` header. Sends `RealtimeEvent` JSON frames."
+      operationId: connectWebSocket
+      responses:
+        "101":
+          description: Switching Protocols to WebSocket
+
+components:
+  securitySchemes:
+    NmAuth:
+      type: apiKey
+      in: header
+      name: X-NM-Auth
+      description: Base64url-encoded deterministic CBOR `RequestAuth` (§14.2)
+    NmSig:
+      type: apiKey
+      in: header
+      name: X-NM-Sig
+      description: Base64url-encoded 64-byte Ed25519 signature over `sig_input("req", auth_cbor)`
+
+  responses:
+    Error400:
+      description: Malformed request or validation failure
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error401:
+      description: Authentication failed (skew, signature, or missing headers)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error403:
+      description: Certificate lacks required permission for namespace/operation
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error404:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Error409:
+      description: Conflict (replayed nonce, log chain mismatch, or manifest rollback)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [ok, err]
+      properties:
+        ok:
+          type: boolean
+          const: false
+        err:
+          type: string
+
+    HealthResponse:
+      type: object
+      required: [ok, slot, crypto]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        slot:
+          type: integer
+        crypto:
+          type: object
+          required: [impl, abi, profile]
+          properties:
+            impl:
+              type: string
+              enum: [nmcore-wasm, dev-seal]
+            abi:
+              type: integer
+              const: 3
+            profile:
+              type: string
+              const: seal
+
+    BeaconAnchorJson:
+      type: object
+      required: [slot, root]
+      properties:
+        slot:
+          type: integer
+        root:
+          type: string
+          description: 64-char hex beacon block root
+
+    IngestCsrResponse:
+      type: object
+      required: [ok, sig_pub_hex, anchor, s_created]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        sig_pub_hex:
+          type: string
+          description: 64-char hex Ed25519 public key
+        anchor:
+          oneOf:
+            - $ref: "#/components/schemas/BeaconAnchorJson"
+            - type: "null"
+        s_created:
+          type: integer
+
+    ManifestGetResponse:
+      type: object
+      required: [ok, gen, seq, manifest_b64, sig_b64]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        gen:
+          type: integer
+        seq:
+          type: integer
+        manifest_b64:
+          type: string
+          format: byte
+        sig_b64:
+          type: string
+          format: byte
+
+    ManifestPutRequest:
+      type: object
+      required: [manifest_b64, sig_b64]
+      properties:
+        manifest_b64:
+          type: string
+          format: byte
+        sig_b64:
+          type: string
+          format: byte
+
+    ManifestPutResponse:
+      type: object
+      required: [ok, gen, seq]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        gen:
+          type: integer
+        seq:
+          type: integer
+
+    ListObjectsResponse:
+      type: object
+      required: [ok, items, next_cursor]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        items:
+          type: array
+          items:
+            type: object
+            required: [key, id, size, s_created]
+            properties:
+              key:
+                type: string
+              id:
+                type: string
+              size:
+                type: integer
+                description: Padmé length class
+              s_created:
+                type: integer
+        next_cursor:
+          type: ["string", "null"]
+
+    LogGetResponse:
+      type: object
+      required: [ok, head_seq, head_hash, entries]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        head_seq:
+          type: integer
+        head_hash:
+          type: string
+        entries:
+          type: array
+          items:
+            type: object
+            required: [seq, hash, s, type, entry_b64, sig_b64]
+            properties:
+              seq:
+                type: integer
+              hash:
+                type: string
+              s:
+                type: integer
+              type:
+                type: string
+                enum:
+                  - cert_add
+                  - cert_revoke
+                  - cert_retire
+                  - grant_add
+                  - grant_revoke
+                  - vault_add
+                  - ingest_cp
+                  - countersign
+                  - dkim_state
+              entry_b64:
+                type: string
+                format: byte
+              sig_b64:
+                type: string
+                format: byte
+
+    LogPostRequest:
+      type: object
+      required: [entry_b64, sig_b64]
+      properties:
+        entry_b64:
+          type: string
+          format: byte
+        sig_b64:
+          type: string
+          format: byte
+
+    LogPostResponse:
+      type: object
+      required: [ok, seq, hash]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        seq:
+          type: integer
+        hash:
+          type: string
+
+    ObjectPutResponse:
+      type: object
+      required: [ok, key]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        key:
+          type: string
+
+    ObjectDeleteResponse:
+      type: object
+      required: [ok, key]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        key:
+          type: string
+
+    AppendRcptResponse:
+      type: object
+      required: [ok, key, appended]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        key:
+          type: string
+        appended:
+          type: integer
+
+    OutboundSubmission:
+      type: object
+      required: [envelope, signed_mime]
+      properties:
+        envelope:
+          type: object
+          required: [mail_from, rcpt_to]
+          properties:
+            mail_from:
+              type: string
+              format: email
+            rcpt_to:
+              type: array
+              minItems: 1
+              items:
+                type: string
+                format: email
+        signed_mime:
+          type: string
+          format: byte
+          description: Base64-encoded client-DKIM-signed RFC 5322 MIME message
+        hold_until:
+          type: integer
+          description: Optional Unix timestamp (seconds) for scheduled send (§12.4)
+
+    OutboundSubmitResponse:
+      type: object
+      required: [ok, status]
+      properties:
+        ok:
+          type: boolean
+          const: true
+        status:
+          type: string
+          enum: [queued, sent, scheduled]
+        messageId:
+          type: string

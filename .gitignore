@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.wrangler/
+.vite/
+.cloudflare/
+*.tsbuildinfo
+.pulumi/
+apps/worker/.dev.vars
