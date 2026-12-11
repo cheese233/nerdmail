@@ -8,10 +8,7 @@
     "build": "pnpm -r build",
     "test": "pnpm --filter @nerdmail/nmproto test && pnpm --filter @nerdmail/nmca-wasm test && pnpm --filter @nerdmail/mail-ses test && pnpm --filter @nerdmail/backend-core test",
     "typecheck": "pnpm -r typecheck",
-    "check": "pnpm typecheck && pnpm test",
-    "dev:worker": "pnpm --filter @nerdmail/worker dev",
-    "build:worker": "pnpm --filter @nerdmail/worker build",
-    "infra:preview": "pnpm --filter @nerdmail/infra preview"
+    "check": "pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
