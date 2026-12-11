@@ -1,0 +1,12 @@
+<style>
+  :root {
+    --nm-accent: {{ accentColor or '#4f46e5' }};
+  }
+  {% if theme == 'dark' %}
+  html { color-scheme: dark; }
+  {% elif theme == 'light' %}
+  html { color-scheme: light; }
+  {% else %}
+  html { color-scheme: light dark; }
+  {% endif %}
+</style>

@@ -1,0 +1,29 @@
+{
+  "name": "@nerdmail/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@nerdmail/client-contract": "workspace:*",
+    "@nerdmail/nmca-wasm": "workspace:*",
+    "@nerdmail/nmproto": "workspace:*",
+    "@nerdmail/ui-templates": "workspace:*",
+    "@orama/orama": "^3.1.16",
+    "dexie": "^4.0.11",
+    "hono": "^4.8.2",
+    "mimetext": "^3.0.27",
+    "postal-mime": "^2.4.9"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.0.0",
+    "typescript": "^5.9.3",
+    "vite-plus": "^1.9.0",
+    "vitest": "^4.1.0"
+  }
+}

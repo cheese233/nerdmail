@@ -1,0 +1,23 @@
+{
+  "name": "@nerdmail/ui-templates",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./index.html": "./src/index.html",
+    "./styles.css": "./src/styles.css",
+    "./htmx-nunjucks": "./src/htmx-nunjucks.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "htmx.org": "next",
+    "mdui": "^2.1.4",
+    "nunjucks": "^3.2.4"
+  },
+  "devDependencies": {
+    "@types/nunjucks": "^3.2.6",
+    "typescript": "^5.9.3"
+  }
+}

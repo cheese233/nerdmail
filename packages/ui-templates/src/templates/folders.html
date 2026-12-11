@@ -1,0 +1,19 @@
+<mdui-list>
+  {% for f in folders %}
+  <mdui-list-item
+    rounded
+    icon="{{ f.icon }}"
+    hx-get="/local/mail?folder={{ f.id }}"
+    hx-target="#mail-list"
+    hx-swap="innerMorph"
+    nunjucks-template="mail-list"
+  >
+    {{ f.label }}
+    {% if f.unread > 0 %}
+    <mdui-badge slot="end-icon">{{ f.unread }}</mdui-badge>
+    {% elif f.total > 0 %}
+    <span slot="end-icon" style="font-size:12px;opacity:.65">{{ f.total }}</span>
+    {% endif %}
+  </mdui-list-item>
+  {% endfor %}
+</mdui-list>

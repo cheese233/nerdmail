@@ -40,6 +40,22 @@ build:
 dev:
     just worker dev
 
+# Start browser PWA + Service Worker dev server
+dev-web:
+    pnpm dev:web
+
+# Build browser PWA + Service Worker bundle
+build-web:
+    pnpm build:web
+
+# Start Tauri v2 desktop app in dev mode
+dev-desktop:
+    pnpm dev:desktop
+
+# Run Rust tests for Tauri v2 desktop backend (in-process Axum + rustls NMCA ABI)
+test-desktop:
+    cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+
 # Full TypeScript backend gate (typecheck + tests + worker build)
 check: typecheck test build
 

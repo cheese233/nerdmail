@@ -1,0 +1,32 @@
+<mdui-card variant="outlined" class="nm-section-card">
+  <h2 style="margin:0 0 16px">撰写加密邮件</h2>
+  <form
+    class="nm-form-grid"
+    hx-post="/local/compose"
+    hx-target="#toast-host"
+    nunjucks-template="toast"
+  >
+    <mdui-text-field name="to" label="收件人 (逗号分隔)" required placeholder="alice@example.com"></mdui-text-field>
+    <mdui-text-field name="cc" label="抄送 (可选)" placeholder="bob@example.com"></mdui-text-field>
+    <mdui-text-field name="subject" label="主题" required placeholder="邮件主题"></mdui-text-field>
+    <mdui-text-field name="body" label="正文" rows="10" required placeholder="支持纯文本；后端将自动构造 MIME 并用本设备 DKIM 密钥签名"></mdui-text-field>
+
+    <div class="nm-form-row">
+      <mdui-select name="mode" label="发送方式" value="send" style="min-width:180px">
+        <mdui-menu-item value="send">立即发送（离线自动入队）</mdui-menu-item>
+        <mdui-menu-item value="schedule">定时发送 (hold_until)</mdui-menu-item>
+        <mdui-menu-item value="draft">保存草稿</mdui-menu-item>
+      </mdui-select>
+      <mdui-text-field
+        name="holdUntil"
+        label="定时发送时间 (ISO8601，可选)"
+        placeholder="2026-12-12T09:00:00Z"
+        style="flex:1;min-width:240px"
+      ></mdui-text-field>
+    </div>
+
+    <div class="nm-form-row">
+      <mdui-button type="submit" variant="filled" icon="send">提交处理</mdui-button>
+    </div>
+  </form>
+</mdui-card>

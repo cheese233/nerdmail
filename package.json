@@ -6,11 +6,15 @@
   "packageManager": "pnpm@10.0.0",
   "scripts": {
     "build": "pnpm -r build",
-    "test": "pnpm --filter @nerdmail/nmproto test && pnpm --filter @nerdmail/nmca-wasm test && pnpm --filter @nerdmail/mail-ses test && pnpm --filter @nerdmail/backend-core test",
+    "test": "pnpm --filter @nerdmail/nmproto test && pnpm --filter @nerdmail/nmca-wasm test && pnpm --filter @nerdmail/mail-ses test && pnpm --filter @nerdmail/backend-core test && pnpm --filter @nerdmail/client-contract test && pnpm --filter @nerdmail/web test",
     "typecheck": "pnpm -r typecheck",
     "check": "pnpm typecheck && pnpm test",
     "dev:worker": "pnpm --filter @nerdmail/worker dev",
     "build:worker": "pnpm --filter @nerdmail/worker build",
+    "dev:web": "pnpm --filter @nerdmail/web dev",
+    "build:web": "pnpm --filter @nerdmail/web build",
+    "dev:desktop": "pnpm --filter @nerdmail/desktop tauri dev",
+    "build:desktop": "pnpm --filter @nerdmail/desktop build",
     "infra:preview": "pnpm --filter @nerdmail/infra preview"
   },
   "devDependencies": {

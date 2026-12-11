@@ -1,0 +1,105 @@
+pub mod db;
+pub mod mail;
+pub mod models;
+pub mod nmca;
+pub mod router;
+
+use axum::{body::Body, Router};
+use http::{Method, Request};
+use http_body_util::BodyExt;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tauri::Manager;
+use tower::ServiceExt;
+
+#[derive(Debug, Deserialize)]
+pub struct LocalFetchRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalFetchResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// The single Tauri IPC command bridging htmx 4 `ctx.fetch` directly into our in-process `axum::Router`.
+#[tauri::command]
+async fn local_fetch(
+    router: tauri::State<'_, Router>,
+    req: LocalFetchRequest,
+) -> Result<LocalFetchResponse, String> {
+    let method = req
+        .method
+        .parse::<Method>()
+        .map_err(|e| format!("invalid method: {e}"))?;
+    let mut builder = Request::builder().method(method).uri(req.path);
+    for (k, v) in req.headers {
+        builder = builder.header(k, v);
+    }
+    let http_req = builder
+        .body(Body::from(req.body.unwrap_or_default()))
+        .map_err(|e| e.to_string())?;
+
+    let Ok(resp) = router.inner().clone().oneshot(http_req).await;
+
+    let status = resp.status().as_u16();
+    let headers = resp
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|vs| (k.as_str().to_string(), vs.to_string())))
+        .collect();
+    let body = resp
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| e.to_string())?
+        .to_bytes()
+        .to_vec();
+
+    Ok(LocalFetchResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let crypto = Arc::new(nmca::RustlsAwsLcCrypto::new().expect("failed to init rustls NMCA crypto"));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .setup(move |app| {
+            let db_path = app
+                .path()
+                .app_data_dir()
+                .map(|dir| dir.join("nerdmail.db"))
+                .ok();
+            let db = match db_path {
+                Some(p) => Arc::new(db::LocalDb::open_file(&p).expect("failed to open SQLite DB")),
+                None => Arc::new(db::LocalDb::open_in_memory().expect("failed to open memory DB")),
+            };
+            let state = router::AppState::new(db, crypto);
+            let axum_router = router::build_router(state);
+            app.manage(axum_router);
+
+            // Create main window with initialization_script so htmx 4 `ctx.fetch` bridge runs before page scripts
+            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+                .title("NerdMail — Post-Quantum Encrypted Mail")
+                .inner_size(1280.0, 840.0)
+                .min_inner_size(800.0, 600.0)
+                .initialization_script(include_str!("bridge.js"))
+                .build()?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![local_fetch])
+        .run(tauri::generate_context!())
+        .expect("error while running NerdMail Tauri application");
+}

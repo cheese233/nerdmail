@@ -1,0 +1,64 @@
+[package]
+name = "nerdmail-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "NerdMail v3 Tauri v2 desktop backend (in-process Axum Router + rustls/aws-lc-rs NMCA v3 ABI + Wasmtime AOT + SQLite FTS5)"
+
+[lib]
+name = "nerdmail_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+sqlcipher = ["rusqlite/bundled-sqlcipher"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+wasmtime = { version = "29", default-features = false, features = ["cranelift", "gc", "gc-drc", "std"] }
+
+[dependencies]
+# Tauri v2 desktop shell
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+
+# In-process Hono-style router (zero TCP port, pure tower::ServiceExt::oneshot)
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+http = "1"
+http-body-util = "0.1"
+
+# Native rustls + aws-lc-rs (TLS + NMCA v3 ABI standard & legacy crypto)
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+aws-lc-rs = "1"
+
+# Wasmtime runtime-only (NO Cranelift JIT shipped; loads AOT .cwasm compiled in build.rs)
+wasmtime = { version = "29", default-features = false, features = ["runtime", "gc", "gc-drc", "std"] }
+wasmtime-wasi = "29"
+
+# Encrypted / FTS5 local SQLite + OS Keychain
+rusqlite = { version = "0.32", features = ["bundled"] }
+keyring = "3"
+
+# Email MIME parsing, building, and XSS HTML sanitization
+mail-parser = "0.11"
+mail-builder = "0.4"
+ammonia = "4"
+
+# Wire formats & networking
+ciborium = "0.2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+
+# Async & utilities
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+base64 = "0.22"
+hex = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }

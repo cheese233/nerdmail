@@ -1,0 +1,47 @@
+<div style="padding:8px 14px;font-size:12px;opacity:.7;display:flex;justify-content:space-between">
+  <span>{{ folderLabel }}{% if query %} · 搜索 "{{ query }}"{% endif %}</span>
+  <span>{{ total }} 封</span>
+</div>
+{% if items.length == 0 %}
+<div class="nm-empty" style="min-height:220px">
+  <mdui-icon name="inbox" style="font-size:36px"></mdui-icon>
+  <span>当前视图暂无邮件</span>
+</div>
+{% else %}
+<mdui-list>
+  {% for m in items %}
+  <mdui-list-item
+    class="{% if m.unread %}nm-mail-row-unread{% endif %}"
+    hx-get="/local/mail/{{ m.id }}"
+    hx-target="#detail-pane"
+    hx-swap="innerMorph"
+    nunjucks-template="mail-detail"
+  >
+    <mdui-avatar slot="icon">{{ m.fromName[0] | upper }}</mdui-avatar>
+    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ m.subject }}</span>
+      <span style="font-size:11px;opacity:.7;flex-shrink:0">{{ m.dateShort }}</span>
+    </div>
+    <div slot="description">
+      <div class="nm-row-meta">
+        <span>{{ m.fromName }}</span>
+        {% if m.encryptedNmc3 %}<mdui-icon name="lock" style="font-size:14px" title="NMC3 端到端加密"></mdui-icon>{% endif %}
+        {% if m.dkimStatus == 'verified' %}<mdui-icon name="verified" style="font-size:14px" title="DKIM 验签通过"></mdui-icon>{% endif %}
+        {% if m.hasAttachments %}<mdui-icon name="attach_file" style="font-size:14px"></mdui-icon>{% endif %}
+        {% if m.holdUntilIso %}<span>⏱ {{ m.holdUntilIso }}</span>{% endif %}
+      </div>
+      <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8">
+        {{ m.snippet }}
+      </div>
+    </div>
+    <mdui-button-icon
+      slot="end-icon"
+      icon="{% if m.starred %}star{% else %}star_border{% endif %}"
+      hx-post="/local/mail/{{ m.id }}/star"
+      hx-target="#toast-host"
+      nunjucks-template="toast"
+    ></mdui-button-icon>
+  </mdui-list-item>
+  {% endfor %}
+</mdui-list>
+{% endif %}

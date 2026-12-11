@@ -1,0 +1,36 @@
+<mdui-card variant="outlined" class="nm-section-card">
+  <h2 style="margin:0 0 16px">客户端设置 & 主题</h2>
+  <form
+    class="nm-form-grid"
+    hx-post="/local/settings"
+    hx-target="#toast-host"
+    nunjucks-template="toast"
+  >
+    <mdui-text-field name="serverUrl" label="NerdMail Worker 服务器地址" value="{{ serverUrl }}" required></mdui-text-field>
+    <mdui-text-field name="accountAddress" label="本机邮箱地址" value="{{ accountAddress }}" required></mdui-text-field>
+    <mdui-text-field name="displayName" label="发件人显示名称" value="{{ displayName }}"></mdui-text-field>
+
+    <div class="nm-form-row">
+      <mdui-select name="theme" label="主题模式" value="{{ theme }}" style="min-width:160px">
+        <mdui-menu-item value="auto">跟随系统</mdui-menu-item>
+        <mdui-menu-item value="light">浅色</mdui-menu-item>
+        <mdui-menu-item value="dark">暗黑</mdui-menu-item>
+      </mdui-select>
+      <mdui-text-field name="accentColor" label="动态主题主色 (Hex)" value="{{ accentColor }}" style="min-width:180px"></mdui-text-field>
+      <mdui-text-field name="syncIntervalSec" label="同步间隔 (秒)" type="number" value="{{ syncIntervalSec }}" style="min-width:140px"></mdui-text-field>
+    </div>
+
+    <div class="nm-form-row">
+      <mdui-checkbox name="offlineMode" value="true" {% if offlineMode %}checked{% endif %}>
+        离线模式（仅本地读写，发信自动入离线队列）
+      </mdui-checkbox>
+      <mdui-checkbox name="shortcutsEnabled" value="true" {% if shortcutsEnabled %}checked{% endif %}>
+        启用键盘快捷键 (C / G / R / O)
+      </mdui-checkbox>
+    </div>
+
+    <div>
+      <mdui-button type="submit" variant="filled" icon="save">保存设置</mdui-button>
+    </div>
+  </form>
+</mdui-card>

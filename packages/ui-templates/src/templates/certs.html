@@ -1,0 +1,57 @@
+<mdui-card variant="outlined" class="nm-section-card">
+  <h2 style="margin:0 0 8px">多设备证书管理 (R1–R11)</h2>
+  <div class="nm-mono" style="margin-bottom:16px;opacity:.8">Root IK: {{ rootIkPubHex }}</div>
+
+  <table class="nm-table" style="margin-bottom:20px">
+    <thead>
+      <tr>
+        <th>设备标签</th>
+        <th>Cert ID</th>
+        <th>权限</th>
+        <th>有效期 Slot</th>
+        <th>状态 / 操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in items %}
+      <tr>
+        <td>
+          <strong>{{ c.label }}</strong>
+          {% if c.isCurrentDevice %}<mdui-chip style="margin-left:6px">当前设备</mdui-chip>{% endif %}
+        </td>
+        <td class="nm-mono">{{ c.certIdHex }}</td>
+        <td>{{ c.permissions | join(', ') }}</td>
+        <td>{{ c.issuedSlot }} → {{ c.notAfterSlot }}</td>
+        <td>
+          {% if c.status == 'active' %}
+          <mdui-button
+            variant="text"
+            icon="block"
+            hx-post="/local/certs/{{ c.certIdHex }}/revoke"
+            hx-target="#toast-host"
+            nunjucks-template="toast"
+          >吊销</mdui-button>
+          {% else %}
+          <mdui-chip>{{ c.status }}</mdui-chip>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <mdui-divider></mdui-divider>
+  <h3 style="margin:16px 0 12px">签发新设备证书</h3>
+  <form
+    class="nm-form-grid"
+    hx-post="/local/certs"
+    hx-target="#toast-host"
+    nunjucks-template="toast"
+  >
+    <mdui-text-field name="label" label="设备名称" required placeholder="ThinkPad / Pixel / Browser"></mdui-text-field>
+    <mdui-text-field name="permissions" label="权限列表 (逗号分隔)" value="read,write,send,dkim"></mdui-text-field>
+    <div>
+      <mdui-button type="submit" variant="filled" icon="add_moderator">签发并追加到签名日志</mdui-button>
+    </div>
+  </form>
+</mdui-card>

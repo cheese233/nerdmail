@@ -1,0 +1,81 @@
+<mdui-card variant="outlined" class="nm-section-card">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+    <div>
+      <h2 style="margin:0 0 6px">{{ subject }}</h2>
+      <div class="nm-row-meta">
+        <strong>{{ fromName }}</strong> &lt;{{ fromAddress }}&gt; · {{ dateIso }}
+      </div>
+      <div class="nm-row-meta" style="margin-top:4px">
+        收件人：{{ to | join(', ') }}
+        {% if cc and cc.length > 0 %} · 抄送：{{ cc | join(', ') }}{% endif %}
+      </div>
+    </div>
+
+    <div class="nm-form-row">
+      <mdui-button
+        variant="tonal"
+        icon="reply"
+        hx-get="/local/bootstrap?replyTo={{ id }}"
+        hx-target="#detail-pane"
+        hx-swap="innerHTML"
+        nunjucks-template="compose"
+      >回复</mdui-button>
+      <mdui-button-icon
+        icon="{% if starred %}star{% else %}star_border{% endif %}"
+        title="星标"
+        hx-post="/local/mail/{{ id }}/star"
+        hx-target="#toast-host"
+        nunjucks-template="toast"
+      ></mdui-button-icon>
+      <mdui-button-icon
+        icon="delete"
+        title="删除"
+        hx-delete="/local/mail/{{ id }}"
+        hx-target="#toast-host"
+        nunjucks-template="toast"
+      ></mdui-button-icon>
+    </div>
+  </div>
+
+  <div class="nm-verify-bar">
+    <mdui-chip icon="{% if verification.nmc3Valid %}enhanced_encryption{% else %}warning{% endif %}">
+      NMC3 {% if verification.nmc3Valid %}已验密{% else %}未验证{% endif %}
+    </mdui-chip>
+    <mdui-chip icon="{% if verification.dkimStatus == 'verified' %}verified{% else %}gpp_maybe{% endif %}">
+      DKIM: {{ verification.dkimStatus }} ({{ verification.dkimDomain }})
+    </mdui-chip>
+    <mdui-chip icon="schedule">
+      Beacon Slot #{{ verification.beaconSlot }}
+    </mdui-chip>
+  </div>
+
+  <mdui-divider></mdui-divider>
+
+  <div class="nm-mail-body">
+    {% if htmlSafe %}
+      <iframe
+        class="nm-mail-frame"
+        sandbox="allow-popups allow-popups-to-escape-sandbox"
+        referrerpolicy="no-referrer"
+        title="邮件正文"
+        srcdoc="<!doctype html><html><head><meta charset='utf-8'><base target='_blank'><style>body{margin:0;padding:4px 0;font-family:system-ui,-apple-system,sans-serif;line-height:1.65;word-break:break-word;color:#1f2937}pre{white-space:pre-wrap;background:#f3f4f6;padding:12px;border-radius:8px}img{max-width:100%;height:auto}</style></head><body>{{ htmlSafe }}</body></html>"
+      ></iframe>
+    {% else %}
+      <pre>{{ textPlain }}</pre>
+    {% endif %}
+  </div>
+
+  {% if attachments and attachments.length > 0 %}
+  <mdui-divider></mdui-divider>
+  <div style="margin-top:12px">
+    <div style="font-size:12px;opacity:.7;margin-bottom:8px">附件 ({{ attachments.length }})</div>
+    <div class="nm-form-row">
+      {% for att in attachments %}
+      <mdui-chip icon="attach_file" href="{{ att.downloadUrl }}" target="_blank">
+        {{ att.filename }} ({{ att.sizeHuman }})
+      </mdui-chip>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</mdui-card>

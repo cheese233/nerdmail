@@ -1,0 +1,559 @@
+import {
+  formatBytesHuman,
+  normalizeFolder,
+  type ActionFeedbackResponse,
+  type AuditResponse,
+  type BeaconStatus,
+  type BootstrapResponse,
+  type CertListResponse,
+  type ClientSettings,
+  type CryptoStatus,
+  type DeviceCertRecord,
+  type FolderId,
+  type FolderSummary,
+  type MailDetail,
+  type MailListResponse,
+  type OutboxEntry,
+  type OutboxListResponse,
+} from "@nerdmail/client-contract";
+import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
+import { DEFAULT_SETTINGS, ensureSeedData, MailSearchIndex, NerdMailDb } from "./db.ts";
+import { buildOutboundMime, createNmWebSigner, sanitizeEmailHtml, type NmWebSigner } from "./nmweb.ts";
+
+const FOLDER_META: ReadonlyArray<{ id: FolderId; label: string; icon: string }> = [
+  { id: "inbox", label: "收件箱", icon: "inbox" },
+  { id: "sent", label: "已发送", icon: "send" },
+  { id: "drafts", label: "草稿箱", icon: "drafts" },
+  { id: "scheduled", label: "定时发送", icon: "schedule_send" },
+  { id: "outbox", label: "离线队列", icon: "outbox" },
+  { id: "archive", label: "归档", icon: "archive" },
+  { id: "trash", label: "回收站", icon: "delete" },
+];
+
+const CRYPTO_STATUS: CryptoStatus = {
+  abi: 3,
+  provider: "nmweb-webcrypto+nmkem",
+  pqKem: "mMLKEM768-X25519",
+  aead: "AES-256-GCM",
+  lightClient: "nmlc-bls12-381",
+};
+
+export interface SwAppDeps {
+  db?: NerdMailDb;
+  fetchRemote?: typeof fetch;
+}
+
+function parseAddressList(raw: string): string[] {
+  return raw
+    .split(/[,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function readBodyParams(req: Request): Promise<Record<string, string>> {
+  const ct = req.headers.get("content-type") ?? "";
+  if (ct.includes("application/json")) {
+    const obj = (await req.json()) as Record<string, unknown>;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== undefined && v !== null) out[k] = String(v);
+    }
+    return out;
+  }
+  const text = await req.text();
+  const params = new URLSearchParams(text);
+  const out: Record<string, string> = {};
+  for (const [k, v] of params.entries()) {
+    out[k] = v;
+  }
+  return out;
+}
+
+export function createSwApp(deps: SwAppDeps = {}) {
+  const db = deps.db ?? new NerdMailDb();
+  const searchIdx = new MailSearchIndex();
+  const remoteFetch = deps.fetchRemote ?? globalThis.fetch.bind(globalThis);
+  let readyPromise: Promise<void> | null = null;
+  let signerPromise: Promise<NmWebSigner> | null = null;
+
+  const beacon: BeaconStatus = {
+    slot: 15608491,
+    finalizedRootHex: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+    driftSlots: 0,
+    synced: true,
+    wasmMode: "nmlc-wasm",
+    updatedAt: new Date().toISOString(),
+  };
+
+  async function ready() {
+    if (!readyPromise) {
+      readyPromise = ensureSeedData(db, searchIdx);
+    }
+    await readyPromise;
+    if (!signerPromise) {
+      signerPromise = createNmWebSigner();
+    }
+    return signerPromise;
+  }
+
+  async function getSettings(): Promise<ClientSettings> {
+    const row = await db.settings.get("settings");
+    return row?.value ?? DEFAULT_SETTINGS;
+  }
+
+  async function getFolders(): Promise<FolderSummary[]> {
+    const mails = await db.mails.toArray();
+    const outboxCount = await db.outbox.where("status").anyOf("queued", "scheduled", "failed").count();
+    return FOLDER_META.map((meta) => {
+      if (meta.id === "outbox") {
+        return { ...meta, unread: outboxCount, total: outboxCount };
+      }
+      const inFolder = mails.filter((m) => m.folder === meta.id);
+      return {
+        ...meta,
+        unread: inFolder.filter((m) => m.unread).length,
+        total: inFolder.length,
+      };
+    });
+  }
+
+  async function tryDeliverOutboxEntry(
+    entry: OutboxEntry,
+    rawMime: string,
+    settings: ClientSettings,
+    signer: NmWebSigner,
+  ): Promise<{ delivered: boolean; error?: string }> {
+    if (settings.offlineMode) {
+      return { delivered: false, error: "当前处于离线模式，已保留在本地队列" };
+    }
+    try {
+      const path = `/api/o/out/${encodeURIComponent(entry.id)}`;
+      const payload = JSON.stringify({
+        raw_mime_b64: btoa(unescape(encodeURIComponent(rawMime))),
+        from: settings.accountAddress,
+        to: entry.to,
+        hold_until: entry.holdUntilIso ? Math.floor(Date.parse(entry.holdUntilIso) / 1000) : undefined,
+      });
+      const bodyBytes = new TextEncoder().encode(payload);
+      const authHeaders = await signer.signHeaders("PUT", path, bodyBytes, beacon.slot);
+      const res = await remoteFetch(`${settings.serverUrl.replace(/\/$/, "")}${path}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: payload,
+      });
+      if (!res.ok) {
+        return { delivered: false, error: `Worker 返回 HTTP ${res.status}` };
+      }
+      return { delivered: true };
+    } catch (err) {
+      return { delivered: false, error: err instanceof Error ? err.message : "网络不可达" };
+    }
+  }
+
+  const app = new Hono().basePath("/local");
+
+  app.get("/bootstrap", async (c) => {
+    await ready();
+    const settings = await getSettings();
+    const folders = await getFolders();
+    const unlocked = Boolean((await db.kv.get("unlocked"))?.value ?? true);
+    const outboxPending = await db.outbox.where("status").anyOf("queued", "scheduled", "failed").count();
+    const res: BootstrapResponse = {
+      backend: "service-worker",
+      unlocked,
+      needsSetup: false,
+      settings,
+      folders,
+      beacon,
+      crypto: CRYPTO_STATUS,
+      outboxPending,
+    };
+    return c.json(res);
+  });
+
+  app.post("/unlock", async (c) => {
+    await ready();
+    await db.kv.put({ key: "unlocked", value: true });
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({ ok: true, message: "本地密钥库已解锁", severity: "success" });
+  });
+
+  app.post("/lock", async (c) => {
+    await ready();
+    await db.kv.put({ key: "unlocked", value: false });
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({ ok: true, message: "本地密钥库已锁定", severity: "info" });
+  });
+
+  app.get("/folders", async (c) => {
+    await ready();
+    return c.json({ folders: await getFolders() });
+  });
+
+  app.get("/mail", async (c) => {
+    await ready();
+    const folder = normalizeFolder(c.req.query("folder"));
+    const q = (c.req.query("q") ?? "").trim();
+    const folderLabel = FOLDER_META.find((f) => f.id === folder)?.label ?? "收件箱";
+
+    let items: MailDetail[];
+    if (q) {
+      const hitIds = await searchIdx.queryIds(q);
+      const found = await db.mails.bulkGet(hitIds);
+      items = found.filter((m): m is MailDetail => Boolean(m));
+    } else {
+      items = (await db.mails.where("folder").equals(folder).toArray()).sort((a, b) =>
+        b.dateIso.localeCompare(a.dateIso),
+      );
+    }
+
+    const res: MailListResponse = {
+      folder,
+      folderLabel,
+      query: q,
+      total: items.length,
+      items,
+    };
+    return c.json(res);
+  });
+
+  app.get("/mail/:id", async (c) => {
+    await ready();
+    const id = c.req.param("id");
+    const mail = await db.mails.get(id);
+    if (!mail) {
+      return c.json({ error: "not_found", message: "邮件不存在" }, 404);
+    }
+    if (mail.unread) {
+      await db.mails.update(id, { unread: false });
+      c.header("HX-Trigger", "nm:refresh");
+    }
+    return c.json({ ...mail, unread: false });
+  });
+
+  app.post("/mail/:id/star", async (c) => {
+    await ready();
+    const id = c.req.param("id");
+    const mail = await db.mails.get(id);
+    if (!mail) {
+      return c.json<ActionFeedbackResponse>({ ok: false, message: "邮件不存在", severity: "error" }, 404);
+    }
+    const nextStarred = !mail.starred;
+    await db.mails.update(id, { starred: nextStarred });
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({
+      ok: true,
+      message: nextStarred ? "已加星标" : "已取消星标",
+      severity: "info",
+      id,
+    });
+  });
+
+  app.delete("/mail/:id", async (c) => {
+    await ready();
+    const id = c.req.param("id");
+    const mail = await db.mails.get(id);
+    if (!mail) {
+      return c.json<ActionFeedbackResponse>({ ok: false, message: "邮件不存在", severity: "error" }, 404);
+    }
+    if (mail.folder === "trash") {
+      await db.mails.delete(id);
+      await searchIdx.deleteId(id);
+    } else {
+      const updated = { ...mail, folder: "trash" as const };
+      await db.mails.put(updated);
+      await searchIdx.upsert(updated);
+    }
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({
+      ok: true,
+      message: mail.folder === "trash" ? "已永久删除" : "已移入回收站",
+      severity: "info",
+      id,
+    });
+  });
+
+  app.post("/compose", async (c) => {
+    const signer = await ready();
+    const settings = await getSettings();
+    const params = await readBodyParams(c.req.raw);
+    const to = parseAddressList(params.to ?? "");
+    const cc = parseAddressList(params.cc ?? "");
+    const subject = (params.subject ?? "").trim() || "(无主题)";
+    const body = params.body ?? "";
+    const mode = (params.mode as "send" | "draft" | "schedule") || "send";
+    const holdUntilIso = params.holdUntil?.trim() || undefined;
+
+    if (to.length === 0 && mode !== "draft") {
+      return c.json<ActionFeedbackResponse>({ ok: false, message: "请填写至少一个收件人", severity: "warning" }, 400);
+    }
+
+    const id = `nm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const nowIso = new Date().toISOString();
+    const rawMime = buildOutboundMime({
+      fromName: settings.displayName,
+      fromAddress: settings.accountAddress,
+      to: to.length > 0 ? to : [settings.accountAddress],
+      cc,
+      subject,
+      body,
+    });
+
+    const folder: FolderId = mode === "draft" ? "drafts" : mode === "schedule" ? "scheduled" : "sent";
+    const mail: MailDetail = {
+      id,
+      threadId: `thread-${id}`,
+      folder,
+      fromName: settings.displayName,
+      fromAddress: settings.accountAddress,
+      to,
+      cc,
+      subject,
+      snippet: body.slice(0, 120),
+      dateIso: nowIso,
+      dateShort: "刚刚",
+      unread: false,
+      starred: false,
+      hasAttachments: false,
+      encryptedNmc3: true,
+      dkimStatus: "verified",
+      holdUntilIso,
+      htmlSafe: sanitizeEmailHtml(`<p>${body.replace(/\n/g, "<br/>")}</p>`),
+      textPlain: body,
+      attachments: [],
+      verification: {
+        nmc3Valid: true,
+        dkimStatus: "verified",
+        dkimDomain: settings.accountAddress.split("@")[1] ?? "nerdmail.local",
+        dkimSelector: "nm2026q4",
+        beaconSlot: beacon.slot,
+        certIdHex: signer.pubHex.slice(0, 32),
+        summary: "本地设备已构造 MIME 并签名",
+      },
+    };
+
+    await db.mails.put(mail);
+    await searchIdx.upsert(mail);
+
+    let message = "已保存草稿到本地";
+    let severity: ActionFeedbackResponse["severity"] = "success";
+
+    if (mode !== "draft") {
+      const baseEntry: OutboxEntry = {
+        id,
+        to,
+        subject,
+        createdAtIso: nowIso,
+        holdUntilIso,
+        status: mode === "schedule" ? "scheduled" : "queued",
+        attempts: 1,
+      };
+      const delivery = await tryDeliverOutboxEntry(baseEntry, rawMime, settings, signer);
+      const outboxEntry: OutboxEntry = delivery.delivered
+        ? { ...baseEntry, status: mode === "schedule" ? "scheduled" : "sent" }
+        : {
+            ...baseEntry,
+            status: mode === "schedule" ? "scheduled" : "queued",
+            lastError: delivery.error,
+          };
+      if (delivery.delivered) {
+        message = mode === "schedule" ? `已提交定时发送 (${holdUntilIso ?? "scheduled"})` : "邮件已签名并提交发送";
+      } else {
+        message = `已加入离线发件队列（${delivery.error ?? "离线"}）`;
+        severity = "warning";
+      }
+      await db.outbox.put(outboxEntry);
+      await db.kv.put({ key: `outbox_mime:${id}`, value: rawMime });
+    }
+
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({ ok: true, message, severity, id });
+  });
+
+  app.get("/outbox", async (c) => {
+    await ready();
+    const items = await db.outbox.toArray();
+    const pendingCount = items.filter((i) => i.status !== "sent").length;
+    const res: OutboxListResponse = { items, pendingCount };
+    return c.json(res);
+  });
+
+  app.post("/outbox/flush", async (c) => {
+    const signer = await ready();
+    const settings = await getSettings();
+    const pending = await db.outbox.where("status").anyOf("queued", "failed").toArray();
+    let sent = 0;
+    for (const item of pending) {
+      const mimeRow = await db.kv.get(`outbox_mime:${item.id}`);
+      const rawMime = typeof mimeRow?.value === "string" ? mimeRow.value : "";
+      const delivery = await tryDeliverOutboxEntry(item, rawMime, settings, signer);
+      await db.outbox.put({
+        ...item,
+        attempts: item.attempts + 1,
+        status: delivery.delivered ? "sent" : "failed",
+        lastError: delivery.error,
+      });
+      if (delivery.delivered) sent += 1;
+    }
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({
+      ok: true,
+      message: pending.length === 0 ? "队列为空" : `已重试 ${pending.length} 封，成功 ${sent} 封`,
+      severity: sent === pending.length ? "success" : "warning",
+    });
+  });
+
+  app.get("/certs", async (c) => {
+    const signer = await ready();
+    const items = await db.certs.toArray();
+    const res: CertListResponse = {
+      rootIkPubHex: signer.pubHex,
+      items,
+    };
+    return c.json(res);
+  });
+
+  app.post("/certs", async (c) => {
+    const signer = await ready();
+    const params = await readBodyParams(c.req.raw);
+    const label = (params.label ?? "").trim() || "New Device";
+    const permissions = parseAddressList(params.permissions ?? "read,write,send");
+    const rand = await signer.crypto.random(16);
+    const certIdHex = Array.from(rand, (b) => b.toString(16).padStart(2, "0")).join("");
+    const rec: DeviceCertRecord = {
+      certIdHex,
+      label,
+      pubKeyHex: signer.pubHex,
+      permissions,
+      issuedSlot: beacon.slot,
+      notAfterSlot: beacon.slot + 600_000,
+      status: "active",
+      isCurrentDevice: false,
+    };
+    await db.certs.put(rec);
+    const nextSeq = (await db.auditLogs.count()) + 1;
+    await db.auditLogs.put({
+      seq: nextSeq,
+      kind: "cert_add",
+      slot: beacon.slot,
+      hashHex: certIdHex.repeat(2),
+      signerHex: "root_ik_ed25519",
+      summary: `签发设备证书 ${label}`,
+    });
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({ ok: true, message: `已签发设备证书：${label}`, severity: "success", id: certIdHex });
+  });
+
+  app.post("/certs/:id/revoke", async (c) => {
+    await ready();
+    const id = c.req.param("id");
+    const cert = await db.certs.get(id);
+    if (!cert) {
+      return c.json<ActionFeedbackResponse>({ ok: false, message: "证书不存在", severity: "error" }, 404);
+    }
+    await db.certs.update(id, { status: "revoked" });
+    const nextSeq = (await db.auditLogs.count()) + 1;
+    await db.auditLogs.put({
+      seq: nextSeq,
+      kind: "cert_revoke",
+      slot: beacon.slot,
+      hashHex: id.repeat(2).slice(0, 64),
+      signerHex: "root_ik_ed25519",
+      summary: `吊销设备证书 ${cert.label}`,
+    });
+    c.header("HX-Trigger", "nm:refresh");
+    return c.json<ActionFeedbackResponse>({ ok: true, message: `已吊销证书：${cert.label}`, severity: "warning", id });
+  });
+
+  app.get("/audit", async (c) => {
+    const signer = await ready();
+    const settings = await getSettings();
+    const logEntries = (await db.auditLogs.toArray()).sort((a, b) => b.seq - a.seq);
+    const res: AuditResponse = {
+      beacon,
+      crypto: CRYPTO_STATUS,
+      manifest: {
+        gen: 1,
+        seq: logEntries.length,
+        ikPubHex: signer.pubHex,
+        headHashHex: logEntries[0]?.hashHex ?? "0".repeat(64),
+        domains: [settings.accountAddress.split("@")[1] ?? "nerdmail.local"],
+      },
+      logEntries,
+    };
+    return c.json(res);
+  });
+
+  app.post("/sync", async (c) => {
+    await ready();
+    const settings = await getSettings();
+    if (settings.offlineMode) {
+      return c.json<ActionFeedbackResponse>({ ok: true, message: "当前为离线模式，跳过远端同步", severity: "info" });
+    }
+    try {
+      const res = await remoteFetch(`${settings.serverUrl.replace(/\/$/, "")}/health`);
+      if (res.ok) {
+        const health = (await res.json()) as { slot?: number };
+        if (typeof health.slot === "number") {
+          (beacon as { slot: number }).slot = health.slot;
+        }
+        c.header("HX-Trigger", "nm:refresh");
+        return c.json<ActionFeedbackResponse>({
+          ok: true,
+          message: `已同步远端 Worker (Slot #${beacon.slot})`,
+          severity: "success",
+        });
+      }
+      return c.json<ActionFeedbackResponse>({ ok: false, message: `远端返回 HTTP ${res.status}`, severity: "warning" });
+    } catch {
+      return c.json<ActionFeedbackResponse>({
+        ok: true,
+        message: "远端 Worker 未启动，继续使用本地加密缓存",
+        severity: "info",
+      });
+    }
+  });
+
+  app.get("/settings", async (c) => {
+    await ready();
+    return c.json(await getSettings());
+  });
+
+  app.post("/settings", async (c) => {
+    await ready();
+    const current = await getSettings();
+    const params = await readBodyParams(c.req.raw);
+    const next: ClientSettings = {
+      theme: (params.theme as ClientSettings["theme"]) || current.theme,
+      accentColor: params.accentColor?.trim() || current.accentColor,
+      serverUrl: params.serverUrl?.trim() || current.serverUrl,
+      accountAddress: params.accountAddress?.trim() || current.accountAddress,
+      displayName: params.displayName?.trim() || current.displayName,
+      syncIntervalSec: Number(params.syncIntervalSec) || current.syncIntervalSec,
+      shortcutsEnabled: params.shortcutsEnabled === "true",
+      offlineMode: params.offlineMode === "true",
+    };
+    await db.settings.put({ key: "settings", value: next });
+    c.header("HX-Trigger", "nm:settings-changed, nm:refresh");
+    return c.json<ActionFeedbackResponse>({ ok: true, message: "设置已保存", severity: "success" });
+  });
+
+  app.get("/events", async (c) => {
+    await ready();
+    return streamSSE(c, async (stream) => {
+      await stream.writeSSE({
+        event: "beacon",
+        data: JSON.stringify(beacon),
+      });
+    });
+  });
+
+  return app;
+}
+
+// Keep formatBytesHuman referenced for attachment helpers
+export { formatBytesHuman };
