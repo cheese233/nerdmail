@@ -11,6 +11,10 @@ use aws_lc_rs::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ciborium::Value;
 use std::sync::Arc;
+use wasmtime::{Engine, Linker, Module, Store};
+use wasmtime_wasi::pipe::{MemoryInputPipe, MemoryOutputPipe};
+use wasmtime_wasi::preview1::{self, WasiP1Ctx};
+use wasmtime_wasi::WasiCtxBuilder;
 
 #[derive(Debug, Clone)]
 pub struct NmCryptoInfo {
@@ -38,8 +42,9 @@ pub struct RustlsAwsLcCrypto {
     rng: SystemRandom,
     device_ed: Ed25519KeyPair,
     device_cert_id: [u8; 16],
-    aot_nmkem_loaded: bool,
-    aot_nmlc_loaded: bool,
+    wasm_engine: Option<Engine>,
+    aot_nmkem: Option<Module>,
+    aot_nmlc: Option<Module>,
 }
 
 impl RustlsAwsLcCrypto {
@@ -56,47 +61,146 @@ impl RustlsAwsLcCrypto {
         let mut device_cert_id = [0u8; 16];
         device_cert_id.copy_from_slice(&pub_hash.as_ref()[..16]);
 
-        let (aot_nmkem_loaded, aot_nmlc_loaded) = Self::init_aot_modules();
+        let (wasm_engine, aot_nmkem, aot_nmlc) = Self::init_aot_modules();
 
         Ok(Self {
             rng,
             device_ed,
             device_cert_id,
-            aot_nmkem_loaded,
-            aot_nmlc_loaded,
+            wasm_engine,
+            aot_nmkem,
+            aot_nmlc,
         })
     }
 
-    fn init_aot_modules() -> (bool, bool) {
+    fn init_aot_modules() -> (Option<Engine>, Option<Module>, Option<Module>) {
         let mut cfg = wasmtime::Config::new();
         cfg.wasm_gc(true);
         cfg.wasm_function_references(true);
         cfg.wasm_simd(true);
         cfg.wasm_tail_call(true);
-        let Ok(engine) = wasmtime::Engine::new(&cfg) else {
-            return (false, false);
+        let Ok(engine) = Engine::new(&cfg) else {
+            return (None, None, None);
         };
 
         #[cfg(has_aot_nmkem)]
-        let nmkem_ok = {
+        let nmkem = {
             let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/nmkem.cwasm"));
-            unsafe { wasmtime::Module::deserialize(&engine, bytes).is_ok() }
+            unsafe { Module::deserialize(&engine, bytes).ok() }
         };
         #[cfg(not(has_aot_nmkem))]
-        let nmkem_ok = {
-            let _ = &engine;
-            false
-        };
+        let nmkem: Option<Module> = None;
 
         #[cfg(has_aot_nmlc)]
-        let nmlc_ok = {
+        let nmlc = {
             let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/nmlc.cwasm"));
-            unsafe { wasmtime::Module::deserialize(&engine, bytes).is_ok() }
+            unsafe { Module::deserialize(&engine, bytes).ok() }
         };
         #[cfg(not(has_aot_nmlc))]
-        let nmlc_ok = false;
+        let nmlc: Option<Module> = None;
 
-        (nmkem_ok, nmlc_ok)
+        (Some(engine), nmkem, nmlc)
+    }
+
+    /// Execute a CBOR `invoke -` command against a precompiled AOT WASI module (`core/docs/WASI.md` §2).
+    fn invoke_wasi_cbor(
+        engine: &Engine,
+        module: &Module,
+        artifact_name: &str,
+        op: &str,
+        args: &[&[u8]],
+    ) -> Result<Vec<u8>, String> {
+        let req_map = Value::Map(vec![
+            (Value::Text("op".into()), Value::Text(op.into())),
+            (
+                Value::Text("args".into()),
+                Value::Array(args.iter().map(|a| Value::Bytes(a.to_vec())).collect()),
+            ),
+        ]);
+        let mut req_cbor = Vec::new();
+        ciborium::into_writer(&req_map, &mut req_cbor).map_err(|e| e.to_string())?;
+        let stdin_hex = hex::encode(&req_cbor);
+
+        let stdout_pipe = MemoryOutputPipe::new(1024 * 1024);
+        let wasi_ctx = WasiCtxBuilder::new()
+            .args(&[artifact_name, "invoke", "-"])
+            .stdin(MemoryInputPipe::new(stdin_hex))
+            .stdout(stdout_pipe.clone())
+            .build_p1();
+
+        let mut linker: Linker<WasiP1Ctx> = Linker::new(engine);
+        preview1::add_to_linker_sync(&mut linker, |ctx| ctx).map_err(|e| e.to_string())?;
+
+        let mut store = Store::new(engine, wasi_ctx);
+        let instance = linker
+            .instantiate(&mut store, module)
+            .map_err(|e| e.to_string())?;
+        let start = instance
+            .get_typed_func::<(), ()>(&mut store, "_start")
+            .map_err(|e| e.to_string())?;
+        start.call(&mut store, ()).map_err(|e| e.to_string())?;
+
+        let out_hex = String::from_utf8(stdout_pipe.contents().to_vec())
+            .map_err(|e| e.to_string())?;
+        let resp_bytes = hex::decode(out_hex.trim()).map_err(|e| e.to_string())?;
+        let resp_val: Value =
+            ciborium::from_reader(resp_bytes.as_slice()).map_err(|e| e.to_string())?;
+        if let Value::Map(entries) = resp_val {
+            let mut ok = false;
+            let mut out = None;
+            let mut err = None;
+            for (k, v) in entries {
+                if let Value::Text(ks) = k {
+                    match ks.as_str() {
+                        "ok" => {
+                            if let Value::Bool(b) = v {
+                                ok = b;
+                            }
+                        }
+                        "out" => {
+                            if let Value::Bytes(b) = v {
+                                out = Some(b);
+                            }
+                        }
+                        "err" => {
+                            if let Value::Text(e) = v {
+                                err = Some(e);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if ok {
+                return out.ok_or_else(|| "missing `out` in WASI CBOR response".to_string());
+            }
+            return Err(err.unwrap_or_else(|| "WASI invoke failed".to_string()));
+        }
+        Err("malformed WASI CBOR response".to_string())
+    }
+
+    pub fn invoke_nmkem(&self, op: &str, args: &[&[u8]]) -> Result<Vec<u8>, String> {
+        let engine = self
+            .wasm_engine
+            .as_ref()
+            .ok_or_else(|| "wasmtime engine unavailable".to_string())?;
+        let module = self
+            .aot_nmkem
+            .as_ref()
+            .ok_or_else(|| "nmkem.cwasm not precompiled (run `just core wasi` first)".to_string())?;
+        Self::invoke_wasi_cbor(engine, module, "nmkem.wasm", op, args)
+    }
+
+    pub fn invoke_nmlc(&self, op: &str, args: &[&[u8]]) -> Result<Vec<u8>, String> {
+        let engine = self
+            .wasm_engine
+            .as_ref()
+            .ok_or_else(|| "wasmtime engine unavailable".to_string())?;
+        let module = self
+            .aot_nmlc
+            .as_ref()
+            .ok_or_else(|| "nmlc.cwasm not precompiled (run `just core wasi` first)".to_string())?;
+        Self::invoke_wasi_cbor(engine, module, "nmlc.wasm", op, args)
     }
 
     /// Produce `X-NM-Auth` and `X-NM-Sig` headers matching `packages/nmproto/src/request.ts` (§14.2).
@@ -149,8 +253,8 @@ impl NmCryptoAbi for RustlsAwsLcCrypto {
     fn info(&self) -> NmCryptoInfo {
         NmCryptoInfo {
             provider: "nmrust-rustls-awslc+wasmtime-aot",
-            aot_nmkem_loaded: self.aot_nmkem_loaded,
-            aot_nmlc_loaded: self.aot_nmlc_loaded,
+            aot_nmkem_loaded: self.aot_nmkem.is_some(),
+            aot_nmlc_loaded: self.aot_nmlc.is_some(),
         }
     }
 

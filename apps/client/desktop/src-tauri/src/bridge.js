@@ -69,4 +69,21 @@
       ctx.fetch = tauriLocalFetch;
     }
   });
+
+  // Forward Tauri `nm:realtime` push events (from Rust /ws subscriber) to htmx `nm:refresh`
+  const tauri = window.__TAURI_INTERNALS__;
+  if (tauri && typeof tauri.transformCallback === "function" && typeof tauri.invoke === "function") {
+    const handlerId = tauri.transformCallback(function () {
+      if (document.body) {
+        document.body.dispatchEvent(new CustomEvent("nm:refresh"));
+      }
+    });
+    tauri
+      .invoke("plugin:event|listen", {
+        event: "nm:realtime",
+        target: { kind: "Any" },
+        handler: handlerId,
+      })
+      .catch(function () {});
+  }
 })();

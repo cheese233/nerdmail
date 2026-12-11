@@ -7,6 +7,17 @@ if ("serviceWorker" in navigator) {
   const swUrl = isDev ? "/src/sw/sw.ts" : "/sw.js";
   navigator.serviceWorker
     .register(swUrl, { type: "module", scope: "/" })
+    .then(() => navigator.serviceWorker.ready)
+    .then(() => {
+      const es = new EventSource("/local/events");
+      const triggerRefresh = () => {
+        if (document.body) {
+          document.body.dispatchEvent(new CustomEvent("nm:refresh"));
+        }
+      };
+      es.addEventListener("object", triggerRefresh);
+      es.addEventListener("log", triggerRefresh);
+    })
     .catch((err) => {
       console.error("[nerdmail/web] Service Worker registration failed:", err);
     });

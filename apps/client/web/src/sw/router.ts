@@ -20,6 +20,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { DEFAULT_SETTINGS, ensureSeedData, MailSearchIndex, NerdMailDb } from "./db.ts";
 import { buildOutboundMime, createNmWebSigner, sanitizeEmailHtml, type NmWebSigner } from "./nmweb.ts";
+import { SwRealtimeHub } from "./realtime.ts";
 
 const FOLDER_META: ReadonlyArray<{ id: FolderId; label: string; icon: string }> = [
   { id: "inbox", label: "收件箱", icon: "inbox" },
@@ -97,6 +98,7 @@ function buildMailFrameCss(theme: ClientSettings["theme"], accent: string): stri
 export function createSwApp(deps: SwAppDeps = {}) {
   const db = deps.db ?? new NerdMailDb();
   const searchIdx = new MailSearchIndex();
+  const realtime = new SwRealtimeHub();
   const remoteFetch = deps.fetchRemote ?? globalThis.fetch.bind(globalThis);
   let readyPromise: Promise<void> | null = null;
   let signerPromise: Promise<NmWebSigner> | null = null;
@@ -583,10 +585,22 @@ export function createSwApp(deps: SwAppDeps = {}) {
 
   app.get("/events", async (c) => {
     await ready();
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
+    realtime.ensureConnected(settings.serverUrl, settings.offlineMode);
     return streamSSE(c, async (stream) => {
       await stream.writeSSE({
         event: "beacon",
         data: JSON.stringify(beacon),
+      });
+      const unsub = realtime.subscribe((eventName, dataJson) => {
+        void stream.writeSSE({ event: eventName, data: dataJson });
+      });
+      stream.onAbort(() => {
+        unsub();
+      });
+      // Keep SSE connection alive until aborted
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => resolve());
       });
     });
   });

@@ -2,6 +2,7 @@ pub mod db;
 pub mod mail;
 pub mod models;
 pub mod nmca;
+pub mod realtime;
 pub mod router;
 pub mod theme;
 
@@ -88,6 +89,7 @@ pub fn run() {
                 None => Arc::new(db::LocalDb::open_in_memory().expect("failed to open memory DB")),
             };
             let state = router::AppState::new(db, crypto);
+            realtime::spawn_realtime_worker(app.handle().clone(), state.clone());
             let axum_router = router::build_router(state);
             app.manage(axum_router);
 
