@@ -1,0 +1,39 @@
+# NerdMail TypeScript Backend recipes (mounted as `mod backend` from root justfile).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+backend_dir := source_directory()
+
+mod worker 'worker'
+
+# List all backend recipes
+default:
+    @just --list --list-submodules --justfile "{{source_file()}}"
+
+# Install backend + infra workspace dependencies inside backend/
+install:
+    pnpm --dir "{{backend_dir}}" install
+
+# Typecheck all backend & infra TypeScript packages
+typecheck:
+    pnpm --dir "{{backend_dir}}" -r typecheck
+
+# Run all backend unit and integration tests
+test:
+    pnpm --dir "{{backend_dir}}" test
+
+# Run tests for a single @nerdmail/<pkg> backend package
+test-pkg pkg:
+    pnpm --dir "{{backend_dir}}" --filter "@nerdmail/{{pkg}}" test
+
+# Build Cloudflare Worker bundle via Vite+
+build:
+    pnpm --dir "{{backend_dir}}" --filter @nerdmail/worker build
+
+# Start local Cloudflare Worker dev server via Vite+
+dev:
+    pnpm --dir "{{backend_dir}}" --filter @nerdmail/worker dev
+
+# Full TypeScript backend gate (typecheck + tests + worker build)
+check: typecheck test build

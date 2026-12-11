@@ -5,4 +5,4 @@ dist/
 .cloudflare/
 *.tsbuildinfo
 .pulumi/
-apps/worker/.dev.vars
+backend/worker/.dev.vars

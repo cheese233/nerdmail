@@ -1,5 +1,5 @@
-# NerdMail monorepo command runner
-# Subrepos are mounted as `just` modules (e.g. `just core check`, `just worker build`, `just infra preview`).
+# NerdMail polyglot monorepo command runner (zero root package.json / node_modules).
+# Subsystems are mounted as `just` modules (e.g. `just core check`, `just backend check`, `just client web dev`, `just infra preview`).
 # Uses `wslc` on Windows and `docker` on Linux/macOS (override via CONTAINER_CLI).
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
@@ -7,9 +7,9 @@ set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 
 # Crypto core (OCaml + Coq + C SIMD + WASI)
 mod core
-# Cloudflare Worker backend (Vite+ + @cloudflare/vite-plugin)
-mod worker 'apps/worker'
-# Self-contained client workspace (MDUI v2 + htmx 4 + SW + Tauri v2)
+# TypeScript backend + Cloudflare Worker (isolated pnpm workspace in backend/)
+mod backend 'backend'
+# Client workspace (MDUI v2 + htmx 4 + SW + Tauri v2, isolated in apps/client/)
 mod client 'apps/client'
 # Pulumi TypeScript IaC (Cloudflare + AWS SES)
 mod infra
@@ -18,42 +18,18 @@ mod infra
 default:
     @just --list --list-submodules
 
-# Install workspace dependencies
+# Install dependencies for both backend and client workspaces
 install:
-    pnpm install
-
-# Typecheck all TypeScript workspace packages
-typecheck:
-    pnpm -r typecheck
-
-# Run all TypeScript unit and integration tests
-test:
-    pnpm test
-
-# Run tests for a single @nerdmail/<pkg> workspace package
-test-pkg pkg:
-    pnpm --filter "@nerdmail/{{pkg}}" test
-
-# Build Cloudflare Worker bundle via Vite+
-build:
-    just worker build
-
-# Start local Cloudflare Worker dev server via Vite+
-dev:
-    just worker dev
+    just backend install
+    just client install
 
 # Full TypeScript backend gate (typecheck + tests + worker build)
-check: typecheck test build
+check:
+    just backend check
 
-# Full monorepo gate (crypto core + TypeScript backend)
+# Full monorepo gate (crypto core + backend + client)
 check-all:
     just core check
-    just check
-
-# Preview Pulumi infrastructure deployment (builds worker first)
-preview *args:
-    just infra preview {{args}}
-
-# Deploy Cloudflare Workers + AWS SES via Pulumi (builds worker first)
-deploy *args:
-    just infra up {{args}}
+    just backend check
+    just client typecheck
+    just client test

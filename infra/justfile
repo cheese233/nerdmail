@@ -11,7 +11,7 @@ default:
 
 # Typecheck Pulumi TypeScript infrastructure code
 typecheck:
-    pnpm --filter @nerdmail/infra typecheck
+    pnpm --dir "{{infra_dir}}/../backend" --filter @nerdmail/infra typecheck
 
 # Initialize a Pulumi stack (default: dev)
 stack-init stack="dev":
@@ -23,12 +23,12 @@ stack-select stack:
 
 # Build Worker bundle and preview Pulumi changes
 preview *args:
-    pnpm --filter @nerdmail/worker build
+    pnpm --dir "{{infra_dir}}/../backend" --filter @nerdmail/worker build
     pulumi -C "{{infra_dir}}" preview {{args}}
 
 # Build Worker bundle and deploy via Pulumi
 up *args:
-    pnpm --filter @nerdmail/worker build
+    pnpm --dir "{{infra_dir}}/../backend" --filter @nerdmail/worker build
     pulumi -C "{{infra_dir}}" up {{args}}
 
 # Refresh Pulumi stack state against cloud providers

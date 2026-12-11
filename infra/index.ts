@@ -32,7 +32,7 @@ const awsRegion = awsConfig.get("region") ?? config.get("awsRegion") ?? "us-east
 // Bundle emitted by `pnpm --filter @nerdmail/worker build` (Vite+ + @cloudflare/vite-plugin)
 const defaultBundlePath = path.resolve(
   __dirname,
-  "../apps/worker/.cloudflare/output/v1/workers/default/bundle/index.js",
+  "../backend/worker/.cloudflare/output/v1/workers/default/bundle/index.js",
 );
 const workerBundlePath = config.get("workerBundlePath") ?? defaultBundlePath;
 if (!fs.existsSync(workerBundlePath)) {

@@ -11,19 +11,19 @@ default:
 
 # Run local Cloudflare Worker dev server with Vite+
 dev:
-    pnpm --filter @nerdmail/worker dev
+    pnpm --dir "{{worker_dir}}/.." --filter @nerdmail/worker dev
 
 # Build Cloudflare Worker bundle with Vite+ and @cloudflare/vite-plugin
 build:
-    pnpm --filter @nerdmail/worker build
+    pnpm --dir "{{worker_dir}}/.." --filter @nerdmail/worker build
 
 # Run Vite+ checks (lint/format/type) in worker
 check:
-    pnpm --filter @nerdmail/worker check
+    pnpm --dir "{{worker_dir}}/.." --filter @nerdmail/worker check
 
 # Typecheck worker TypeScript sources
 typecheck:
-    pnpm --filter @nerdmail/worker typecheck
+    pnpm --dir "{{worker_dir}}/.." --filter @nerdmail/worker typecheck
 
 # Remove worker build artifacts
 [windows]

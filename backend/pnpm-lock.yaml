@@ -15,38 +15,7 @@ importers:
         specifier: ^4.1.0
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(vite@8.4.2(@types/node@22.20.7))
 
-  apps/worker:
-    dependencies:
-      '@nerdmail/backend-core':
-        specifier: workspace:*
-        version: link:../../packages/backend-core
-      '@nerdmail/mail-ses':
-        specifier: workspace:*
-        version: link:../../packages/mail-ses
-      '@nerdmail/nmca-wasm':
-        specifier: workspace:*
-        version: link:../../packages/nmca-wasm
-      '@nerdmail/nmproto':
-        specifier: workspace:*
-        version: link:../../packages/nmproto
-    devDependencies:
-      '@cloudflare/config':
-        specifier: ^1.0.0
-        version: 1.0.0
-      '@cloudflare/vite-plugin':
-        specifier: ^2.0.1
-        version: 2.0.1(@types/node@22.20.7)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@22.20.7)(tsrs@7.1.0-beta.tsrs7)(typescript@5.9.3))(workerd@1.20261207.1)
-      '@cloudflare/workers-types':
-        specifier: ^4.20260401.0
-        version: 4.20260702.1
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
-      vite-plus:
-        specifier: ^1.9.0
-        version: 1.9.0(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(@vitest/ui@5.1.2(vitest@5.1.2))(typescript@5.9.3)
-
-  infra:
+  ../infra:
     dependencies:
       '@pulumi/aws':
         specifier: ^7.56.0
@@ -115,6 +84,37 @@ importers:
       vitest:
         specifier: ^4.1.0
         version: 4.1.12(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(vite@8.4.2(@types/node@22.20.7))
+
+  worker:
+    dependencies:
+      '@nerdmail/backend-core':
+        specifier: workspace:*
+        version: link:../packages/backend-core
+      '@nerdmail/mail-ses':
+        specifier: workspace:*
+        version: link:../packages/mail-ses
+      '@nerdmail/nmca-wasm':
+        specifier: workspace:*
+        version: link:../packages/nmca-wasm
+      '@nerdmail/nmproto':
+        specifier: workspace:*
+        version: link:../packages/nmproto
+    devDependencies:
+      '@cloudflare/config':
+        specifier: ^1.0.0
+        version: 1.0.0
+      '@cloudflare/vite-plugin':
+        specifier: ^2.0.1
+        version: 2.0.1(@types/node@22.20.7)(@voidzero-dev/vite-plus-core@8.4.0(@types/node@22.20.7)(tsrs@7.1.0-beta.tsrs7)(typescript@5.9.3))(workerd@1.20261207.1)
+      '@cloudflare/workers-types':
+        specifier: ^4.20260401.0
+        version: 4.20260702.1
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vite-plus:
+        specifier: ^1.9.0
+        version: 1.9.0(@opentelemetry/api@1.9.1)(@types/node@22.20.7)(@vitest/ui@5.1.2(vitest@5.1.2))(typescript@5.9.3)
 
 packages:
 
