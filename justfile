@@ -9,6 +9,10 @@ set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 mod core
 # Cloudflare Worker backend (Vite+ + @cloudflare/vite-plugin)
 mod worker 'apps/worker'
+# Browser PWA + Hono Service Worker client
+mod web 'apps/web'
+# Tauri v2 Desktop client (in-process Axum + rustls NMCA v3 + Wasmtime AOT)
+mod desktop 'apps/desktop'
 # Pulumi TypeScript IaC (Cloudflare + AWS SES)
 mod infra
 
@@ -39,22 +43,6 @@ build:
 # Start local Cloudflare Worker dev server via Vite+
 dev:
     just worker dev
-
-# Start browser PWA + Service Worker dev server
-dev-web:
-    pnpm dev:web
-
-# Build browser PWA + Service Worker bundle
-build-web:
-    pnpm build:web
-
-# Start Tauri v2 desktop app in dev mode
-dev-desktop:
-    pnpm dev:desktop
-
-# Run Rust tests for Tauri v2 desktop backend (in-process Axum + rustls NMCA ABI)
-test-desktop:
-    cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 # Full TypeScript backend gate (typecheck + tests + worker build)
 check: typecheck test build

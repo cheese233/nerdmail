@@ -1,0 +1,35 @@
+# NerdMail Browser PWA + Service Worker recipes (mounted as `mod web` from root justfile).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+web_dir := source_directory()
+
+# List all web recipes
+default:
+    @just --list --justfile "{{source_file()}}"
+
+# Start browser PWA + Hono Service Worker dev server (http://localhost:5174)
+dev:
+    pnpm --filter @nerdmail/web dev
+
+# Build browser PWA + Service Worker bundle with Vite+
+build:
+    pnpm --filter @nerdmail/web build
+
+# Run Service Worker Hono router unit tests
+test:
+    pnpm --filter @nerdmail/web test
+
+# Typecheck web TypeScript sources
+typecheck:
+    pnpm --filter @nerdmail/web typecheck
+
+# Remove web build artifacts
+[windows]
+clean:
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "{{web_dir}}/dist", "{{web_dir}}/index.html"
+
+[unix]
+clean:
+    rm -rf "{{web_dir}}/dist" "{{web_dir}}/index.html"

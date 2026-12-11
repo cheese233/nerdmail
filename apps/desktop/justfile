@@ -1,0 +1,39 @@
+# NerdMail Tauri v2 Desktop recipes (mounted as `mod desktop` from root justfile).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+desktop_dir := source_directory()
+
+# List all desktop recipes
+default:
+    @just --list --justfile "{{source_file()}}"
+
+# Start Tauri v2 desktop app in dev mode (Vite+ + in-process Axum Rust backend)
+dev:
+    pnpm --filter @nerdmail/desktop tauri dev
+
+# Build desktop frontend assets with Vite+
+build-frontend:
+    pnpm --filter @nerdmail/desktop build
+
+# Build full Tauri v2 desktop bundle
+build:
+    pnpm --filter @nerdmail/desktop tauri build
+
+# Run Rust tests (rustls/aws-lc-rs NMCA v3 ABI + in-process Axum Router + SQLite FTS5)
+test:
+    cargo test --manifest-path "{{desktop_dir}}/src-tauri/Cargo.toml"
+
+# Typecheck desktop TypeScript sources
+typecheck:
+    pnpm --filter @nerdmail/desktop typecheck
+
+# Remove desktop build artifacts
+[windows]
+clean:
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "{{desktop_dir}}/dist", "{{desktop_dir}}/index.html", "{{desktop_dir}}/src-tauri/target"
+
+[unix]
+clean:
+    rm -rf "{{desktop_dir}}/dist" "{{desktop_dir}}/index.html" "{{desktop_dir}}/src-tauri/target"
