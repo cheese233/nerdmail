@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "vite-plus";
 
-const sharedIndexHtmlPath = resolve(import.meta.dirname, "../../packages/ui-templates/src/index.html");
+const sharedIndexHtmlPath = resolve(import.meta.dirname, "../packages/ui-templates/src/index.html");
 const localIndexHtmlPath = resolve(import.meta.dirname, "index.html");
 
 function syncSharedHtml() {

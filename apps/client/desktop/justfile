@@ -11,15 +11,15 @@ default:
 
 # Start Tauri v2 desktop app in dev mode (Vite+ + in-process Axum Rust backend)
 dev:
-    pnpm --filter @nerdmail/desktop tauri dev
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri dev
 
 # Build desktop frontend assets with Vite+
 build-frontend:
-    pnpm --filter @nerdmail/desktop build
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop build
 
 # Build full Tauri v2 desktop bundle
 build:
-    pnpm --filter @nerdmail/desktop tauri build
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri build
 
 # Run Rust tests (rustls/aws-lc-rs NMCA v3 ABI + in-process Axum Router + SQLite FTS5)
 test:
@@ -27,7 +27,7 @@ test:
 
 # Typecheck desktop TypeScript sources
 typecheck:
-    pnpm --filter @nerdmail/desktop typecheck
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop typecheck
 
 # Remove desktop build artifacts
 [windows]

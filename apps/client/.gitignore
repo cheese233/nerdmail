@@ -1,0 +1,7 @@
+node_modules/
+dist/
+target/
+.vite/
+*.tsbuildinfo
+web/index.html
+desktop/index.html

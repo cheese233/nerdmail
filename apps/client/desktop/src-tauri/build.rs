@@ -9,6 +9,7 @@ fn precompile_wasi_artifact(name: &str, cfg_flag: &str) {
         .join("..")
         .join("..")
         .join("..")
+        .join("..")
         .join("core")
         .join("dist")
         .join(format!("{name}.wasm"));

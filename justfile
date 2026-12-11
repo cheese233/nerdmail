@@ -9,10 +9,8 @@ set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
 mod core
 # Cloudflare Worker backend (Vite+ + @cloudflare/vite-plugin)
 mod worker 'apps/worker'
-# Browser PWA + Hono Service Worker client
-mod web 'apps/web'
-# Tauri v2 Desktop client (in-process Axum + rustls NMCA v3 + Wasmtime AOT)
-mod desktop 'apps/desktop'
+# Self-contained client workspace (MDUI v2 + htmx 4 + SW + Tauri v2)
+mod client 'apps/client'
 # Pulumi TypeScript IaC (Cloudflare + AWS SES)
 mod infra
 

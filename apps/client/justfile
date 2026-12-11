@@ -1,0 +1,28 @@
+# NerdMail Client recipes (mounted as `mod client` from root justfile).
+# Self-contained workspace: all client node_modules and lockfile stay inside apps/client/.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+client_dir := source_directory()
+
+mod web 'web'
+mod desktop 'desktop'
+
+# List all client recipes
+default:
+    @just --list --list-submodules --justfile "{{source_file()}}"
+
+# Install isolated client workspace dependencies inside apps/client/
+install:
+    pnpm --dir "{{client_dir}}" install
+
+# Typecheck all client packages (contract, ui-templates, web, desktop)
+typecheck:
+    pnpm --dir "{{client_dir}}" -r typecheck
+
+# Run all client TypeScript & Rust tests
+test:
+    pnpm --dir "{{client_dir}}" --filter @nerdmail/client-contract test
+    pnpm --dir "{{client_dir}}" --filter @nerdmail/web test
+    cargo test --manifest-path "{{client_dir}}/desktop/src-tauri/Cargo.toml"

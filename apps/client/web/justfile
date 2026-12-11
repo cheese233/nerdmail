@@ -11,19 +11,19 @@ default:
 
 # Start browser PWA + Hono Service Worker dev server (http://localhost:5174)
 dev:
-    pnpm --filter @nerdmail/web dev
+    pnpm --dir "{{web_dir}}/.." --filter @nerdmail/web dev
 
 # Build browser PWA + Service Worker bundle with Vite+
 build:
-    pnpm --filter @nerdmail/web build
+    pnpm --dir "{{web_dir}}/.." --filter @nerdmail/web build
 
 # Run Service Worker Hono router unit tests
 test:
-    pnpm --filter @nerdmail/web test
+    pnpm --dir "{{web_dir}}/.." --filter @nerdmail/web test
 
 # Typecheck web TypeScript sources
 typecheck:
-    pnpm --filter @nerdmail/web typecheck
+    pnpm --dir "{{web_dir}}/.." --filter @nerdmail/web typecheck
 
 # Remove web build artifacts
 [windows]

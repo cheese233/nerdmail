@@ -6,6 +6,3 @@ dist/
 *.tsbuildinfo
 .pulumi/
 apps/worker/.dev.vars
-target/
-apps/web/index.html
-apps/desktop/index.html
