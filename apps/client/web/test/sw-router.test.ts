@@ -19,6 +19,13 @@ describe("@nerdmail/web Service Worker Hono backend", () => {
     const searchJson = (await searchRes.json()) as { total: number; items: Array<{ id: string }> };
     expect(searchJson.total).toBeGreaterThanOrEqual(1);
     expect(searchJson.items.some((i) => i.id === "nm-beacon-002")).toBe(true);
+
+    const detailRes = await app.request("/local/mail/nm-welcome-001", {
+      headers: { "X-NM-System-Accent": "#0078d4" },
+    });
+    expect(detailRes.status).toBe(200);
+    const detailJson = (await detailRes.json()) as { frameCss?: string };
+    expect(detailJson.frameCss).toContain("--nm-accent:#0078d4");
   });
 
   it("queues offline compose, supports scheduled send, and manages device certs", async () => {

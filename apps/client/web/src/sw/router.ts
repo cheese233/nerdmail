@@ -70,8 +70,13 @@ async function readBodyParams(req: Request): Promise<Record<string, string>> {
   return out;
 }
 
+function normalizeHex(raw: string | null | undefined, fallback = "#4f46e5"): string {
+  const s = (raw ?? "").trim();
+  return /^#[0-9a-f]{6}$/i.test(s) ? s.toLowerCase() : fallback;
+}
+
 function buildMailFrameCss(theme: ClientSettings["theme"], accent: string): string {
-  const accentCss = /^#[0-9a-f]{6}$/i.test(accent) ? accent : "AccentColor";
+  const accentCss = normalizeHex(accent);
   const base =
     `:root{--nm-accent:${accentCss};--nm-bg:#ffffff;--nm-fg:#1c1b1f;--nm-muted:#49454f;--nm-surface:#f3f4f6;--nm-border:#e0e2ec}` +
     `body{margin:0;padding:12px 14px;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;line-height:1.65;word-break:break-word;background:var(--nm-bg);color:var(--nm-fg)}` +
@@ -116,9 +121,18 @@ export function createSwApp(deps: SwAppDeps = {}) {
     return signerPromise;
   }
 
-  async function getSettings(): Promise<ClientSettings> {
+  let lastDetectedSystemAccent = "#4f46e5";
+
+  async function getSettings(systemAccentHeader?: string | null): Promise<ClientSettings> {
+    if (systemAccentHeader && /^#[0-9a-f]{6}$/i.test(systemAccentHeader.trim())) {
+      lastDetectedSystemAccent = systemAccentHeader.trim().toLowerCase();
+    }
     const row = await db.settings.get("settings");
-    return row?.value ?? DEFAULT_SETTINGS;
+    const base = row?.value ?? DEFAULT_SETTINGS;
+    const effectiveAccentColor = base.useSystemAccent
+      ? lastDetectedSystemAccent
+      : normalizeHex(base.accentColor);
+    return { ...base, effectiveAccentColor };
   }
 
   async function getFolders(): Promise<FolderSummary[]> {
@@ -177,7 +191,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
 
   app.get("/bootstrap", async (c) => {
     await ready();
-    const settings = await getSettings();
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
     const folders = await getFolders();
     const unlocked = Boolean((await db.kv.get("unlocked"))?.value ?? true);
     const outboxPending = await db.outbox.where("status").anyOf("queued", "scheduled", "failed").count();
@@ -251,7 +265,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
       await db.mails.update(id, { unread: false });
       c.header("HX-Trigger", "nm:refresh");
     }
-    const settings = await getSettings();
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
     const frameCss = buildMailFrameCss(settings.theme, settings.effectiveAccentColor);
     return c.json({ ...mail, unread: false, frameCss });
   });
@@ -541,20 +555,20 @@ export function createSwApp(deps: SwAppDeps = {}) {
 
   app.get("/settings", async (c) => {
     await ready();
-    return c.json(await getSettings());
+    return c.json(await getSettings(c.req.header("X-NM-System-Accent")));
   });
 
   app.post("/settings", async (c) => {
     await ready();
-    const current = await getSettings();
+    const current = await getSettings(c.req.header("X-NM-System-Accent"));
     const params = await readBodyParams(c.req.raw);
     const useSystemAccent = params.useSystemAccent === "true";
-    const accentColor = params.accentColor?.trim() || current.accentColor;
+    const accentColor = normalizeHex(params.accentColor, current.accentColor);
     const next: ClientSettings = {
       theme: (params.theme as ClientSettings["theme"]) || current.theme,
       accentColor,
       useSystemAccent,
-      effectiveAccentColor: useSystemAccent ? "system" : accentColor,
+      effectiveAccentColor: useSystemAccent ? lastDetectedSystemAccent : accentColor,
       serverUrl: params.serverUrl?.trim() || current.serverUrl,
       accountAddress: params.accountAddress?.trim() || current.accountAddress,
       displayName: params.displayName?.trim() || current.displayName,
