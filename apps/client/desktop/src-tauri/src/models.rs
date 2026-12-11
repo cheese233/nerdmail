@@ -26,6 +26,10 @@ pub struct CryptoStatus {
 pub struct ClientSettings {
     pub theme: String,
     pub accent_color: String,
+    #[serde(default = "default_true")]
+    pub use_system_accent: bool,
+    #[serde(default = "default_accent")]
+    pub effective_accent_color: String,
     pub server_url: String,
     pub account_address: String,
     pub display_name: String,
@@ -34,11 +38,23 @@ pub struct ClientSettings {
     pub offline_mode: bool,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_accent() -> String {
+    "#4f46e5".into()
+}
+
 impl Default for ClientSettings {
     fn default() -> Self {
+        let sys_accent = crate::theme::detect_system_accent_color()
+            .unwrap_or_else(|| "#4f46e5".into());
         Self {
             theme: "auto".into(),
-            accent_color: "#4f46e5".into(),
+            accent_color: sys_accent.clone(),
+            use_system_accent: true,
+            effective_accent_color: sys_accent,
             server_url: "http://localhost:5173".into(),
             account_address: "alice@nerdmail.local".into(),
             display_name: "Alice (NerdMail Desktop)".into(),
@@ -105,6 +121,8 @@ pub struct MailDetail {
     pub hold_until_iso: Option<String>,
     pub html_safe: String,
     pub text_plain: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_css: Option<String>,
     pub attachments: Vec<MailAttachment>,
     pub verification: MailVerification,
 }

@@ -53,6 +53,8 @@ export interface CryptoStatus {
 export interface ClientSettings {
   readonly theme: ThemeMode;
   readonly accentColor: string;
+  readonly useSystemAccent: boolean;
+  readonly effectiveAccentColor: string;
   readonly serverUrl: string;
   readonly accountAddress: string;
   readonly displayName: string;
@@ -111,6 +113,7 @@ export interface MailDetail extends MailSummary {
   readonly cc: readonly string[];
   readonly htmlSafe: string;
   readonly textPlain: string;
+  readonly frameCss?: string;
   readonly attachments: readonly MailAttachment[];
   readonly verification: MailVerification;
 }

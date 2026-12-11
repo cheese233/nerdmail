@@ -44,6 +44,8 @@ export class NerdMailDb extends Dexie {
 export const DEFAULT_SETTINGS: ClientSettings = {
   theme: "auto",
   accentColor: "#4f46e5",
+  useSystemAccent: true,
+  effectiveAccentColor: "system",
   serverUrl: "http://localhost:5173",
   accountAddress: "alice@nerdmail.local",
   displayName: "Alice (NerdMail)",

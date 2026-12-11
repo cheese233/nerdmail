@@ -70,6 +70,25 @@ async function readBodyParams(req: Request): Promise<Record<string, string>> {
   return out;
 }
 
+function buildMailFrameCss(theme: ClientSettings["theme"], accent: string): string {
+  const accentCss = /^#[0-9a-f]{6}$/i.test(accent) ? accent : "AccentColor";
+  const base =
+    `:root{--nm-accent:${accentCss};--nm-bg:#ffffff;--nm-fg:#1c1b1f;--nm-muted:#49454f;--nm-surface:#f3f4f6;--nm-border:#e0e2ec}` +
+    `body{margin:0;padding:12px 14px;font-family:system-ui,-apple-system,'Segoe UI',Roboto,'Noto Sans SC',sans-serif;line-height:1.65;word-break:break-word;background:var(--nm-bg);color:var(--nm-fg)}` +
+    `a{color:var(--nm-accent);text-decoration-thickness:1.5px}` +
+    `blockquote{margin:12px 0;padding:6px 14px;border-left:3px solid var(--nm-accent);background:var(--nm-surface);color:var(--nm-muted);border-radius:0 8px 8px 0}` +
+    `pre,code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--nm-surface);border-radius:6px}` +
+    `code{padding:1px 5px;font-size:.9em}` +
+    `pre{padding:12px;white-space:pre-wrap;border:1px solid var(--nm-border)}` +
+    `hr{border:0;border-top:1px solid var(--nm-border);margin:16px 0}` +
+    `img{max-width:100%;height:auto;border-radius:6px}` +
+    `table{border-collapse:collapse;max-width:100%}th,td{border:1px solid var(--nm-border);padding:6px 10px}`;
+  const darkVars = "--nm-bg:#141218;--nm-fg:#e6e0e9;--nm-muted:#cac4d0;--nm-surface:#211f26;--nm-border:#49454f";
+  if (theme === "dark") return `:root{color-scheme:dark}${base}:root{${darkVars}}`;
+  if (theme === "light") return `:root{color-scheme:light}${base}`;
+  return `:root{color-scheme:light dark}${base}@media (prefers-color-scheme:dark){:root{${darkVars}}}`;
+}
+
 export function createSwApp(deps: SwAppDeps = {}) {
   const db = deps.db ?? new NerdMailDb();
   const searchIdx = new MailSearchIndex();
@@ -232,7 +251,9 @@ export function createSwApp(deps: SwAppDeps = {}) {
       await db.mails.update(id, { unread: false });
       c.header("HX-Trigger", "nm:refresh");
     }
-    return c.json({ ...mail, unread: false });
+    const settings = await getSettings();
+    const frameCss = buildMailFrameCss(settings.theme, settings.effectiveAccentColor);
+    return c.json({ ...mail, unread: false, frameCss });
   });
 
   app.post("/mail/:id/star", async (c) => {
@@ -527,9 +548,13 @@ export function createSwApp(deps: SwAppDeps = {}) {
     await ready();
     const current = await getSettings();
     const params = await readBodyParams(c.req.raw);
+    const useSystemAccent = params.useSystemAccent === "true";
+    const accentColor = params.accentColor?.trim() || current.accentColor;
     const next: ClientSettings = {
       theme: (params.theme as ClientSettings["theme"]) || current.theme,
-      accentColor: params.accentColor?.trim() || current.accentColor,
+      accentColor,
+      useSystemAccent,
+      effectiveAccentColor: useSystemAccent ? "system" : accentColor,
       serverUrl: params.serverUrl?.trim() || current.serverUrl,
       accountAddress: params.accountAddress?.trim() || current.accountAddress,
       displayName: params.displayName?.trim() || current.displayName,

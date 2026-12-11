@@ -1,11 +1,13 @@
 /// <reference path="./vite-env.d.ts" />
 /**
- * Generic htmx 4 JSON-to-Nunjucks template adapter + vendor boot.
+ * Generic htmx 4 JSON-to-Nunjucks template adapter + MDUI v2 theme/color-scheme boot.
  * Automatically registers every `src/templates/*.html` file by basename (e.g. `mail-list.html` -> `mail-list`).
  * Zero application business logic lives here.
  */
 import "mdui/mdui.css";
 import "mdui";
+import { setColorScheme } from "mdui/functions/setColorScheme.js";
+import { setTheme } from "mdui/functions/setTheme.js";
 import htmx from "htmx.org";
 import nunjucks from "nunjucks";
 
@@ -27,6 +29,41 @@ for (const [path, source] of Object.entries(rawTemplateModules)) {
     templates.set(match[1], source);
     templates.set(`tpl-${match[1]}`, source);
   }
+}
+
+function rgbToHex(rgb: string): string | null {
+  const m = rgb.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!m) return null;
+  const r = Number(m[1]).toString(16).padStart(2, "0");
+  const g = Number(m[2]).toString(16).padStart(2, "0");
+  const b = Number(m[3]).toString(16).padStart(2, "0");
+  return `#${r}${g}${b}`;
+}
+
+/** Resolve browser/OS system AccentColor keyword to a `#rrggbb` hex string for MDUI v2 `setColorScheme`. */
+function probeBrowserSystemAccent(): string {
+  const probe = document.createElement("span");
+  probe.style.color = "AccentColor";
+  probe.style.display = "none";
+  document.body.appendChild(probe);
+  const computed = getComputedStyle(probe).color;
+  probe.remove();
+  return rgbToHex(computed) ?? "#4f46e5";
+}
+
+function applyMduiThemeFromSlot(): void {
+  const marker = document.querySelector<HTMLElement>("#theme-slot [data-nm-theme]");
+  if (!marker) return;
+  const theme = marker.dataset.nmTheme;
+  if (theme === "light" || theme === "dark" || theme === "auto") {
+    setTheme(theme);
+  }
+  const rawAccent = (marker.dataset.nmAccent ?? "").trim();
+  const hex =
+    /^#[0-9a-f]{6}$/i.test(rawAccent)
+      ? rawAccent
+      : probeBrowserSystemAccent();
+  setColorScheme(hex);
 }
 
 function renderTemplate(templateName: string, jsonText: string): string {
@@ -66,4 +103,9 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
       ctx.text = `<mdui-card variant="outlined" style="padding:16px;color:rgb(var(--mdui-color-error))">Template render error: ${msg}</mdui-card>`;
     }
   }
+});
+
+// Apply MDUI v2 `setTheme` + `setColorScheme` whenever `#theme-slot` swaps
+document.addEventListener("htmx:after:swap", () => {
+  applyMduiThemeFromSlot();
 });

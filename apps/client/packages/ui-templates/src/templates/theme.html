@@ -1,6 +1,11 @@
+<span
+  hidden
+  data-nm-theme="{{ theme or 'auto' }}"
+  data-nm-accent="{{ effectiveAccentColor or accentColor or 'system' }}"
+></span>
 <style>
   :root {
-    --nm-accent: {{ accentColor or '#4f46e5' }};
+    --nm-accent: {{ effectiveAccentColor or accentColor or '#4f46e5' }};
   }
   {% if theme == 'dark' %}
   html { color-scheme: dark; }

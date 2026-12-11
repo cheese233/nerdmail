@@ -3,6 +3,7 @@ pub mod mail;
 pub mod models;
 pub mod nmca;
 pub mod router;
+pub mod theme;
 
 use axum::{body::Body, Router};
 use http::{Method, Request};

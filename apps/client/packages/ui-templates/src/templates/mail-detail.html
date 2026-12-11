@@ -58,7 +58,7 @@
         sandbox="allow-popups allow-popups-to-escape-sandbox"
         referrerpolicy="no-referrer"
         title="邮件正文"
-        srcdoc="<!doctype html><html><head><meta charset='utf-8'><base target='_blank'><style>body{margin:0;padding:4px 0;font-family:system-ui,-apple-system,sans-serif;line-height:1.65;word-break:break-word;color:#1f2937}pre{white-space:pre-wrap;background:#f3f4f6;padding:12px;border-radius:8px}img{max-width:100%;height:auto}</style></head><body>{{ htmlSafe }}</body></html>"
+        srcdoc="<!doctype html><html><head><meta charset='utf-8'><base target='_blank'><style>{{ frameCss }}</style></head><body>{{ htmlSafe }}</body></html>"
       ></iframe>
     {% else %}
       <pre>{{ textPlain }}</pre>

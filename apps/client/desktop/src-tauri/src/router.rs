@@ -126,8 +126,19 @@ fn split_addrs(raw: &str) -> Vec<String> {
         .collect()
 }
 
+fn resolve_effective_settings(mut settings: ClientSettings) -> ClientSettings {
+    let effective = if settings.use_system_accent {
+        crate::theme::detect_system_accent_color()
+            .unwrap_or_else(|| crate::theme::normalize_hex_color(&settings.accent_color))
+    } else {
+        crate::theme::normalize_hex_color(&settings.accent_color)
+    };
+    settings.effective_accent_color = effective;
+    settings
+}
+
 async fn get_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
-    let settings = state.db.get_settings().unwrap_or_default();
+    let settings = resolve_effective_settings(state.db.get_settings().unwrap_or_default());
     let folders = state.db.folder_summaries().unwrap_or_default();
     let outbox_pending = state
         .db
@@ -218,6 +229,7 @@ async fn get_mail_list(
 }
 
 async fn get_mail_detail(State(state): State<AppState>, Path(id): Path<String>) -> impl IntoResponse {
+    let settings = resolve_effective_settings(state.db.get_settings().unwrap_or_default());
     match state.db.get_mail(&id) {
         Ok(Some(mut mail)) => {
             let mut headers = HeaderMap::new();
@@ -226,6 +238,10 @@ async fn get_mail_detail(State(state): State<AppState>, Path(id): Path<String>) 
                 let _ = state.db.upsert_mail(&mail);
                 headers = hx_trigger("nm:refresh");
             }
+            mail.frame_css = Some(crate::theme::build_mail_frame_css(
+                &settings.theme,
+                &settings.effective_accent_color,
+            ));
             (StatusCode::OK, headers, Json(serde_json::to_value(mail).unwrap())).into_response()
         }
         _ => (
@@ -414,6 +430,7 @@ async fn post_compose(
         hold_until_iso: hold_until.clone(),
         html_safe: sanitize_html(&format!("<p>{}</p>", text.replace('\n', "<br/>"))),
         text_plain: text,
+        frame_css: None,
         attachments: vec![],
         verification: MailVerification {
             nmc3_valid: true,
@@ -712,7 +729,8 @@ async fn post_sync(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 async fn get_settings(State(state): State<AppState>) -> impl IntoResponse {
-    Json(state.db.get_settings().unwrap_or_default())
+    let settings = resolve_effective_settings(state.db.get_settings().unwrap_or_default());
+    Json(settings)
 }
 
 async fn post_settings(
@@ -722,12 +740,22 @@ async fn post_settings(
 ) -> impl IntoResponse {
     let cur = state.db.get_settings().unwrap_or_default();
     let params = parse_form_or_json(&headers, &body);
+    let use_system_accent = params.get("useSystemAccent").map(String::as_str) == Some("true");
+    let raw_accent = params
+        .get("accentColor")
+        .cloned()
+        .unwrap_or(cur.accent_color);
+    let effective_accent_color = if use_system_accent {
+        crate::theme::detect_system_accent_color()
+            .unwrap_or_else(|| crate::theme::normalize_hex_color(&raw_accent))
+    } else {
+        crate::theme::normalize_hex_color(&raw_accent)
+    };
     let next = ClientSettings {
         theme: params.get("theme").cloned().unwrap_or(cur.theme),
-        accent_color: params
-            .get("accentColor")
-            .cloned()
-            .unwrap_or(cur.accent_color),
+        accent_color: raw_accent,
+        use_system_accent,
+        effective_accent_color,
         server_url: params.get("serverUrl").cloned().unwrap_or(cur.server_url),
         account_address: params
             .get("accountAddress")

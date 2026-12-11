@@ -16,11 +16,14 @@
         <mdui-menu-item value="light">浅色</mdui-menu-item>
         <mdui-menu-item value="dark">暗黑</mdui-menu-item>
       </mdui-select>
-      <mdui-text-field name="accentColor" label="动态主题主色 (Hex)" value="{{ accentColor }}" style="min-width:180px"></mdui-text-field>
+      <mdui-text-field name="accentColor" label="自定义主色 (Hex，取消跟随系统时生效)" value="{{ accentColor }}" style="min-width:220px"></mdui-text-field>
       <mdui-text-field name="syncIntervalSec" label="同步间隔 (秒)" type="number" value="{{ syncIntervalSec }}" style="min-width:140px"></mdui-text-field>
     </div>
 
     <div class="nm-form-row">
+      <mdui-checkbox name="useSystemAccent" value="true" {% if useSystemAccent %}checked{% endif %}>
+        动态取色跟随系统主色（当前生效：{{ effectiveAccentColor }}）
+      </mdui-checkbox>
       <mdui-checkbox name="offlineMode" value="true" {% if offlineMode %}checked{% endif %}>
         离线模式（仅本地读写，发信自动入离线队列）
       </mdui-checkbox>

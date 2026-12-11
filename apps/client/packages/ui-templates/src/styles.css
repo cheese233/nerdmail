@@ -100,7 +100,7 @@ body {
   min-height: 420px;
   border: 0;
   border-radius: 8px;
-  background: #ffffff;
+  background: transparent;
 }
 
 .nm-mail-body pre {

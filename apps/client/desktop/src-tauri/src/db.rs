@@ -122,6 +122,7 @@ impl LocalDb {
             hold_until_iso: None,
             html_safe: "<p>欢迎使用 <strong>NerdMail v3 Desktop</strong>！</p><p>当前运行在 <strong>Tauri v2 进程内 Axum 路由</strong>（零开放端口），由原生 <code>rustls (aws-lc-rs)</code> 对接 NMCA v3 ABI，<code>wasmtime</code> AOT 加载 <code>.cwasm</code>，本地数据由 <code>rusqlite</code> FTS5 检索。</p>".into(),
             text_plain: "欢迎使用 NerdMail v3 Desktop！当前运行在 Tauri v2 进程内 Axum 路由 + rustls + Wasmtime AOT + SQLite FTS5。".into(),
+            frame_css: None,
             attachments: vec![MailAttachment {
                 id: "att-1".into(),
                 filename: "nmca-v3-desktop-audit.txt".into(),
@@ -160,6 +161,7 @@ impl LocalDb {
             hold_until_iso: None,
             html_safe: "<p>Electra 轻客户端校验通过，零漂移。</p>".into(),
             text_plain: "Electra 轻客户端校验通过，零漂移。".into(),
+            frame_css: None,
             attachments: vec![],
             verification: MailVerification {
                 nmc3_valid: true,
