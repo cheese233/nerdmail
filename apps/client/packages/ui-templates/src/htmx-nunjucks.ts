@@ -38,7 +38,8 @@ function renderTemplate(templateName: string, jsonText: string): string {
   return env.renderString(source, data);
 }
 
-document.addEventListener("htmx:before:swap", (evt: Event) => {
+// htmx 4.0.2 fires `htmx:after:request` right after `ctx.text = await response.text()` and BEFORE HTML parsing/swap
+document.addEventListener("htmx:after:request", (evt: Event) => {
   const detail = (evt as CustomEvent<{
     ctx?: {
       sourceElement?: Element | null;
