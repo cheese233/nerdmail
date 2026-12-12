@@ -73,8 +73,11 @@ async function createAppForEnv(env: Env) {
   await metadata.ensureSchema();
   const realtime = new DoRealtimeHubAdapter(env.REALTIME_HUB);
   const cache = new CloudflareCacheAdapter();
+  const hasRealAwsCreds =
+    Boolean(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) &&
+    /^(AKIA|ASIA)[A-Z0-9]{16}$/.test(env.AWS_ACCESS_KEY_ID!.trim());
   const mailSender: MailSenderPort =
-    env.ALLOW_DEV_CRYPTO === "true" && (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY)
+    env.ALLOW_DEV_CRYPTO === "true" && !hasRealAwsCreds
       ? {
           async sendRawMime(envelope, rawMime) {
             console.log(
