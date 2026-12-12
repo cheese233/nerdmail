@@ -251,9 +251,9 @@ if (cloudflareZoneId && apiRoutePattern) {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Ceremony Subdomain (ceremony.<mailDomain> -> GitHub Pages, D13)
+// 6. Ceremony Subdomain (ceremony.mail.<mailDomain> -> GitHub Pages, D13)
 // ---------------------------------------------------------------------------
-const ceremonySubdomain = config.get("ceremonySubdomain") ?? `ceremony.${mailDomain}`;
+const ceremonySubdomain = config.get("ceremonySubdomain") ?? `ceremony.mail.${mailDomain}`;
 const ceremonyGithubPagesTarget = config.get("ceremonyGithubPagesTarget"); // e.g. "<owner>.github.io"
 const ceremonyGithubRepo = config.get("ceremonyGithubRepo"); // e.g. "nerdmail-ceremony"
 const ceremonyGithubPagesBranch = config.get("ceremonyGithubPagesBranch") ?? "gh-pages";

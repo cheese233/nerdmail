@@ -22,6 +22,61 @@ for (const [path, source] of Object.entries(rawTemplateModules)) {
   }
 }
 
+interface CeremonyHandoff {
+  nonce: string;
+  returnOrigin: string;
+  holderEdPubHex?: string;
+  accountAddress?: string;
+  serverUrl?: string;
+  deviceLabel?: string;
+}
+
+function decodeHandoffFromHash(): CeremonyHandoff | null {
+  const hash = window.location.hash;
+  const prefix = "#handoff=";
+  if (!hash.startsWith(prefix)) return null;
+  try {
+    const b64 = hash.slice(prefix.length).replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob(padded);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes)) as CeremonyHandoff;
+  } catch {
+    return null;
+  }
+}
+
+/** Strictly allow postMessage ONLY to the exact parent `mail.<domain>` (or localhost:5174 in dev). */
+function isAllowedReturnOrigin(returnOrigin: string): boolean {
+  const host = window.location.hostname;
+  if (host === "localhost" || host === "127.0.0.1") {
+    return returnOrigin === "http://localhost:5174" || returnOrigin === "http://127.0.0.1:5174";
+  }
+  if (!host.startsWith("ceremony.")) return false;
+  const expectedParentOrigin = `${window.location.protocol}//${host.slice("ceremony.".length)}`;
+  return returnOrigin === expectedParentOrigin;
+}
+
+const activeHandoff = decodeHandoffFromHash();
+if (activeHandoff) {
+  // Scrub fragment from URL bar immediately
+  history.replaceState(null, "", window.location.pathname);
+  window.addEventListener("DOMContentLoaded", () => {
+    const setField = (name: string, val?: string) => {
+      if (!val) return;
+      const el = document.querySelector<HTMLElement & { value?: string }>(`[name="${name}"]`);
+      if (el) {
+        el.setAttribute("value", val);
+        el.value = val;
+      }
+    };
+    setField("holderEdPubHex", activeHandoff.holderEdPubHex);
+    setField("accountAddress", activeHandoff.accountAddress);
+    setField("serverUrl", activeHandoff.serverUrl);
+    setField("deviceLabel", activeHandoff.deviceLabel);
+  });
+}
+
 document.addEventListener("htmx:after:request", (evt: Event) => {
   const ctx = (evt as CustomEvent<{
     ctx?: { sourceElement?: Element | null; text?: string; response?: { raw?: Response } };
@@ -36,7 +91,23 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
   if (!source) return;
   const trimmed = (ctx.text ?? "").trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    ctx.text = env.renderString(source, JSON.parse(trimmed));
+    const parsed = JSON.parse(trimmed) as { ok?: boolean; bundle?: unknown };
+    // Seamless postMessage handoff back to `mail.<domain>` when opened via window.open
+    if (
+      tplName === "result" &&
+      parsed.ok &&
+      parsed.bundle &&
+      activeHandoff &&
+      window.opener &&
+      isAllowedReturnOrigin(activeHandoff.returnOrigin)
+    ) {
+      window.opener.postMessage(
+        { type: "nm:ceremony-bundle", nonce: activeHandoff.nonce, bundle: parsed.bundle },
+        activeHandoff.returnOrigin,
+      );
+      setTimeout(() => window.close(), 350);
+    }
+    ctx.text = env.renderString(source, parsed);
   }
 });
 

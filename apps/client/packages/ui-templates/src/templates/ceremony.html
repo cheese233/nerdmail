@@ -52,19 +52,23 @@
 <div id="ceremony-outcome"></div>
 {% else %}
 <mdui-card variant="outlined" class="nm-section-card">
-  <h2 style="margin:0 0 8px">登录仪式 — 独立 GitHub Pages 子域 (D13)</h2>
+  <h2 style="margin:0 0 8px">登录仪式 — ceremony.mail 独立子域 (D13)</h2>
   <p style="margin:0 0 12px;font-size:13px;opacity:.85">
-    Web 平台遵循 §4 / D13，<strong>不在主站源接触 Root Seed</strong>。请前往独立仪式源签发设备证书，再将签发包粘贴导入下方。
+    Web 平台遵循 §4 / D13，<strong>不在主站源接触 Root Seed</strong>。点击下方按钮将弹出 <code>ceremony.mail.&lt;domain&gt;</code>，签发完成后自动通过加密源校验的 <code>postMessage</code> 无感回传证书包。
   </p>
-  <div class="nm-mono" style="margin-bottom:12px">本机 Holder Ed25519 公钥：{{ devicePubHex }}</div>
-  <div class="nm-form-row" style="margin-bottom:16px">
-    <mdui-button variant="filled" icon="open_in_new" href="{{ ceremonyUrl }}" target="_blank">
-      打开独立仪式源 ({{ ceremonyUrl }})
-    </mdui-button>
+  <div class="nm-mono" style="margin-bottom:14px">本机 Holder Ed25519 公钥：{{ devicePubHex }}</div>
+
+  <div style="margin-bottom:16px">
+    <nm-ceremony-launcher
+      ceremony-url="{{ ceremonyUrl }}"
+      holder-pub="{{ devicePubHex }}"
+      account-address="{{ accountAddress }}"
+      server-url="{{ serverUrl }}"
+    ></nm-ceremony-launcher>
   </div>
 
   <mdui-divider></mdui-divider>
-  <h3 style="margin:16px 0 10px">导入仪式签发包</h3>
+  <h3 style="margin:16px 0 10px">手动导入签发包（跨设备 / 离线兜底）</h3>
   <form
     class="nm-form-grid"
     hx-post="/local/ceremony/import"

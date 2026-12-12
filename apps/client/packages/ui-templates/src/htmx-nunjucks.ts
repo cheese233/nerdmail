@@ -7,6 +7,7 @@
 import "mdui/mdui.css";
 import "mdui";
 import "./nm-mail-frame.ts";
+import "./nm-ceremony-launcher.ts";
 import { setColorScheme } from "mdui/functions/setColorScheme.js";
 import { setTheme } from "mdui/functions/setTheme.js";
 import htmx from "htmx.org";
