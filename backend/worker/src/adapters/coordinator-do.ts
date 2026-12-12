@@ -55,7 +55,7 @@ async function computeMth(leaves: readonly Uint8Array[]): Promise<Uint8Array> {
  * - Ephemeral ingest Ed25519 keypair + ingest leaves + §9.3 checkpoints
  */
 export class CoordinatorDO extends DurableObject {
-  private ingestKey: CryptoKeyPair | null = null;
+  private ingestKey: CryptoKey | null = null;
   private ingestPubBytes: Uint8Array | null = null;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
@@ -98,28 +98,43 @@ export class CoordinatorDO extends DurableObject {
     });
   }
 
-  private async ensureIngestKey(): Promise<{ keyPair: CryptoKeyPair; pubBytes: Uint8Array }> {
+  private async ensureIngestKey(): Promise<{ privateKey: CryptoKey; pubBytes: Uint8Array }> {
     if (this.ingestKey && this.ingestPubBytes) {
-      return { keyPair: this.ingestKey, pubBytes: this.ingestPubBytes };
+      return { privateKey: this.ingestKey, pubBytes: this.ingestPubBytes };
     }
-    const stored = await this.ctx.storage.get<CryptoKeyPair>("ingest_keypair");
+    const stored = await this.ctx.storage.get<{ pkcs8: Uint8Array; pub: Uint8Array }>(
+      "ingest_keypair_bytes",
+    );
     if (stored) {
-      this.ingestKey = stored;
-      const spki = new Uint8Array(
-        await globalThis.crypto.subtle.exportKey("spki", stored.publicKey),
+      const privateKey = await globalThis.crypto.subtle.importKey(
+        "pkcs8",
+        toAb(stored.pkcs8),
+        "Ed25519",
+        false,
+        ["sign"],
       );
-      this.ingestPubBytes = spki.slice(-32);
-      return { keyPair: stored, pubBytes: this.ingestPubBytes };
+      this.ingestKey = privateKey;
+      this.ingestPubBytes = new Uint8Array(stored.pub);
+      return { privateKey, pubBytes: this.ingestPubBytes };
     }
-    const kp = (await globalThis.crypto.subtle.generateKey("Ed25519", false, [
+    const kp = (await globalThis.crypto.subtle.generateKey("Ed25519", true, [
       "sign",
       "verify",
     ])) as CryptoKeyPair;
-    await this.ctx.storage.put("ingest_keypair", kp);
-    this.ingestKey = kp;
+    const pkcs8 = new Uint8Array(await globalThis.crypto.subtle.exportKey("pkcs8", kp.privateKey));
     const spki = new Uint8Array(await globalThis.crypto.subtle.exportKey("spki", kp.publicKey));
-    this.ingestPubBytes = spki.slice(-32);
-    return { keyPair: kp, pubBytes: this.ingestPubBytes };
+    const pub = spki.slice(-32);
+    await this.ctx.storage.put("ingest_keypair_bytes", { pkcs8, pub });
+    const nonExtractable = await globalThis.crypto.subtle.importKey(
+      "pkcs8",
+      toAb(pkcs8),
+      "Ed25519",
+      false,
+      ["sign"],
+    );
+    this.ingestKey = nonExtractable;
+    this.ingestPubBytes = pub;
+    return { privateKey: nonExtractable, pubBytes: pub };
   }
 
   private getKv(k: string): string | null {
@@ -294,10 +309,10 @@ export class CoordinatorDO extends DurableObject {
   }
 
   async signIngest(msgB64: string): Promise<string> {
-    const { keyPair } = await this.ensureIngestKey();
+    const { privateKey } = await this.ensureIngestKey();
     const msg = base64Decode(msgB64);
     const sig = new Uint8Array(
-      await globalThis.crypto.subtle.sign("Ed25519", keyPair.privateKey, toAb(msg)),
+      await globalThis.crypto.subtle.sign("Ed25519", privateKey, toAb(msg)),
     );
     return base64Encode(sig);
   }
@@ -333,7 +348,7 @@ export class CoordinatorDO extends DurableObject {
       .toArray();
     if (leafRows.length === 0) return { created: false };
 
-    const { keyPair, pubBytes } = await this.ensureIngestKey();
+    const { privateKey, pubBytes } = await this.ensureIngestKey();
     const activeCertB64 = this.getKv("active_ingest_cert");
     const ingestCertId = activeCertB64
       ? base64Decode(activeCertB64)
@@ -363,7 +378,7 @@ export class CoordinatorDO extends DurableObject {
     const cpHash = await sha256Bytes(encodeCbor(["nm/v3/h/ingest-cp", cpCbor]));
     const cpSigInput = encodeCbor(["nm/v3/sig/ingest-cp", cpCbor]);
     const cpSig = new Uint8Array(
-      await globalThis.crypto.subtle.sign("Ed25519", keyPair.privateKey, toAb(cpSigInput)),
+      await globalThis.crypto.subtle.sign("Ed25519", privateKey, toAb(cpSigInput)),
     );
 
     const head = await this.getLogHead();
@@ -376,7 +391,7 @@ export class CoordinatorDO extends DurableObject {
     const entryHashHex = hexEncode(await sha256Bytes(encodeCbor(["nm/v3/h/log", entryBytes])));
     const entrySigInput = encodeCbor(["nm/v3/sig/log", entryBytes]);
     const entrySig = new Uint8Array(
-      await globalThis.crypto.subtle.sign("Ed25519", keyPair.privateKey, toAb(entrySigInput)),
+      await globalThis.crypto.subtle.sign("Ed25519", privateKey, toAb(entrySigInput)),
     );
 
     const res = await this.appendLogEntry({
