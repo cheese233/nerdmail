@@ -18,6 +18,7 @@ import { DoRealtimeHubAdapter, RealtimeHubDO } from "./adapters/realtime-hub-do.
 export { CoordinatorDO, RealtimeHubDO };
 
 export interface Env {
+  ASSETS?: Fetcher;
   OBJECTS: R2Bucket;
   DB: D1Database;
   COORDINATOR: DurableObjectNamespace;
@@ -131,6 +132,22 @@ export default {
     if (url.pathname === "/ws" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
       const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName("global"));
       return stub.fetch(request);
+    }
+    if (url.pathname.startsWith("/local/")) {
+      return new Response(JSON.stringify({ ok: false, error: "sw_not_ready" }), {
+        status: 503,
+        headers: { "content-type": "application/json; charset=utf-8" },
+      });
+    }
+    const isWorkerRoute =
+      url.pathname === "/health" ||
+      url.pathname === "/openapi.yaml" ||
+      url.pathname === "/docs" ||
+      url.pathname.startsWith("/docs/") ||
+      url.pathname.startsWith("/api/") ||
+      url.pathname.startsWith("/.well-known/");
+    if (!isWorkerRoute && env.ASSETS) {
+      return env.ASSETS.fetch(request);
     }
     const app = await createAppForEnv(env);
     return app.fetch(request);

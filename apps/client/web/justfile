@@ -17,6 +17,10 @@ dev:
 build:
     pnpm --dir "{{web_dir}}/.." --filter @nerdmail/web build
 
+# Watch-rebuild browser PWA + Service Worker into dist/ for Worker Static Assets serving
+build-watch:
+    pnpm --dir "{{web_dir}}/.." --filter @nerdmail/web exec vp build --watch
+
 # Run Service Worker Hono router unit tests
 test:
     pnpm --dir "{{web_dir}}/.." --filter @nerdmail/web test

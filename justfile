@@ -34,13 +34,14 @@ check-all:
     just client typecheck
     just client test
 
-# Run Worker (:5173) + Web (:5174) + Ceremony (:5175) dev servers together
+# Run Worker + Web Static Assets (single origin :5173) + Web watch build + Ceremony (:5175)
 [windows]
 dev-web:
     #!pwsh.exe
     $ErrorActionPreference = 'Stop'
-    $p1 = Start-Process just -ArgumentList 'backend','dev' -NoNewWindow -PassThru
-    $p2 = Start-Process just -ArgumentList 'client','web','dev' -NoNewWindow -PassThru
+    just client web build
+    $p1 = Start-Process just -ArgumentList 'client','web','build-watch' -NoNewWindow -PassThru
+    $p2 = Start-Process just -ArgumentList 'backend','dev' -NoNewWindow -PassThru
     $p3 = Start-Process just -ArgumentList 'client','ceremony','dev' -NoNewWindow -PassThru
     try {
         while (-not ($p1.HasExited -or $p2.HasExited -or $p3.HasExited)) {
@@ -58,9 +59,10 @@ dev-web:
 dev-web:
     #!/usr/bin/env bash
     set -euo pipefail
+    just client web build
     trap 'kill 0' EXIT INT TERM
+    just client web build-watch &
     just backend dev &
-    just client web dev &
     just client ceremony dev &
     wait
 

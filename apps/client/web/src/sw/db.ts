@@ -41,12 +41,17 @@ export class NerdMailDb extends Dexie {
   }
 }
 
+const DEFAULT_SERVER_URL =
+  typeof self !== "undefined" && self.location?.origin && self.location.origin !== "null"
+    ? self.location.origin
+    : "http://localhost:5173";
+
 export const DEFAULT_SETTINGS: ClientSettings = {
   theme: "auto",
   accentColor: "#4f46e5",
   useSystemAccent: true,
   effectiveAccentColor: "system",
-  serverUrl: "http://localhost:5173",
+  serverUrl: DEFAULT_SERVER_URL,
   accountAddress: "alice@nerdmail.local",
   displayName: "Alice (NerdMail)",
   syncIntervalSec: 30,

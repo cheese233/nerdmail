@@ -7,12 +7,25 @@ export default defineConfig({
     compatibilityDate: "2026-03-01",
     compatibilityFlags: ["nodejs_compat"],
     entrypoint,
+    assets: {
+      notFoundHandling: "single-page-application",
+      runWorkerFirst: [
+        "/api/*",
+        "/ws",
+        "/health",
+        "/docs",
+        "/docs/*",
+        "/openapi.yaml",
+        "/.well-known/*",
+        "/local/*",
+      ],
+    },
     exports: {
-      default: exports.worker(),
       CoordinatorDO: exports.durableObject({ storage: "sqlite" }),
       RealtimeHubDO: exports.durableObject({ storage: "sqlite" }),
     },
     env: {
+      ASSETS: bindings.assets(),
       OBJECTS: bindings.r2({ name: "nerdmail-objects" }),
       DB: bindings.d1({ name: "nerdmail-metadata" }),
       COORDINATOR: bindings.durableObject({
