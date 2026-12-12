@@ -1,17 +1,18 @@
-<mdui-card variant="outlined" class="nm-section-card">
+<div class="nm-section-card">
   {% if not ok %}
   <div style="color:rgb(var(--mdui-color-error))">{{ message }}</div>
   {% else %}
-  <div class="nm-verify-bar" style="margin-top:0">
-    <mdui-chip icon="verified_user">{{ message }}</mdui-chip>
-    {% if certIdHex %}<mdui-chip icon="badge">Cert: {{ certIdHex }}</mdui-chip>{% endif %}
-    {% if zeroized %}<mdui-chip icon="cleaning_services">Root 内存已清零</mdui-chip>{% endif %}
+  <div class="nm-form-row" style="margin-bottom:12px">
+    <span class="nm-status-pill nm-status-pill-ok">
+      <mdui-icon name="check_circle" style="font-size:16px"></mdui-icon>
+      {{ message }}
+    </span>
   </div>
   {% if generatedRootSeedHex %}
-  <div style="padding:10px 12px;border-radius:8px;background:rgb(var(--mdui-color-error-container));color:rgb(var(--mdui-color-on-error-container));font-size:12px">
-    <strong>请立即离线备份 Root Seed（仅显示一次，切勿导入钱包）：</strong>
-    <div class="nm-mono" style="margin-top:4px">{{ generatedRootSeedHex }}</div>
+  <div style="padding:12px 14px;border-radius:12px;background:rgb(var(--mdui-color-error-container));color:rgb(var(--mdui-color-on-error-container));font-size:13px">
+    <strong>请妥善保存恢复密钥（仅显示一次）：</strong>
+    <div class="nm-mono" style="margin-top:6px">{{ generatedRootSeedHex }}</div>
   </div>
   {% endif %}
   {% endif %}
-</mdui-card>
+</div>

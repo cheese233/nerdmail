@@ -1,4 +1,4 @@
-<mdui-list>
+<mdui-list class="nm-nav-list">
   {% for f in folders %}
   <mdui-list-item
     rounded
@@ -10,9 +10,9 @@
   >
     {{ f.label }}
     {% if f.unread > 0 %}
-    <mdui-badge slot="end-icon">{{ f.unread }}</mdui-badge>
+    <span slot="end-icon" class="nm-folder-count nm-folder-count-unread">{{ f.unread }}</span>
     {% elif f.total > 0 %}
-    <span slot="end-icon" style="font-size:12px;opacity:.65">{{ f.total }}</span>
+    <span slot="end-icon" class="nm-folder-count">{{ f.total }}</span>
     {% endif %}
   </mdui-list-item>
   {% endfor %}

@@ -1,19 +1,13 @@
-<mdui-chip class="nm-status-chip-primary" icon="{% if backend == 'tauri' %}desktop_windows{% else %}public{% endif %}">
-  {% if backend == 'tauri' %}Tauri Rust{% else %}Browser SW{% endif %}
-</mdui-chip>
-<mdui-chip class="nm-status-chip-secondary" icon="schedule">
-  Slot #{{ beacon.slot }}
-</mdui-chip>
 {% if outboxPending > 0 %}
-<mdui-chip
+<mdui-button-icon
   icon="outbox"
+  title="待发送 ({{ outboxPending }})"
+  aria-label="待发送"
   hx-get="/local/outbox"
   hx-target="#detail-pane"
-  hx-swap="innerMorph"
+  hx-swap="innerHTML"
   nunjucks-template="outbox"
->
-  待发 {{ outboxPending }}
-</mdui-chip>
+></mdui-button-icon>
 {% endif %}
 {% if not unlocked %}
 <mdui-button
@@ -22,11 +16,12 @@
   hx-post="/local/unlock"
   hx-target="#toast-host"
   nunjucks-template="toast"
->解锁密钥库</mdui-button>
+>解锁</mdui-button>
 {% else %}
 <mdui-button-icon
   icon="lock"
-  title="锁定本地密钥库"
+  title="锁定"
+  aria-label="锁定"
   hx-post="/local/lock"
   hx-target="#toast-host"
   nunjucks-template="toast"

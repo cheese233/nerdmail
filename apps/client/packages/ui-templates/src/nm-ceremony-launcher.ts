@@ -46,7 +46,7 @@ export class NmCeremonyLauncherElement extends HTMLElement {
     this.pendingNonce = null;
     this.popup?.close();
     this.popup = null;
-    this.statusEl.textContent = "已收到签发包，正在导入本地密钥库...";
+    this.statusEl.textContent = "正在完成授权...";
 
     try {
       const body = new URLSearchParams({ bundleJson: JSON.stringify(data.bundle) });
@@ -57,7 +57,7 @@ export class NmCeremonyLauncherElement extends HTMLElement {
       });
       const json = (await res.json()) as { ok?: boolean; message?: string };
       if (res.ok && json.ok) {
-        this.statusEl.textContent = json.message ?? "无感登录仪式完成";
+        this.statusEl.textContent = json.message ?? "授权成功";
         document.body.dispatchEvent(new CustomEvent("nm:refresh"));
       } else {
         this.statusEl.textContent = `导入失败：${json.message ?? res.status}`;
@@ -76,7 +76,7 @@ export class NmCeremonyLauncherElement extends HTMLElement {
     const btn = document.createElement("mdui-button");
     btn.setAttribute("variant", "filled");
     btn.setAttribute("icon", "vpn_key");
-    btn.textContent = "开始无感登录仪式";
+    btn.textContent = "前往安全页授权";
     btn.addEventListener("click", () => this.launch());
 
     this.statusEl = document.createElement("span");
@@ -111,8 +111,8 @@ export class NmCeremonyLauncherElement extends HTMLElement {
     const url = `${ceremonyOrigin}/#handoff=${toBase64Url(JSON.stringify(handoff))}`;
     this.popup = window.open(url, "nerdmail-ceremony", "popup,width=680,height=820");
     this.statusEl.textContent = this.popup
-      ? `已在 ${ceremonyOrigin} 打开仪式窗口，等待签发回传...`
-      : "弹窗被浏览器拦截，请允许弹窗或使用下方手动导入";
+      ? "已打开授权窗口，完成后将自动返回..."
+      : "弹窗被浏览器拦截，请允许弹窗或展开下方手动导入";
   }
 }
 

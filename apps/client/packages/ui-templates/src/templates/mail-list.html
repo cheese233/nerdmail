@@ -1,47 +1,51 @@
-<div style="padding:8px 14px;font-size:12px;opacity:.7;display:flex;justify-content:space-between">
-  <span>{{ folderLabel }}{% if query %} · 搜索 "{{ query }}"{% endif %}</span>
-  <span>{{ total }} 封</span>
+<div class="nm-list-header">
+  <span>{{ folderLabel }}{% if query %} · "{{ query }}"{% endif %}</span>
+  <span class="nm-list-count">{{ total }} 封</span>
 </div>
 {% if items.length == 0 %}
-<div class="nm-empty" style="min-height:220px">
-  <mdui-icon name="inbox" style="font-size:36px"></mdui-icon>
-  <span>当前视图暂无邮件</span>
+<div class="nm-empty" style="min-height:240px">
+  <div class="nm-empty-icon">
+    <mdui-icon name="inbox" style="font-size:32px"></mdui-icon>
+  </div>
+  <div class="nm-empty-title">暂无邮件</div>
 </div>
 {% else %}
-<mdui-list>
+<div class="nm-mail-items">
   {% for m in items %}
-  <mdui-list-item
-    class="{% if m.unread %}nm-mail-row-unread{% endif %}"
+  <div
+    class="nm-mail-row {% if m.unread %}nm-mail-row-unread{% endif %}"
     hx-get="/local/mail/{{ m.id }}"
     hx-target="#detail-pane"
-    hx-swap="innerMorph"
+    hx-swap="innerHTML"
     nunjucks-template="mail-detail"
   >
-    <mdui-avatar slot="icon">{{ m.fromName[0] | upper }}</mdui-avatar>
-    <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ m.subject }}</span>
-      <span style="font-size:11px;opacity:.7;flex-shrink:0">{{ m.dateShort }}</span>
-    </div>
-    <div slot="description">
-      <div class="nm-row-meta">
-        <span>{{ m.fromName }}</span>
-        {% if m.encryptedNmc3 %}<mdui-icon name="lock" style="font-size:14px" title="NMC3 端到端加密"></mdui-icon>{% endif %}
-        {% if m.dkimStatus == 'verified' %}<mdui-icon name="verified" style="font-size:14px" title="DKIM 验签通过"></mdui-icon>{% endif %}
-        {% if m.hasAttachments %}<mdui-icon name="attach_file" style="font-size:14px"></mdui-icon>{% endif %}
-        {% if m.holdUntilIso %}<span>⏱ {{ m.holdUntilIso }}</span>{% endif %}
+    <div class="nm-mail-avatar" aria-hidden="true">{{ m.fromName[0] | upper }}</div>
+    <div class="nm-mail-content">
+      <div class="nm-mail-top">
+        <span class="nm-mail-sender">
+          <span>{{ m.fromName }}</span>
+          {% if m.encryptedNmc3 %}<mdui-icon name="lock" style="font-size:13px;opacity:.65" title="已加密"></mdui-icon>{% endif %}
+        </span>
+        <span class="nm-mail-date">{{ m.dateShort }}</span>
       </div>
-      <div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8">
-        {{ m.snippet }}
+      <div class="nm-mail-subject">
+        <span style="overflow:hidden;text-overflow:ellipsis">{{ m.subject }}</span>
+        {% if m.hasAttachments %}<mdui-icon name="attach_file" style="font-size:14px;opacity:.65;flex-shrink:0" title="有附件"></mdui-icon>{% endif %}
+      </div>
+      <div class="nm-mail-snippet-row">
+        <span class="nm-mail-snippet">{{ m.snippet }}</span>
+        <mdui-button-icon
+          class="nm-star-btn {% if m.starred %}nm-starred{% endif %}"
+          icon="{% if m.starred %}star{% else %}star_border{% endif %}"
+          title="星标"
+          hx-post="/local/mail/{{ m.id }}/star"
+          hx-target="#toast-host"
+          nunjucks-template="toast"
+          hx-on:click="event.stopPropagation()"
+        ></mdui-button-icon>
       </div>
     </div>
-    <mdui-button-icon
-      slot="end-icon"
-      icon="{% if m.starred %}star{% else %}star_border{% endif %}"
-      hx-post="/local/mail/{{ m.id }}/star"
-      hx-target="#toast-host"
-      nunjucks-template="toast"
-    ></mdui-button-icon>
-  </mdui-list-item>
+  </div>
   {% endfor %}
-</mdui-list>
+</div>
 {% endif %}

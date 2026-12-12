@@ -1,55 +1,63 @@
-<mdui-card variant="outlined" class="nm-section-card">
-  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
-    <div>
-      <h2 style="margin:0 0 6px">{{ subject }}</h2>
-      <div class="nm-row-meta">
-        <strong>{{ fromName }}</strong> &lt;{{ fromAddress }}&gt; · {{ dateIso }}
-      </div>
-      <div class="nm-row-meta" style="margin-top:4px">
-        收件人：{{ to | join(', ') }}
-        {% if cc and cc.length > 0 %} · 抄送：{{ cc | join(', ') }}{% endif %}
-      </div>
-    </div>
-
-    <div class="nm-form-row">
-      <mdui-button
-        variant="tonal"
-        icon="reply"
-        hx-get="/local/bootstrap?replyTo={{ id }}"
-        hx-target="#detail-pane"
-        hx-swap="innerHTML"
-        nunjucks-template="compose"
-      >回复</mdui-button>
+<article class="nm-reading-view">
+  <div class="nm-reading-toolbar">
+    <div class="nm-form-row" style="gap:4px">
       <mdui-button-icon
-        icon="{% if starred %}star{% else %}star_border{% endif %}"
-        title="星标"
-        hx-post="/local/mail/{{ id }}/star"
-        hx-target="#toast-host"
-        nunjucks-template="toast"
-      ></mdui-button-icon>
-      <mdui-button-icon
-        icon="delete"
+        icon="delete_outline"
         title="删除"
+        aria-label="删除"
         hx-delete="/local/mail/{{ id }}"
         hx-target="#toast-host"
         nunjucks-template="toast"
       ></mdui-button-icon>
+      <mdui-button-icon
+        class="nm-star-btn {% if starred %}nm-starred{% endif %}"
+        icon="{% if starred %}star{% else %}star_border{% endif %}"
+        title="星标"
+        aria-label="星标"
+        hx-post="/local/mail/{{ id }}/star"
+        hx-target="#toast-host"
+        nunjucks-template="toast"
+      ></mdui-button-icon>
+    </div>
+
+    <mdui-button
+      variant="tonal"
+      icon="reply"
+      hx-get="/local/bootstrap?replyTo={{ id }}"
+      hx-target="#detail-pane"
+      hx-swap="innerHTML"
+      nunjucks-template="compose"
+    >回复</mdui-button>
+  </div>
+
+  <h1 class="nm-reading-subject">{{ subject }}</h1>
+
+  <div class="nm-sender-header">
+    <div class="nm-mail-avatar" aria-hidden="true">{{ fromName[0] | upper }}</div>
+    <div class="nm-sender-info">
+      <div class="nm-sender-line">
+        <div>
+          <span class="nm-sender-name">{{ fromName }}</span>
+          <span class="nm-sender-addr">&lt;{{ fromAddress }}&gt;</span>
+        </div>
+        <span class="nm-mail-date">{{ dateIso }}</span>
+      </div>
+      <div class="nm-sender-sub">
+        <span>发送至 {{ to | join(', ') }}{% if cc and cc.length > 0 %} · 抄送 {{ cc | join(', ') }}{% endif %}</span>
+        <details class="nm-trust-details">
+          <summary class="nm-trust-summary">
+            <mdui-icon name="{% if verification.nmc3Valid %}lock{% else %}info_outline{% endif %}" style="font-size:13px"></mdui-icon>
+            <span>{% if verification.nmc3Valid and verification.dkimStatus == 'verified' %}已加密并验证{% elif verification.nmc3Valid %}已加密{% else %}安全详情{% endif %}</span>
+          </summary>
+          <div class="nm-trust-panel">
+            <div>端到端加密：{% if verification.nmc3Valid %}已保护{% else %}未验证{% endif %}</div>
+            <div>发件人签名：{% if verification.dkimStatus == 'verified' %}已通过 ({{ verification.dkimDomain }}){% else %}{{ verification.dkimStatus }}{% endif %}</div>
+            <div>时间锚点：#{{ verification.beaconSlot }}</div>
+          </div>
+        </details>
+      </div>
     </div>
   </div>
-
-  <div class="nm-verify-bar">
-    <mdui-chip icon="{% if verification.nmc3Valid %}enhanced_encryption{% else %}warning{% endif %}">
-      NMC3 {% if verification.nmc3Valid %}已验密{% else %}未验证{% endif %}
-    </mdui-chip>
-    <mdui-chip icon="{% if verification.dkimStatus == 'verified' %}verified{% else %}gpp_maybe{% endif %}">
-      DKIM: {{ verification.dkimStatus }} ({{ verification.dkimDomain }})
-    </mdui-chip>
-    <mdui-chip icon="schedule">
-      Beacon Slot #{{ verification.beaconSlot }}
-    </mdui-chip>
-  </div>
-
-  <mdui-divider></mdui-divider>
 
   <div class="nm-mail-body">
     {% if htmlSafe %}
@@ -60,9 +68,8 @@
   </div>
 
   {% if attachments and attachments.length > 0 %}
-  <mdui-divider></mdui-divider>
-  <div style="margin-top:12px">
-    <div style="font-size:12px;opacity:.7;margin-bottom:8px">附件 ({{ attachments.length }})</div>
+  <div class="nm-attachments">
+    <div class="nm-attachments-label">{{ attachments.length }} 个附件</div>
     <div class="nm-form-row">
       {% for att in attachments %}
       <mdui-chip icon="attach_file" href="{{ att.downloadUrl }}" target="_blank">
@@ -72,4 +79,15 @@
     </div>
   </div>
   {% endif %}
-</mdui-card>
+
+  <div class="nm-reading-footer">
+    <mdui-button
+      variant="outlined"
+      icon="reply"
+      hx-get="/local/bootstrap?replyTo={{ id }}"
+      hx-target="#detail-pane"
+      hx-swap="innerHTML"
+      nunjucks-template="compose"
+    >回复</mdui-button>
+  </div>
+</article>

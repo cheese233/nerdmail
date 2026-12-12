@@ -1,39 +1,44 @@
-<mdui-card variant="outlined" class="nm-section-card">
-  <h2 style="margin:0 0 16px">客户端设置 & 主题</h2>
+<div class="nm-section-card">
+  <div class="nm-page-head">
+    <h2 class="nm-page-title">设置</h2>
+  </div>
   <form
     class="nm-form-grid"
     hx-post="/local/settings"
     hx-target="#toast-host"
     nunjucks-template="toast"
   >
-    <mdui-text-field variant="outlined" name="serverUrl" label="NerdMail Worker 服务器地址" value="{{ serverUrl }}" required></mdui-text-field>
-    <mdui-text-field variant="outlined" name="accountAddress" label="本机邮箱地址" value="{{ accountAddress }}" required></mdui-text-field>
-    <mdui-text-field variant="outlined" name="displayName" label="发件人显示名称" value="{{ displayName }}"></mdui-text-field>
+    <div class="nm-group-title" style="margin-top:0">账号</div>
+    <mdui-text-field variant="outlined" name="accountAddress" label="邮箱地址" value="{{ accountAddress }}" required></mdui-text-field>
+    <mdui-text-field variant="outlined" name="displayName" label="发件人名称" value="{{ displayName }}"></mdui-text-field>
+    <mdui-text-field variant="outlined" name="serverUrl" label="服务器地址" value="{{ serverUrl }}" required></mdui-text-field>
 
+    <div class="nm-group-title">外观</div>
     <div class="nm-form-row">
-      <mdui-select variant="outlined" name="theme" label="主题模式" value="{{ theme }}" style="min-width:160px">
+      <mdui-select variant="outlined" name="theme" label="深浅模式" value="{{ theme }}" style="min-width:160px">
         <mdui-menu-item value="auto">跟随系统</mdui-menu-item>
         <mdui-menu-item value="light">浅色</mdui-menu-item>
-        <mdui-menu-item value="dark">暗黑</mdui-menu-item>
+        <mdui-menu-item value="dark">深色</mdui-menu-item>
       </mdui-select>
-      <mdui-text-field variant="outlined" name="accentColor" label="自定义主色 (Hex，取消跟随系统时生效)" value="{{ accentColor }}" style="min-width:220px"></mdui-text-field>
-      <mdui-text-field variant="outlined" name="syncIntervalSec" label="同步间隔 (秒)" type="number" value="{{ syncIntervalSec }}" style="min-width:140px"></mdui-text-field>
+      <mdui-text-field variant="outlined" name="accentColor" label="自定义颜色" value="{{ accentColor }}" style="min-width:180px"></mdui-text-field>
     </div>
+    <mdui-checkbox name="useSystemAccent" value="true" {% if useSystemAccent %}checked{% endif %}>
+      跟随系统强调色
+    </mdui-checkbox>
 
-    <div class="nm-form-row">
-      <mdui-checkbox name="useSystemAccent" value="true" {% if useSystemAccent %}checked{% endif %}>
-        动态取色跟随系统主色（当前生效：{{ effectiveAccentColor }}）
-      </mdui-checkbox>
-      <mdui-checkbox name="offlineMode" value="true" {% if offlineMode %}checked{% endif %}>
-        离线模式（仅本地读写，发信自动入离线队列）
-      </mdui-checkbox>
-      <mdui-checkbox name="shortcutsEnabled" value="true" {% if shortcutsEnabled %}checked{% endif %}>
-        启用键盘快捷键 (C / G / O)
-      </mdui-checkbox>
-    </div>
+    <details class="nm-disclosure">
+      <summary>高级</summary>
+      <div class="nm-form-grid">
+        <mdui-text-field variant="outlined" name="syncIntervalSec" label="同步间隔 (秒)" type="number" value="{{ syncIntervalSec }}" style="max-width:200px"></mdui-text-field>
+        <div class="nm-form-row">
+          <mdui-checkbox name="offlineMode" value="true" {% if offlineMode %}checked{% endif %}>离线模式</mdui-checkbox>
+          <mdui-checkbox name="shortcutsEnabled" value="true" {% if shortcutsEnabled %}checked{% endif %}>键盘快捷键</mdui-checkbox>
+        </div>
+      </div>
+    </details>
 
-    <div>
-      <mdui-button type="submit" variant="filled" icon="save">保存设置</mdui-button>
+    <div style="margin-top:4px">
+      <mdui-button type="submit" variant="filled" icon="check">保存</mdui-button>
     </div>
   </form>
-</mdui-card>
+</div>

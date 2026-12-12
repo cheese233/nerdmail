@@ -1,42 +1,49 @@
-<mdui-card variant="outlined" class="nm-section-card">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-    <h2 style="margin:0">离线发件队列 & 定时任务 ({{ pendingCount }})</h2>
+<div class="nm-section-card">
+  <div class="nm-page-head">
+    <h2 class="nm-page-title">待发送 ({{ pendingCount }})</h2>
+    {% if items.length > 0 %}
     <mdui-button
-      variant="filled"
+      variant="tonal"
       icon="send"
       hx-post="/local/outbox/flush"
       hx-target="#toast-host"
       nunjucks-template="toast"
-    >立即重试发送</mdui-button>
+    >重试发送</mdui-button>
+    {% endif %}
   </div>
 
   {% if items.length == 0 %}
-  <p style="opacity:.7">当前没有待发送或定时任务。</p>
+  <div class="nm-empty" style="min-height:220px">
+    <div class="nm-empty-icon">
+      <mdui-icon name="done_all" style="font-size:32px"></mdui-icon>
+    </div>
+    <div class="nm-empty-title">没有待发送的邮件</div>
+  </div>
   {% else %}
   <div class="nm-table-wrap">
-  <table class="nm-table">
-    <thead>
-      <tr>
-        <th>主题</th>
-        <th>收件人</th>
-        <th>状态</th>
-        <th>定时 / 尝试</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for item in items %}
-      <tr>
-        <td>{{ item.subject }}</td>
-        <td>{{ item.to | join(', ') }}</td>
-        <td><mdui-chip>{{ item.status }}</mdui-chip></td>
-        <td>
-          {% if item.holdUntilIso %}⏱ {{ item.holdUntilIso }}{% else %}尝试 {{ item.attempts }} 次{% endif %}
-          {% if item.lastError %}<div style="color:rgb(var(--mdui-color-error));font-size:12px">{{ item.lastError }}</div>{% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+    <table class="nm-table">
+      <thead>
+        <tr>
+          <th>主题</th>
+          <th>收件人</th>
+          <th>状态</th>
+          <th>时间</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items %}
+        <tr>
+          <td>{{ item.subject }}</td>
+          <td>{{ item.to | join(', ') }}</td>
+          <td><mdui-chip>{{ item.status }}</mdui-chip></td>
+          <td>
+            {% if item.holdUntilIso %}{{ item.holdUntilIso }}{% else %}重试 {{ item.attempts }} 次{% endif %}
+            {% if item.lastError %}<div style="color:rgb(var(--mdui-color-error));font-size:12px">{{ item.lastError }}</div>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
   {% endif %}
-</mdui-card>
+</div>

@@ -1,12 +1,14 @@
 <div class="nm-empty">
-  <mdui-icon name="mark_email_unread" style="font-size:48px"></mdui-icon>
-  <h3 style="margin:0">选择一封邮件开始阅读</h3>
-  <p style="margin:0;max-width:420px">
-    所有 NMC3/mMLKEM768 解密、DKIM 验签与 Ethereum Beacon 轻客户端校验均在本地后端（Service Worker 或 Tauri Rust）完成。
-  </p>
-  <div class="nm-form-row nm-shortcuts-hint">
-    <span class="nm-kbd">C</span> 写信
-    <span class="nm-kbd">G</span> 收件箱
-    <span class="nm-kbd">O</span> 离线队列
+  <div class="nm-empty-icon">
+    <mdui-icon name="mark_email_read" style="font-size:36px"></mdui-icon>
   </div>
+  <div class="nm-empty-title">选择一封邮件开始阅读</div>
+  <mdui-button
+    variant="tonal"
+    icon="edit"
+    hx-get="/local/bootstrap"
+    hx-target="#detail-pane"
+    hx-swap="innerHTML"
+    nunjucks-template="compose"
+  >写邮件</mdui-button>
 </div>

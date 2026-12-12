@@ -1,45 +1,54 @@
-<mdui-card variant="outlined" class="nm-section-card">
-  <h2 style="margin:0 0 12px">密码学与轻客户端状态</h2>
-  <div class="nm-verify-bar">
-    <mdui-chip icon="memory">NMCA v{{ crypto.abi }}: {{ crypto.provider }}</mdui-chip>
-    <mdui-chip icon="enhanced_encryption">{{ crypto.pqKem }} / {{ crypto.aead }}</mdui-chip>
-    <mdui-chip icon="schedule">Beacon Slot #{{ beacon.slot }} ({{ beacon.wasmMode }})</mdui-chip>
-    <mdui-chip icon="check_circle">漂移 {{ beacon.driftSlots }} slots</mdui-chip>
+<div class="nm-section-card">
+  <div class="nm-page-head">
+    <h2 class="nm-page-title">安全详情</h2>
   </div>
-  <div class="nm-mono" style="opacity:.8">Finalized Root: {{ beacon.finalizedRootHex }}</div>
-</mdui-card>
 
-<mdui-card variant="outlined" class="nm-section-card">
-  <h3 style="margin:0 0 8px">Manifest 基线 (gen={{ manifest.gen }}, seq={{ manifest.seq }})</h3>
-  <div class="nm-mono">IK Pub: {{ manifest.ikPubHex }}</div>
-  <div class="nm-mono">Head Hash: {{ manifest.headHashHex }}</div>
-  <div style="margin-top:8px">授权域名：{{ manifest.domains | join(', ') }}</div>
-</mdui-card>
-
-<mdui-card variant="outlined" class="nm-section-card">
-  <h3 style="margin:0 0 12px">Append-Only 签名审计日志</h3>
-  <div class="nm-table-wrap">
-  <table class="nm-table">
-    <thead>
-      <tr>
-        <th>Seq</th>
-        <th>类型</th>
-        <th>Slot</th>
-        <th>摘要</th>
-        <th>Hash</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for e in logEntries %}
-      <tr>
-        <td>#{{ e.seq }}</td>
-        <td><mdui-chip>{{ e.kind }}</mdui-chip></td>
-        <td>{{ e.slot }}</td>
-        <td>{{ e.summary }}</td>
-        <td class="nm-mono">{{ e.hashHex }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+  <div class="nm-form-row" style="margin-bottom:20px">
+    <span class="nm-status-pill nm-status-pill-ok">
+      <mdui-icon name="lock" style="font-size:16px"></mdui-icon>
+      端到端加密已启用
+    </span>
+    <span class="nm-status-pill">
+      <mdui-icon name="verified_user" style="font-size:16px"></mdui-icon>
+      授权域名：{{ manifest.domains | join(', ') }}
+    </span>
   </div>
-</mdui-card>
+
+  <details class="nm-disclosure" style="margin-bottom:12px">
+    <summary>加密与验证参数</summary>
+    <div class="nm-form-grid" style="gap:6px;font-size:13px">
+      <div>加密套件：{{ crypto.pqKem }} / {{ crypto.aead }}</div>
+      <div>运行后端：NMCA v{{ crypto.abi }} ({{ crypto.provider }})</div>
+      <div>时间锚点：Slot #{{ beacon.slot }}（漂移 {{ beacon.driftSlots }}）</div>
+      <div>Manifest：gen={{ manifest.gen }}, seq={{ manifest.seq }}</div>
+      <div class="nm-mono" style="opacity:.75">IK Pub: {{ manifest.ikPubHex }}</div>
+      <div class="nm-mono" style="opacity:.75">Finalized Root: {{ beacon.finalizedRootHex }}</div>
+    </div>
+  </details>
+
+  <details class="nm-disclosure">
+    <summary>安全记录 ({{ logEntries.length }})</summary>
+    <div class="nm-table-wrap">
+      <table class="nm-table">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>事件</th>
+            <th>摘要</th>
+            <th>哈希</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for e in logEntries %}
+          <tr>
+            <td>{{ e.seq }}</td>
+            <td>{{ e.kind }}</td>
+            <td>{{ e.summary }}</td>
+            <td class="nm-mono">{{ e.hashHex }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+</div>
