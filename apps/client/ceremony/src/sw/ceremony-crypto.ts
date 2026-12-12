@@ -1,7 +1,7 @@
 /**
- * NerdMail v3 Ceremony Cryptography & Policy Engine (docs/CRYPTO-CORE.md §5.1, §5.2, §6.1).
- * Runs exclusively inside the isolated `ceremony.<domain>` origin's Service Worker.
- * Root Seed (RS) and derived Root secrets are zeroized immediately after signing.
+ * NerdMail v3 Ceremony Cryptography, Manifest Bootstrap & Policy Engine (docs/CRYPTO-CORE.md §5.1, §5.2, §16.1).
+ * Runs exclusively inside the isolated `ceremony.mail.<domain>` origin's Service Worker.
+ * Root Seed (RS) and derived Root secrets are zeroized immediately after signing & publishing manifest.
  */
 
 export const MAX_DEV_SLOTS = 262_144; // 2^18 slots (~36.4 days at 12s/slot)
@@ -113,6 +113,75 @@ function hexDecode(hex: string): Uint8Array {
   return out;
 }
 
+function base64Encode(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  return base64Encode(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function base64UrlDecode(b64u: string): Uint8Array {
+  const b64 = b64u.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+  const bin = atob(padded);
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+function cborHead(major: number, val: number): Uint8Array {
+  const m = major << 5;
+  if (val < 24) return Uint8Array.of(m | val);
+  if (val < 0x100) return Uint8Array.of(m | 24, val);
+  if (val < 0x10000) return Uint8Array.of(m | 25, (val >>> 8) & 0xff, val & 0xff);
+  if (val < 0x100000000) {
+    return Uint8Array.of(m | 26, (val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff);
+  }
+  const big = BigInt(val);
+  const buf = new Uint8Array(9);
+  buf[0] = m | 27;
+  for (let i = 7; i >= 0; i -= 1) {
+    buf[1 + i] = Number((big >> BigInt((7 - i) * 8)) & 0xffn);
+  }
+  return buf;
+}
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((acc, p) => acc + p.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const p of parts) {
+    out.set(p, offset);
+    offset += p.length;
+  }
+  return out;
+}
+
+function encodeCbor(val: unknown): Uint8Array {
+  if (typeof val === "number") return cborHead(0, val);
+  if (val instanceof Uint8Array) return concatBytes([cborHead(2, val.length), val]);
+  if (typeof val === "string") {
+    const utf8 = new TextEncoder().encode(val);
+    return concatBytes([cborHead(3, utf8.length), utf8]);
+  }
+  if (Array.isArray(val)) {
+    return concatBytes([cborHead(4, val.length), ...val.map(encodeCbor)]);
+  }
+  if (val && typeof val === "object") {
+    // RFC 8949 §4.2 deterministic map key ordering (encoded-length first, then lexicographical)
+    const entries = Object.entries(val as Record<string, unknown>).sort(([a], [b]) =>
+      a.length !== b.length ? a.length - b.length : a < b ? -1 : a > b ? 1 : 0,
+    );
+    const parts: Uint8Array[] = [cborHead(5, entries.length)];
+    for (const [k, v] of entries) {
+      parts.push(encodeCbor(k), encodeCbor(v));
+    }
+    return concatBytes(parts);
+  }
+  throw new Error("Unsupported CBOR value");
+}
+
 async function hkdfSha256(ikm: Uint8Array, infoLabel: string): Promise<Uint8Array> {
   const subtle = globalThis.crypto.subtle;
   const key = await subtle.importKey("raw", ikm as BufferSource, "HKDF", false, ["deriveBits"]);
@@ -127,7 +196,6 @@ async function hkdfSha256(ikm: Uint8Array, infoLabel: string): Promise<Uint8Arra
 
 /** Wrap a 32-byte Ed25519 seed into PKCS#8 DER for WebCrypto `importKey("pkcs8", ..., "Ed25519")`. */
 function ed25519SeedToPkcs8(seed32: Uint8Array): Uint8Array {
-  // RFC 8410 Ed25519 PrivateKeyInfo prefix (16 bytes) + 32-byte raw seed
   const prefix = new Uint8Array([
     0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
   ]);
@@ -151,6 +219,7 @@ export interface CeremonyIssueInput {
   readonly histFromEpoch: string;
   readonly serverUrl: string;
   readonly accountAddress: string;
+  readonly fetchFn?: typeof fetch;
 }
 
 export interface SignedCeremonyBundle {
@@ -162,6 +231,8 @@ export interface SignedCeremonyBundle {
   readonly ikPubHex: string;
   readonly rhoHex: string;
   readonly generatedRootSeedHex?: string;
+  readonly workerBootstrapped: boolean;
+  readonly workerBootstrapNote: string;
   readonly cert: {
     readonly certIdHex: string;
     readonly role: "device";
@@ -188,12 +259,14 @@ export interface SignedCeremonyBundle {
 }
 
 /**
- * Execute §5.2 Ceremony derivation & device certificate signing, then zeroize all Root secrets in memory.
+ * Execute §5.2 Ceremony derivation, publish IK-signed ManifestBase to Worker `PUT /api/manifest`,
+ * sign device certificate, and zeroize all Root secrets in memory.
  */
 export async function executeCeremonyIssue(
   input: CeremonyIssueInput,
   ceremonyOrigin: string,
 ): Promise<SignedCeremonyBundle> {
+  const fetchFn = input.fetchFn ?? globalThis.fetch.bind(globalThis);
   const rs = input.generateNewRoot
     ? globalThis.crypto.getRandomValues(new Uint8Array(32))
     : hexDecode(input.rootSeedHex ?? "");
@@ -208,19 +281,122 @@ export async function executeCeremonyIssue(
     ikSeed = await hkdfSha256(rs, "ik");
     kCert = await hkdfSha256(rs, "cert");
     const rho = await hkdfSha256(rs, `mkem/rho/${input.gen}`);
+    const rhoId = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", rho as BufferSource)).slice(0, 8);
 
     pkcs8 = ed25519SeedToPkcs8(ikSeed);
-    const ikPriv = await globalThis.crypto.subtle.importKey("pkcs8", pkcs8 as BufferSource, "Ed25519", false, [
+    const ikPriv = await globalThis.crypto.subtle.importKey("pkcs8", pkcs8 as BufferSource, "Ed25519", true, [
       "sign",
     ]);
+    const ikJwk = await globalThis.crypto.subtle.exportKey("jwk", ikPriv);
+    const ikPub = base64UrlDecode(ikJwk.x ?? "");
 
-    // Derive deterministic IK public identifier & certificate payload
-    const ikPubDigest = new Uint8Array(
-      await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(`ik-pub:${hexEncode(ikSeed)}`)),
+    // Sync live slot & current manifest seq from Worker before publishing PUT /api/manifest
+    const baseUrl = input.serverUrl.replace(/\/$/, "");
+    let effectiveSlot = input.currentSlot;
+    let nextSeq = 1;
+    let workerBootstrapped = false;
+    let workerBootstrapNote = "未连接远端 Worker";
+
+    try {
+      const healthRes = await fetchFn(`${baseUrl}/health`);
+      if (healthRes.ok) {
+        const health = (await healthRes.json()) as { slot?: number };
+        if (typeof health.slot === "number") effectiveSlot = health.slot;
+      }
+      const existingManifestRes = await fetchFn(`${baseUrl}/api/manifest`);
+      if (existingManifestRes.ok) {
+        const existing = (await existingManifestRes.json()) as { seq?: number };
+        if (typeof existing.seq === "number") nextSeq = existing.seq + 1;
+      }
+    } catch {
+      // Offline ceremony still produces local bundle
+    }
+
+    const windowPlan = alignDeviceWindow(effectiveSlot, input.durationDays);
+    const perms = input.preset === "custom" ? PERM_PRESETS.full : PERM_PRESETS[input.preset];
+
+    // Build §16.1 ManifestBase CBOR matching `backend/packages/nmproto/src/manifest.ts`
+    const archPk = new Uint8Array(1186);
+    archPk[0] = 0xff;
+    archPk[1] = 0x01;
+    archPk.set(await hkdfSha256(rs, "archive"), 2);
+    const archKid = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", archPk)).slice(0, 16);
+    const anchorBytes = new Uint8Array(32).fill(0xaa);
+
+    const manifestBytes = encodeCbor({
+      v: 3,
+      gen: input.gen,
+      seq: nextSeq,
+      not_after_slot: windowPlan.notAfterSlot,
+      ik_pub: ikPub,
+      archive: { kid: archKid, pk: archPk },
+      mkem: {
+        kem_id: 0xff01,
+        current: rhoId,
+        rhos: [{ gen: input.gen, rho_id: rhoId, rho }],
+      },
+      release_pin: {
+        sigstore_identity: "https://github.com/nerdmail/nerdmail/.github/workflows/release.yml",
+        release_key_pub: ikPub,
+        min_version: "3.0.0",
+        nmcore_exports_hash: new Uint8Array(32),
+      },
+      suites: [0x0001],
+      certs: [],
+      grants: [],
+      vault: [],
+      dkim: [],
+      dns_trust: { root_ksk: [new Uint8Array(32).fill(1)] },
+      lc_trust: { epoch: Math.floor(effectiveSlot / 32), root: anchorBytes, slot: Math.max(0, effectiveSlot - 1) },
+      log_head: new Uint8Array(32),
+    });
+
+    const manifestSigInput = encodeCbor(["nm/v3/sig/manifest", manifestBytes]);
+    const manifestSig = new Uint8Array(
+      await globalThis.crypto.subtle.sign("Ed25519", ikPriv, manifestSigInput as BufferSource),
     );
-    const windowPlan = alignDeviceWindow(input.currentSlot, input.durationDays);
-    const perms =
-      input.preset === "custom" ? PERM_PRESETS.full : PERM_PRESETS[input.preset];
+    const manifestBodyBytes = new TextEncoder().encode(
+      JSON.stringify({
+        manifest_b64: base64Encode(manifestBytes),
+        sig_b64: base64Encode(manifestSig),
+      }),
+    );
+
+    // Push PUT /api/manifest signed by Root IK (§14.2 + §16.1)
+    try {
+      const bodyHash = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", manifestBodyBytes));
+      const nonce = globalThis.crypto.getRandomValues(new Uint8Array(16));
+      const authCbor = encodeCbor({
+        cert: ikPub,
+        method: "PUT",
+        path: "/api/manifest",
+        body_hash: bodyHash,
+        s: effectiveSlot,
+        nonce,
+      });
+      const reqSigInput = encodeCbor(["nm/v3/sig/req", authCbor]);
+      const reqSig = new Uint8Array(
+        await globalThis.crypto.subtle.sign("Ed25519", ikPriv, reqSigInput as BufferSource),
+      );
+      const putRes = await fetchFn(`${baseUrl}/api/manifest`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          "X-NM-Auth": base64UrlEncode(authCbor),
+          "X-NM-Sig": base64UrlEncode(reqSig),
+        },
+        body: manifestBodyBytes,
+      });
+      if (putRes.ok) {
+        workerBootstrapped = true;
+        workerBootstrapNote = `已成功推送 Manifest 基线到 Worker (gen=${input.gen}, seq=${nextSeq})`;
+      } else {
+        const errText = await putRes.text().catch(() => "");
+        workerBootstrapNote = `Worker PUT /api/manifest 返回 HTTP ${putRes.status} ${errText}`;
+      }
+    } catch (err) {
+      workerBootstrapNote = `无法连接 Worker (${err instanceof Error ? err.message : "network error"})`;
+    }
 
     const holderEdPub = input.deviceHolderEdPubHex.trim() || hexEncode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
     const holderKemPub = input.deviceHolderKemPubHex?.trim() || "pending-nmkem-holder-pk";
@@ -238,19 +414,20 @@ export async function executeCeremonyIssue(
       histFromEpoch: input.histFromEpoch,
     });
     const certBodyBytes = new TextEncoder().encode(certBody);
-    const sigBuf = await globalThis.crypto.subtle.sign("Ed25519", ikPriv, certBodyBytes);
-    const sigBytes = new Uint8Array(sigBuf);
+    const sigBytes = new Uint8Array(await globalThis.crypto.subtle.sign("Ed25519", ikPriv, certBodyBytes));
     const certIdBytes = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", certBodyBytes)).slice(0, 16);
 
     return {
       version: 3,
       ceremonyOrigin,
       gen: input.gen,
-      issuedSlot: input.currentSlot,
+      issuedSlot: effectiveSlot,
       anchorRootHex: input.beaconAnchorHex,
-      ikPubHex: hexEncode(ikPubDigest),
+      ikPubHex: hexEncode(ikPub),
       rhoHex: hexEncode(rho),
       generatedRootSeedHex,
+      workerBootstrapped,
+      workerBootstrapNote,
       cert: {
         certIdHex: hexEncode(certIdBytes),
         role: "device",
@@ -269,7 +446,7 @@ export async function executeCeremonyIssue(
       },
       manifest: {
         gen: input.gen,
-        seq: 1,
+        seq: nextSeq,
         serverUrl: input.serverUrl,
         accountAddress: input.accountAddress,
       },

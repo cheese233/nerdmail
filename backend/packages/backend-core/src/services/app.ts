@@ -121,11 +121,28 @@ function extractObjectLocation(objectPath: string): { key: string; ns: string; i
   return { key: clean, ns: parts[0]!, id: parts.slice(1).join("/") };
 }
 
+const CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS",
+  "access-control-allow-headers": "Content-Type, X-NM-Auth, X-NM-Sig",
+};
+
+function withCors(res: Response): Response {
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export function createBackendApp(cfg: BackendAppConfig) {
-  const fetchHandler = async (request: Request): Promise<Response> => {
+  const fetchInner = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
+    if (method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
+    }
     const nowUnix = cfg.clock.nowUnixSec();
     const workerSlot = slotAt(nowUnix);
 
@@ -713,7 +730,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
   };
 
   return {
-    fetch: fetchHandler,
+    fetch: async (request: Request) => withCors(await fetchInner(request)),
     handleInboundEmail,
     handleScheduled,
     handleOutboundQueueMessage,

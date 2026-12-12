@@ -1,11 +1,17 @@
 //! Native in-app §5.2 Ceremony engine for Tauri (Desktop & Mobile).
-//! Uses `rustls`/`aws-lc-rs` HKDF-SHA256 + Ed25519, writes the issued device cert & audit log
-//! into local SQLite, persists KEK to OS keyring when available, and zeroizes Root secrets in memory.
+//! Uses `rustls`/`aws-lc-rs` HKDF-SHA256 + Ed25519, publishes IK-signed `ManifestBase`
+//! to Worker `PUT /api/manifest`, writes the issued device cert & audit log into SQLite,
+//! persists KEK to OS keyring when available, and zeroizes Root secrets in memory.
 
 use crate::models::{ClientSettings, DeviceCertRecord, LogAuditEntry};
 use crate::nmca::NmCryptoAbi;
 use crate::router::AppState;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use base64::{
+    engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B64_URL},
+    Engine as _,
+};
+use ciborium::Value;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -75,6 +81,7 @@ pub struct NativeCeremonyOutcome {
     pub rho_hex: String,
     pub window: WindowPlan,
     pub preset: String,
+    pub worker_bootstrapped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generated_root_seed_hex: Option<String>,
     pub zeroized: bool,
@@ -87,7 +94,23 @@ fn zeroize_bytes(buf: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
-pub fn execute_native_ceremony(
+fn cbor_map_sorted(mut entries: Vec<(&str, Value)>) -> Value {
+    entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    Value::Map(
+        entries
+            .into_iter()
+            .map(|(k, v)| (Value::Text(k.into()), v))
+            .collect(),
+    )
+}
+
+fn to_cbor_bytes(val: &Value) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    ciborium::into_writer(val, &mut buf).map_err(|e| e.to_string())?;
+    Ok(buf)
+}
+
+pub async fn execute_native_ceremony(
     state: &AppState,
     params: &HashMap<String, String>,
 ) -> Result<NativeCeremonyOutcome, String> {
@@ -114,6 +137,14 @@ pub fn execute_native_ceremony(
         .unwrap_or("NerdMail Native Device")
         .to_string();
 
+    let mut cur_settings: ClientSettings = state.db.get_settings().unwrap_or_default();
+    if let Some(url) = params.get("serverUrl").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        cur_settings.server_url = url.to_string();
+    }
+    if let Some(addr) = params.get("accountAddress").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        cur_settings.account_address = addr.to_string();
+    }
+
     let mut rs = if root_mode == "generate" {
         state.crypto.random(32)?
     } else {
@@ -139,15 +170,150 @@ pub fn execute_native_ceremony(
     let rho = state
         .crypto
         .hkdf_sha256(&[], &rs, format!("nm/v3/mkem/rho/{generation}").as_bytes(), 32)?;
+    let rho_id = state.crypto.sha256(&rho)[..8].to_vec();
+    let arch_seed = state.crypto.hkdf_sha256(&[], &rs, b"nm/v3/archive", 32)?;
 
     let ik_kp = Ed25519KeyPair::from_seed_unchecked(&ik_seed)
         .map_err(|_| "failed to construct IK Ed25519 keypair".to_string())?;
-    let ik_pub_hex = hex::encode(ik_kp.public_key().as_ref());
+    let ik_pub = ik_kp.public_key().as_ref().to_vec();
+    let ik_pub_hex = hex::encode(&ik_pub);
 
-    let slot = state.beacon.lock().unwrap().slot;
+    // Query Worker /health for live slot & /api/manifest for monotonic seq
+    let base_url = cur_settings.server_url.trim_end_matches('/').to_string();
+    let mut slot = state.beacon.lock().unwrap().slot;
+    let mut next_seq = 1u64;
+    if !cur_settings.offline_mode {
+        if let Ok(resp) = state.http.get(format!("{base_url}/health")).send().await {
+            if let Ok(v) = resp.json::<serde_json::Value>().await {
+                if let Some(s) = v.get("slot").and_then(|x| x.as_u64()) {
+                    slot = s;
+                    state.beacon.lock().unwrap().slot = s;
+                }
+            }
+        }
+        if let Ok(resp) = state.http.get(format!("{base_url}/api/manifest")).send().await {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<serde_json::Value>().await {
+                    if let Some(s) = v.get("seq").and_then(|x| x.as_u64()) {
+                        next_seq = s + 1;
+                    }
+                }
+            }
+        }
+    }
+
     let window = align_device_window(slot, duration_days);
     let perms = preset_permissions(&preset);
     let holder_pub_hex = hex::encode(state.crypto.device_pub_bytes());
+
+    // Build §16.1 ManifestBase CBOR & publish PUT /api/manifest signed by Root IK
+    let mut arch_pk = vec![0u8; 1186];
+    arch_pk[0] = 0xff;
+    arch_pk[1] = 0x01;
+    arch_pk[2..34].copy_from_slice(&arch_seed);
+    let arch_kid = state.crypto.sha256(&arch_pk)[..16].to_vec();
+
+    let manifest_val = cbor_map_sorted(vec![
+        ("v", Value::Integer(3.into())),
+        ("gen", Value::Integer(generation.into())),
+        ("seq", Value::Integer(next_seq.into())),
+        ("not_after_slot", Value::Integer(window.not_after_slot.into())),
+        ("ik_pub", Value::Bytes(ik_pub.clone())),
+        (
+            "archive",
+            cbor_map_sorted(vec![
+                ("kid", Value::Bytes(arch_kid)),
+                ("pk", Value::Bytes(arch_pk)),
+            ]),
+        ),
+        (
+            "mkem",
+            cbor_map_sorted(vec![
+                ("kem_id", Value::Integer(0xff01u64.into())),
+                ("current", Value::Bytes(rho_id.clone())),
+                (
+                    "rhos",
+                    Value::Array(vec![cbor_map_sorted(vec![
+                        ("gen", Value::Integer(generation.into())),
+                        ("rho_id", Value::Bytes(rho_id)),
+                        ("rho", Value::Bytes(rho.clone())),
+                    ])]),
+                ),
+            ]),
+        ),
+        (
+            "release_pin",
+            cbor_map_sorted(vec![
+                (
+                    "sigstore_identity",
+                    Value::Text("https://github.com/nerdmail/nerdmail/.github/workflows/release.yml".into()),
+                ),
+                ("release_key_pub", Value::Bytes(ik_pub.clone())),
+                ("min_version", Value::Text("3.0.0".into())),
+                ("nmcore_exports_hash", Value::Bytes(vec![0u8; 32])),
+            ]),
+        ),
+        ("suites", Value::Array(vec![Value::Integer(1.into())])),
+        ("certs", Value::Array(vec![])),
+        ("grants", Value::Array(vec![])),
+        ("vault", Value::Array(vec![])),
+        ("dkim", Value::Array(vec![])),
+        (
+            "dns_trust",
+            cbor_map_sorted(vec![("root_ksk", Value::Array(vec![Value::Bytes(vec![1u8; 32])]))]),
+        ),
+        (
+            "lc_trust",
+            cbor_map_sorted(vec![
+                ("epoch", Value::Integer((slot / 32).into())),
+                ("root", Value::Bytes(vec![0xaau8; 32])),
+                ("slot", Value::Integer(slot.saturating_sub(1).into())),
+            ]),
+        ),
+        ("log_head", Value::Bytes(vec![0u8; 32])),
+    ]);
+    let manifest_bytes = to_cbor_bytes(&manifest_val)?;
+    let manifest_sig_input = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/sig/manifest".into()),
+        Value::Bytes(manifest_bytes.clone()),
+    ]))?;
+    let manifest_sig = ik_kp.sign(&manifest_sig_input);
+    let manifest_body = serde_json::to_vec(&serde_json::json!({
+        "manifest_b64": B64_STD.encode(&manifest_bytes),
+        "sig_b64": B64_STD.encode(manifest_sig.as_ref()),
+    }))
+    .map_err(|e| e.to_string())?;
+
+    let mut worker_bootstrapped = false;
+    if !cur_settings.offline_mode {
+        let nonce = state.crypto.random(16)?;
+        let auth_cbor = to_cbor_bytes(&cbor_map_sorted(vec![
+            ("s", Value::Integer(slot.into())),
+            ("cert", Value::Bytes(ik_pub.clone())),
+            ("path", Value::Text("/api/manifest".into())),
+            ("nonce", Value::Bytes(nonce)),
+            ("method", Value::Text("PUT".into())),
+            ("body_hash", Value::Bytes(state.crypto.sha256(&manifest_body).to_vec())),
+        ]))?;
+        let req_sig_input = to_cbor_bytes(&Value::Array(vec![
+            Value::Text("nm/v3/sig/req".into()),
+            Value::Bytes(auth_cbor.clone()),
+        ]))?;
+        let req_sig = ik_kp.sign(&req_sig_input);
+
+        if let Ok(resp) = state
+            .http
+            .put(format!("{base_url}/api/manifest"))
+            .header("content-type", "application/json")
+            .header("x-nm-auth", B64_URL.encode(&auth_cbor))
+            .header("x-nm-sig", B64_URL.encode(req_sig.as_ref()))
+            .body(manifest_body)
+            .send()
+            .await
+        {
+            worker_bootstrapped = resp.status().is_success();
+        }
+    }
 
     let cert_payload = serde_json::json!({
         "role": "device",
@@ -168,7 +334,6 @@ pub fn execute_native_ceremony(
     zeroize_bytes(&mut ik_seed);
     zeroize_bytes(&mut k_cert);
 
-    // Persist issued device cert & update local settings + audit log
     let rec = DeviceCertRecord {
         cert_id_hex: cert_id_hex.clone(),
         label: device_label.clone(),
@@ -180,40 +345,35 @@ pub fn execute_native_ceremony(
         is_current_device: true,
     };
     state.db.upsert_cert(&rec)?;
-
-    let mut cur_settings: ClientSettings = state.db.get_settings().unwrap_or_default();
-    if let Some(url) = params.get("serverUrl").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        cur_settings.server_url = url.to_string();
-    }
-    if let Some(addr) = params.get("accountAddress").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-        cur_settings.account_address = addr.to_string();
-    }
     state.db.save_settings(&cur_settings)?;
-
-    // Best-effort store derived device vault KEK marker in OS keyring
     let _ = crate::db::store_vault_secret(&cur_settings.account_address, &cert_id_hex);
 
-    let next_seq = state.db.list_logs().unwrap_or_default().len() as u64 + 1;
+    let next_seq_log = state.db.list_logs().unwrap_or_default().len() as u64 + 1;
     state.db.append_log(LogAuditEntry {
-        seq: next_seq,
+        seq: next_seq_log,
         kind: "ceremony_issue".into(),
         slot,
         hash_hex: format!("{cert_id_hex}{cert_id_hex}"),
         signer_hex: ik_pub_hex.clone(),
         summary: format!(
-            "原生登录仪式签发设备证书 {} ({preset}, w={}..{})",
-            device_label, window.w_first, window.w_last
+            "原生登录仪式签发设备证书 {} (manifest bootstrap: {})",
+            device_label, worker_bootstrapped
         ),
     })?;
 
     Ok(NativeCeremonyOutcome {
         ok: true,
-        message: format!("原生登录仪式完成，已签发证书 {device_label} 并清零 Root 内存"),
+        message: if worker_bootstrapped {
+            format!("仪式完成：已向 Worker 推送 Manifest 基线并签发 {device_label}")
+        } else {
+            format!("原生仪式完成：已签发 {device_label}（Worker 未连上，连上后可重推 Manifest）")
+        },
         cert_id_hex,
         ik_pub_hex,
         rho_hex: hex::encode(rho),
         window,
         preset,
+        worker_bootstrapped,
         generated_root_seed_hex,
         zeroized: true,
     })
@@ -226,9 +386,12 @@ mod tests {
     use crate::nmca::RustlsAwsLcCrypto;
     use std::sync::Arc;
 
-    #[test]
-    fn native_rust_ceremony_aligns_window_and_issues_cert() {
+    #[tokio::test]
+    async fn native_rust_ceremony_aligns_window_and_issues_cert() {
         let db = Arc::new(LocalDb::open_in_memory().unwrap());
+        let mut settings = db.get_settings().unwrap_or_default();
+        settings.offline_mode = true;
+        db.save_settings(&settings).unwrap();
         let crypto = Arc::new(RustlsAwsLcCrypto::new().unwrap());
         let state = AppState::new(db.clone(), crypto);
 
@@ -239,7 +402,7 @@ mod tests {
         params.insert("durationDays".into(), "99".into());
         params.insert("deviceLabel".into(), "ThinkPad Native".into());
 
-        let outcome = execute_native_ceremony(&state, &params).unwrap();
+        let outcome = execute_native_ceremony(&state, &params).await.unwrap();
         assert!(outcome.ok);
         assert!(outcome.zeroized);
         assert!(outcome.generated_root_seed_hex.is_some());

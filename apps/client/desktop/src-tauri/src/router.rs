@@ -694,7 +694,7 @@ async fn post_ceremony_issue(
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
     let params = parse_form_or_json(&headers, &body);
-    match crate::ceremony::execute_native_ceremony(&state, &params) {
+    match crate::ceremony::execute_native_ceremony(&state, &params).await {
         Ok(outcome) => (
             StatusCode::OK,
             hx_trigger("nm:refresh"),
