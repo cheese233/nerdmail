@@ -94,6 +94,47 @@ fn zeroize_bytes(buf: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+fn largest_pow2_lt(n: usize) -> usize {
+    let mut p = 1;
+    while p * 2 < n {
+        p *= 2;
+    }
+    p
+}
+
+fn merkle_tree_hash(crypto: &dyn NmCryptoAbi, leaves: &[[u8; 32]]) -> [u8; 32] {
+    if leaves.is_empty() {
+        return crypto.sha256(&[]);
+    }
+    if leaves.len() == 1 {
+        return leaves[0];
+    }
+    let k = largest_pow2_lt(leaves.len());
+    let left = merkle_tree_hash(crypto, &leaves[..k]);
+    let right = merkle_tree_hash(crypto, &leaves[k..]);
+    let mut buf = [0u8; 65];
+    buf[0] = 0x01;
+    buf[1..33].copy_from_slice(&left);
+    buf[33..65].copy_from_slice(&right);
+    crypto.sha256(&buf)
+}
+
+fn merkle_audit_path(crypto: &dyn NmCryptoAbi, index: usize, leaves: &[[u8; 32]]) -> Vec<[u8; 32]> {
+    if leaves.len() <= 1 {
+        return Vec::new();
+    }
+    let k = largest_pow2_lt(leaves.len());
+    if index < k {
+        let mut sub = merkle_audit_path(crypto, index, &leaves[..k]);
+        sub.push(merkle_tree_hash(crypto, &leaves[k..]));
+        sub
+    } else {
+        let mut sub = merkle_audit_path(crypto, index - k, &leaves[k..]);
+        sub.push(merkle_tree_hash(crypto, &leaves[..k]));
+        sub
+    }
+}
+
 fn cbor_map_sorted(mut entries: Vec<(&str, Value)>) -> Value {
     entries.sort_by(|(a, _), (b, _)| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
     Value::Map(
@@ -214,12 +255,18 @@ pub async fn execute_native_ceremony(
     let kem_pub32 = state.crypto.device_kem_pub_bytes();
     device_window_pk[1186 - 32..].copy_from_slice(&kem_pub32);
 
-    // Single-window Merkle tree for current window w = window.w_first
-    let mut leaf_input = Vec::with_capacity(1 + 8 + 1186);
-    leaf_input.push(0x00);
-    leaf_input.extend_from_slice(&window.w_first.to_be_bytes());
-    leaf_input.extend_from_slice(&device_window_pk);
-    let pk_root = state.crypto.sha256(&leaf_input).to_vec();
+    // Full multi-window Merkle tree covering w_first..=w_last
+    let window_count = (window.w_last.saturating_sub(window.w_first) + 1) as usize;
+    let mut window_leaves = Vec::with_capacity(window_count);
+    for i in 0..window_count {
+        let w = window.w_first + i as u64;
+        let mut leaf_input = Vec::with_capacity(1 + 8 + 1186);
+        leaf_input.push(0x00);
+        leaf_input.extend_from_slice(&w.to_be_bytes());
+        leaf_input.extend_from_slice(&device_window_pk);
+        window_leaves.push(state.crypto.sha256(&leaf_input));
+    }
+    let pk_root = merkle_tree_hash(state.crypto.as_ref(), &window_leaves).to_vec();
 
     let is_meta_only = preset == "meta-only";
     let is_full = preset == "full" || (!is_meta_only && preset != "readonly" && preset != "readonly-recent");
@@ -357,6 +404,11 @@ pub async fn execute_native_ceremony(
     .map_err(|e| e.to_string())?;
 
     let mut worker_bootstrapped = false;
+    let mut worker_bootstrap_note = if cur_settings.offline_mode {
+        "当前为离线模式，仅在本地签发".to_string()
+    } else {
+        format!("无法连接到 Worker ({base_url})")
+    };
     if !cur_settings.offline_mode {
         let sign_ik = |method: &str, req_path: &str, body: &[u8]| -> Result<(String, String), String> {
             let nonce = state.crypto.random(16)?;
@@ -377,7 +429,7 @@ pub async fn execute_native_ceremony(
         };
 
         if let Ok((auth_h, sig_h)) = sign_ik("PUT", "/api/manifest", &manifest_body) {
-            if let Ok(resp) = state
+            match state
                 .http
                 .put(format!("{base_url}/api/manifest"))
                 .header("content-type", "application/json")
@@ -387,28 +439,61 @@ pub async fn execute_native_ceremony(
                 .send()
                 .await
             {
-                if resp.status().is_success() {
-                    worker_bootstrapped = true;
-                    // Upload device window pk so Worker inbound sealing includes this device
-                    let pk_path = format!("/api/o/cert/{cert_hash_hex}/pk/{}", window.w_first);
-                    if let Ok(pk_body) = to_cbor_bytes(&cbor_map_sorted(vec![
-                        ("pk", Value::Bytes(device_window_pk)),
-                        ("index", Value::Integer(0.into())),
-                        ("size", Value::Integer(1.into())),
-                        ("path", Value::Array(vec![])),
-                    ])) {
-                        if let Ok((pk_auth, pk_sig)) = sign_ik("PUT", &pk_path, &pk_body) {
-                            let _ = state
-                                .http
-                                .put(format!("{base_url}{pk_path}"))
-                                .header("content-type", "application/octet-stream")
-                                .header("x-nm-auth", pk_auth)
-                                .header("x-nm-sig", pk_sig)
-                                .body(pk_body)
-                                .send()
-                                .await;
+                Ok(resp) if resp.status().is_success() => {
+                    // Upload current + next 3 windows with verified Merkle audit paths
+                    let pre_upload = window_leaves.len().min(4);
+                    let mut first_ok = false;
+                    let mut last_pk_status = 200u16;
+                    for i in 0..pre_upload {
+                        let w = window.w_first + i as u64;
+                        let path_nodes: Vec<Value> = merkle_audit_path(state.crypto.as_ref(), i, &window_leaves)
+                            .into_iter()
+                            .map(|h| Value::Bytes(h.to_vec()))
+                            .collect();
+                        let pk_path = format!("/api/o/cert/{cert_hash_hex}/pk/{w}");
+                        if let Ok(pk_body) = to_cbor_bytes(&cbor_map_sorted(vec![
+                            ("pk", Value::Bytes(device_window_pk.clone())),
+                            ("index", Value::Integer((i as u64).into())),
+                            ("size", Value::Integer((window_leaves.len() as u64).into())),
+                            ("path", Value::Array(path_nodes)),
+                        ])) {
+                            if let Ok((pk_auth, pk_sig)) = sign_ik("PUT", &pk_path, &pk_body) {
+                                if let Ok(pk_resp) = state
+                                    .http
+                                    .put(format!("{base_url}{pk_path}"))
+                                    .header("content-type", "application/octet-stream")
+                                    .header("x-nm-auth", pk_auth)
+                                    .header("x-nm-sig", pk_sig)
+                                    .body(pk_body)
+                                    .send()
+                                    .await
+                                {
+                                    last_pk_status = pk_resp.status().as_u16();
+                                    if i == 0 && pk_resp.status().is_success() {
+                                        first_ok = true;
+                                    }
+                                }
+                            }
                         }
                     }
+                    worker_bootstrapped = first_ok;
+                    worker_bootstrap_note = if first_ok {
+                        format!("已授权 {device_label} 并注册 {pre_upload} 个加密时间窗口")
+                    } else {
+                        format!("Manifest 已上传，但窗口公钥上传失败 (HTTP {last_pk_status})")
+                    };
+                }
+                Ok(resp) => {
+                    let status = resp.status().as_u16();
+                    let err_text = resp.text().await.unwrap_or_default();
+                    worker_bootstrap_note = if status == 401 && next_seq > 1 {
+                        "服务器已使用其他主密钥初始化（HTTP 401）：请在高级选项中选择「导入已有主密钥」或重置本地 Worker 数据".into()
+                    } else {
+                        format!("Worker 拒绝了初始化请求 (HTTP {status} {err_text})")
+                    };
+                }
+                Err(err) => {
+                    worker_bootstrap_note = format!("无法连接到 Worker ({base_url}): {err}");
                 }
             }
         }
@@ -450,12 +535,8 @@ pub async fn execute_native_ceremony(
     })?;
 
     Ok(NativeCeremonyOutcome {
-        ok: true,
-        message: if worker_bootstrapped {
-            format!("仪式完成：已向 Worker 推送 Manifest 基线并签发 {device_label}")
-        } else {
-            format!("原生仪式完成：已签发 {device_label}（Worker 未连上，连上后可重推 Manifest）")
-        },
+        ok: worker_bootstrapped || cur_settings.offline_mode,
+        message: worker_bootstrap_note,
         cert_id_hex,
         ik_pub_hex,
         rho_hex: hex::encode(rho),

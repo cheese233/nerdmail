@@ -1,29 +1,24 @@
 {% if not ok %}
 <mdui-card variant="outlined" class="nm-card">
-  <div class="nm-warn-box">仪式签发失败：{{ error }}</div>
+  <div class="nm-warn-box">授权失败：{{ error }}</div>
 </mdui-card>
 {% else %}
 <mdui-card variant="outlined" class="nm-card">
   <div class="nm-row" style="margin-bottom:10px">
-    <mdui-icon name="verified_user" style="color:rgb(var(--mdui-color-primary))"></mdui-icon>
-    <h3 style="margin:0">设备证书签发完成 · Root 内存已清零</h3>
-  </div>
-  <div class="nm-row" style="margin-bottom:12px">
-    <mdui-chip icon="badge">Cert ID: {{ bundle.cert.certIdHex }}</mdui-chip>
-    <mdui-chip icon="event">有效 {{ bundle.cert.effectiveDays }} 天 (w={{ bundle.cert.wFirst }}..{{ bundle.cert.wLast }})</mdui-chip>
-    <mdui-chip icon="security">Preset: {{ bundle.cert.preset }}</mdui-chip>
-    <mdui-chip icon="cleaning_services">RS / IK / K_cert 已清零</mdui-chip>
+    <mdui-icon name="{% if bundle.workerBootstrapped %}check_circle{% else %}error_outline{% endif %}" style="color:rgb(var(--mdui-color-primary))"></mdui-icon>
+    <h3 style="margin:0">{{ bundle.workerBootstrapNote }}</h3>
   </div>
 
   {% if bundle.generatedRootSeedHex %}
   <div class="nm-warn-box" style="margin-bottom:12px">
-    <strong>首次生成的 Root Seed（仅显示一次，请立即离线冷备份）：</strong>
+    <strong>请妥善保存恢复密钥（仅显示一次）：</strong>
     <div class="nm-mono" style="margin-top:6px">{{ bundle.generatedRootSeedHex }}</div>
-    <div style="margin-top:6px">⚠️ 此 Root Seed 仅用于 NerdMail 恢复，切勿导入任何加密货币钱包！</div>
   </div>
   {% endif %}
 
-  <div style="font-size:13px;opacity:.8">将下方签发包复制导入主客户端（主客户端全程不接触 Root Seed）：</div>
-  <pre class="nm-pre nm-mono">{{ bundleJson }}</pre>
+  <details>
+    <summary style="cursor:pointer;font-size:13px;opacity:.75">手动复制授权包</summary>
+    <pre class="nm-pre nm-mono" style="margin-top:8px">{{ bundleJson }}</pre>
+  </details>
 </mdui-card>
 {% endif %}

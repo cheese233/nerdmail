@@ -5,44 +5,12 @@
   </div>
   <p class="nm-page-desc">验证身份以授权此设备收发邮件。</p>
 
-  <form
-    class="nm-form-grid"
-    hx-post="/local/ceremony/issue"
-    hx-target="#ceremony-outcome"
-    hx-swap="innerHTML"
-    nunjucks-template="ceremony-result"
-  >
-    <mdui-text-field variant="outlined" name="accountAddress" label="邮箱地址" value="{{ accountAddress }}" required></mdui-text-field>
-    <mdui-text-field variant="outlined" name="deviceLabel" label="设备名称" value="NerdMail" required></mdui-text-field>
-    <mdui-text-field variant="outlined" name="serverUrl" label="服务器地址" value="{{ serverUrl }}" required></mdui-text-field>
-
-    <details class="nm-disclosure">
-      <summary>高级选项</summary>
-      <div class="nm-form-grid">
-        <div class="nm-form-row">
-          <mdui-select variant="outlined" name="rootMode" label="账号方式" value="generate" style="min-width:200px;flex:1">
-            <mdui-menu-item value="generate">首次初始化（生成新主密钥）</mdui-menu-item>
-            <mdui-menu-item value="import">导入已有主密钥</mdui-menu-item>
-          </mdui-select>
-          <mdui-text-field variant="outlined" name="gen" label="代际" type="number" value="1" style="width:100px"></mdui-text-field>
-        </div>
-        <mdui-text-field variant="outlined" name="rootSeedHex" label="已有主密钥（导入时填写）" placeholder="64 位十六进制"></mdui-text-field>
-        <div class="nm-form-row">
-          <mdui-select variant="outlined" name="preset" label="权限" value="full" style="min-width:160px;flex:1">
-            <mdui-menu-item value="full">完整</mdui-menu-item>
-            <mdui-menu-item value="readonly">只读</mdui-menu-item>
-            <mdui-menu-item value="readonly-recent">只读近期</mdui-menu-item>
-            <mdui-menu-item value="meta-only">仅列表</mdui-menu-item>
-          </mdui-select>
-          <mdui-text-field variant="outlined" name="durationDays" label="有效期（天）" type="number" value="30" style="min-width:140px;flex:1"></mdui-text-field>
-        </div>
-      </div>
-    </details>
-
-    <div>
-      <mdui-button type="submit" variant="filled" icon="vpn_key">授权此设备</mdui-button>
-    </div>
-  </form>
+  {% set issueUrl = '/local/ceremony/issue' %}
+  {% set resultTarget = '#ceremony-outcome' %}
+  {% set resultTemplate = 'ceremony-result' %}
+  {% set showHolderPub = false %}
+  {% set submitLabel = '授权此设备' %}
+  {% include "ceremony-form" %}
 </div>
 <div id="ceremony-outcome"></div>
 {% else %}

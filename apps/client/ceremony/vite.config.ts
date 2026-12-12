@@ -7,6 +7,25 @@ export default defineConfig({
   base: "/",
   plugins: [
     {
+      // Inject shared `packages/ui-templates/src/templates/ceremony-form.html` at build/dev time (zero duplication, strict CSP)
+      name: "nerdmail-shared-ceremony-form",
+      transformIndexHtml(html) {
+        const formPath = resolve(import.meta.dirname, "../packages/ui-templates/src/templates/ceremony-form.html");
+        const formSrc = readFileSync(formPath, "utf8");
+        const rendered = nunjucks.renderString(formSrc, {
+          issueUrl: "/ceremony-api/issue",
+          resultTarget: "#ceremony-result",
+          resultTemplate: "result",
+          showHolderPub: true,
+          accountAddress: "alice@nerdmail.local",
+          deviceLabel: "NerdMail Web",
+          serverUrl: "http://localhost:5173",
+          submitLabel: "授权此设备",
+        });
+        return html.replace("<!-- CEREMONY_FORM -->", rendered);
+      },
+    },
+    {
       // Precompile `src/templates/*.html?njk` at build/dev time -> zero `new Function` / `eval` at runtime (strict CSP)
       name: "nerdmail-nunjucks-precompile",
       enforce: "pre",

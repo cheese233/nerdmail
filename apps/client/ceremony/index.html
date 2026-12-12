@@ -7,116 +7,24 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' https: http://localhost:*; base-uri 'none'; form-action 'none';"
     />
-    <title>NerdMail Ceremony — 独立登录仪式源</title>
+    <title>NerdMail — 设备授权</title>
     <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons" />
   </head>
   <body>
     <mdui-top-app-bar variant="small">
       <mdui-top-app-bar-title>
-        <strong>NerdMail Ceremony</strong>
-        <span style="font-size:12px;opacity:.7;margin-left:8px">独立 GitHub Pages 源 · §5.2</span>
+        <strong>NerdMail</strong>
+        <span style="font-size:13px;opacity:.7;margin-left:8px">安全授权</span>
       </mdui-top-app-bar-title>
     </mdui-top-app-bar>
 
     <main class="nm-ceremony-wrap">
-      <!-- Step 1: Independent Origin + Beacon Anchor + Release Audit -->
       <mdui-card variant="outlined" class="nm-card">
-        <h3 style="margin:0 0 10px">1. 独立仪式源与轻客户端锚点</h3>
-        <div
-          id="ceremony-status"
-          hx-get="/ceremony-api/status"
-          hx-trigger="load"
-          hx-swap="innerHTML"
-          nunjucks-template="status"
-        >
-          <mdui-linear-progress></mdui-linear-progress>
-        </div>
+        <h2 style="margin:0 0 6px;font-size:20px;font-weight:500">设备登录</h2>
+        <p style="margin:0 0 18px;font-size:13px;opacity:.75">验证身份以授权此设备收发邮件，完成后将自动返回。</p>
+        <!-- CEREMONY_FORM -->
       </mdui-card>
 
-      <!-- Step 2–4: Policy Selection + Root Seed Unlock + Device Cert Issue -->
-      <mdui-card variant="outlined" class="nm-card">
-        <h3 style="margin:0 0 12px">2. 签发设备证书（唯一接触 Root Seed 的时刻）</h3>
-
-        <div class="nm-warn-box" style="margin-bottom:16px">
-          ⚠️ <strong>安全提示（§5.1 / D13）</strong>：Root Seed / 24 词助记词仅编码 NerdMail Root 熵，<strong>不是加密货币钱包助记词，切勿导入任何钱包</strong>。签发完成后，本页会立即在内存中清零 RS、IK 与 K_cert。
-        </div>
-
-        <form
-          class="nm-grid"
-          hx-post="/ceremony-api/issue"
-          hx-target="#ceremony-result"
-          hx-swap="innerHTML"
-          nunjucks-template="result"
-        >
-          <div class="nm-row">
-            <mdui-select variant="outlined" name="rootMode" label="Root Seed 来源" value="generate" style="min-width:220px;flex:1">
-              <mdui-menu-item value="generate">首次初始化：生成全新 Root Seed (gen=1)</mdui-menu-item>
-              <mdui-menu-item value="import">导入已有 32B Hex Root Seed</mdui-menu-item>
-            </mdui-select>
-            <mdui-text-field variant="outlined" name="gen" label="Root 代际 (gen)" type="number" value="1" style="width:140px"></mdui-text-field>
-          </div>
-
-          <mdui-text-field
-            variant="outlined"
-            name="rootSeedHex"
-            label="已有 Root Seed (64 位 Hex，选择导入时填写)"
-            placeholder="0000...（生成全新模式可留空）"
-          ></mdui-text-field>
-
-          <mdui-divider></mdui-divider>
-
-          <div class="nm-row">
-            <mdui-select variant="outlined" name="preset" label="设备权限预设 (§5.2)" value="full" style="min-width:200px;flex:1">
-              <mdui-menu-item value="full">完整（读写 / 发信 / 委派 / 管理）</mdui-menu-item>
-              <mdui-menu-item value="readonly">只读（全部历史，不可发信）</mdui-menu-item>
-              <mdui-menu-item value="readonly-recent">只读近期（仅最近 1 个 epoch）</mdui-menu-item>
-              <mdui-menu-item value="meta-only">仅元数据（仅入站头信息）</mdui-menu-item>
-            </mdui-select>
-            <mdui-select variant="outlined" name="histFromEpoch" label="历史范围 hist_from_e" value="all" style="min-width:180px;flex:1">
-              <mdui-menu-item value="all">全部历史</mdui-menu-item>
-              <mdui-menu-item value="recent-1">最近 1 个 vault epoch</mdui-menu-item>
-              <mdui-menu-item value="none">不含历史</mdui-menu-item>
-            </mdui-select>
-          </div>
-
-          <div class="nm-row">
-            <mdui-text-field
-              variant="outlined"
-              name="durationDays"
-              label="有效期天数 (上限 36.4 天，自动按 k=11 对齐)"
-              type="number"
-              value="30"
-              hx-post="/ceremony-api/preview-window"
-              hx-trigger="input delay:200ms"
-              hx-target="#window-preview"
-              hx-swap="innerHTML"
-              nunjucks-template="window-preview"
-              style="min-width:260px;flex:1"
-            ></mdui-text-field>
-          </div>
-
-          <div id="window-preview"></div>
-
-          <mdui-divider></mdui-divider>
-
-          <div class="nm-row">
-            <mdui-text-field variant="outlined" name="deviceLabel" label="目标设备名称" value="Workstation / Phone" required style="flex:1;min-width:200px"></mdui-text-field>
-            <mdui-text-field variant="outlined" name="accountAddress" label="邮箱地址" value="alice@nerdmail.local" required style="flex:1;min-width:200px"></mdui-text-field>
-          </div>
-
-          <mdui-text-field variant="outlined" name="serverUrl" label="NerdMail Worker 服务器地址" value="http://localhost:5173" required></mdui-text-field>
-          <mdui-text-field variant="outlined" name="holderEdPubHex" label="设备 Holder Ed25519 公钥 (Hex，留空则演示生成)" placeholder="从主客户端复制设备公钥"></mdui-text-field>
-          <input type="hidden" name="holderKemPubHex" value="" />
-
-          <div>
-            <mdui-button type="submit" variant="filled" icon="vpn_key">
-              执行登录仪式并签发设备证书
-            </mdui-button>
-          </div>
-        </form>
-      </mdui-card>
-
-      <!-- Result Bundle Output -->
       <div id="ceremony-result"></div>
     </main>
 

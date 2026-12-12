@@ -15,8 +15,6 @@ import nunjucks from "nunjucks";
 
 (globalThis as unknown as { htmx: typeof htmx }).htmx = htmx;
 
-const env = new nunjucks.Environment(null, { autoescape: true });
-
 // Eagerly import all modular HTML templates at build time (zero extra HTTP requests at runtime)
 const rawTemplateModules = import.meta.glob<string>("./templates/*.html", {
   query: "?raw",
@@ -32,6 +30,16 @@ for (const [path, source] of Object.entries(rawTemplateModules)) {
     templates.set(`tpl-${match[1]}`, source);
   }
 }
+
+const env = new nunjucks.Environment(
+  {
+    getSource(name: string) {
+      const src = templates.get(name);
+      return src ? { src, path: name, noCache: false } : null;
+    },
+  } as unknown as nunjucks.ILoader,
+  { autoescape: true },
+);
 
 function rgbToHex(rgb: string): string | null {
   const m = rgb.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
