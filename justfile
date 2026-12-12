@@ -34,21 +34,19 @@ check-all:
     just client typecheck
     just client test
 
-# Run Worker + Web Static Assets (single origin :5173) + Web watch build + Ceremony (:5175)
+# Run Worker + embedded sub-Vite Web HMR (single origin :5173) + Ceremony (:5175)
 [windows]
 dev-web:
     #!pwsh.exe
     $ErrorActionPreference = 'Stop'
-    just client web build
-    $p1 = Start-Process just -ArgumentList 'client','web','build-watch' -NoNewWindow -PassThru
-    $p2 = Start-Process just -ArgumentList 'backend','dev' -NoNewWindow -PassThru
-    $p3 = Start-Process just -ArgumentList 'client','ceremony','dev' -NoNewWindow -PassThru
+    $p1 = Start-Process just -ArgumentList 'backend','dev' -NoNewWindow -PassThru
+    $p2 = Start-Process just -ArgumentList 'client','ceremony','dev' -NoNewWindow -PassThru
     try {
-        while (-not ($p1.HasExited -or $p2.HasExited -or $p3.HasExited)) {
+        while (-not ($p1.HasExited -or $p2.HasExited)) {
             Start-Sleep -Milliseconds 300
         }
     } finally {
-        foreach ($p in @($p1, $p2, $p3)) {
+        foreach ($p in @($p1, $p2)) {
             if ($p -and -not $p.HasExited) {
                 taskkill /T /F /PID $p.Id 2>$null | Out-Null
             }
@@ -59,9 +57,7 @@ dev-web:
 dev-web:
     #!/usr/bin/env bash
     set -euo pipefail
-    just client web build
     trap 'kill 0' EXIT INT TERM
-    just client web build-watch &
     just backend dev &
     just client ceremony dev &
     wait

@@ -49,6 +49,28 @@ const workerContentSha256 = crypto
 const wasmPath = config.get("nmcoreWasmPath");
 const hasWasm = Boolean(wasmPath && fs.existsSync(wasmPath));
 
+// Built `@nerdmail/web` PWA directory uploaded directly as Workers Static Assets by Pulumi
+const defaultWebAssetsDir = path.resolve(__dirname, "../apps/client/web/dist");
+const webAssetsDir = config.get("webAssetsDir") ?? defaultWebAssetsDir;
+const hasWebAssets = fs.existsSync(webAssetsDir);
+
+function hashDirectorySha256(dir: string): string {
+  const hash = crypto.createHash("sha256");
+  const walk = (cur: string) => {
+    for (const entry of fs.readdirSync(cur, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else {
+        hash.update(path.relative(dir, full).replace(/\\/g, "/"));
+        hash.update(fs.readFileSync(full));
+      }
+    }
+  };
+  walk(dir);
+  return hash.digest("hex");
+}
+
 // ---------------------------------------------------------------------------
 // 1. AWS SES v2 Domain Identity + Least-Privilege IAM Credentials (Outbound)
 // ---------------------------------------------------------------------------
@@ -168,6 +190,13 @@ const workerBindings: cloudflare.types.input.WorkersScriptBinding[] = [
   { name: "AWS_SECRET_ACCESS_KEY", type: "secret_text", text: sesAccessKey.secret },
 ];
 
+if (hasWebAssets) {
+  workerBindings.push({
+    name: "ASSETS",
+    type: "assets",
+  });
+}
+
 const workerFiles: Record<string, cloudflare.types.input.WorkersScriptFiles> = {};
 if (hasWasm && wasmPath) {
   workerFiles["nmcore.wasm"] = {
@@ -196,6 +225,28 @@ const worker = new cloudflare.WorkersScript(
       newTag: "v1",
     },
     bindings: workerBindings,
+    ...(hasWebAssets
+      ? {
+          assets: {
+            directory: webAssetsDir,
+            assetManifestSha256: hashDirectorySha256(webAssetsDir),
+            config: {
+              notFoundHandling: "single-page-application",
+              runWorkerFirst: [
+                "/api/*",
+                "/ws",
+                "/health",
+                "/docs",
+                "/docs/*",
+                "/openapi.yaml",
+                "/.well-known/*",
+                "/local/*",
+              ],
+              headers: "/sw.js\n  Cache-Control: no-cache\n  Service-Worker-Allowed: /\n",
+            },
+          },
+        }
+      : {}),
     ...(Object.keys(workerFiles).length > 0 ? { files: workerFiles } : {}),
   },
   { dependsOn: [objectsBucket, metadataDb, outboundQueue, sesAccessKey] },
