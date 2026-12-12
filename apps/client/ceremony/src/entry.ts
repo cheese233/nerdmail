@@ -50,35 +50,59 @@ function decodeHandoffFromHash(): CeremonyHandoff | null {
   }
 }
 
-/** Strictly allow postMessage ONLY to the exact parent `mail.<domain>` (or localhost:5174 in dev). */
+const HANDOFF_STORAGE_KEY = "nm:ceremony:handoff";
+
+function loadHandoff(): CeremonyHandoff | null {
+  const fromHash = decodeHandoffFromHash();
+  if (fromHash) {
+    try {
+      sessionStorage.setItem(HANDOFF_STORAGE_KEY, JSON.stringify(fromHash));
+    } catch {
+      // ignore storage errors
+    }
+    history.replaceState(null, "", window.location.pathname);
+    return fromHash;
+  }
+  try {
+    const saved = sessionStorage.getItem(HANDOFF_STORAGE_KEY);
+    return saved ? (JSON.parse(saved) as CeremonyHandoff) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Strictly allow postMessage ONLY to the exact parent `mail.<domain>` (or any localhost port in dev). */
 function isAllowedReturnOrigin(returnOrigin: string): boolean {
   const host = window.location.hostname;
   if (host === "localhost" || host === "127.0.0.1") {
-    return returnOrigin === "http://localhost:5174" || returnOrigin === "http://127.0.0.1:5174";
+    return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(returnOrigin);
   }
   if (!host.startsWith("ceremony.")) return false;
   const expectedParentOrigin = `${window.location.protocol}//${host.slice("ceremony.".length)}`;
   return returnOrigin === expectedParentOrigin;
 }
 
-const activeHandoff = decodeHandoffFromHash();
-if (activeHandoff) {
-  // Scrub fragment from URL bar immediately
-  history.replaceState(null, "", window.location.pathname);
-  window.addEventListener("DOMContentLoaded", () => {
-    const setField = (name: string, val?: string) => {
-      if (!val) return;
-      const el = document.querySelector<HTMLElement & { value?: string }>(`[name="${name}"]`);
-      if (el) {
-        el.setAttribute("value", val);
-        el.value = val;
-      }
-    };
-    setField("holderEdPubHex", activeHandoff.holderEdPubHex);
-    setField("accountAddress", activeHandoff.accountAddress);
-    setField("serverUrl", activeHandoff.serverUrl);
-    setField("deviceLabel", activeHandoff.deviceLabel);
-  });
+const activeHandoff = loadHandoff();
+function prefillHandoffFields(): void {
+  if (!activeHandoff) return;
+  const setField = (name: string, val?: string) => {
+    if (!val) return;
+    const el = document.querySelector<HTMLElement & { value?: string }>(`[name="${name}"]`);
+    if (el) {
+      el.setAttribute("value", val);
+      el.value = val;
+    }
+  };
+  setField("holderEdPubHex", activeHandoff.holderEdPubHex);
+  setField("accountAddress", activeHandoff.accountAddress);
+  setField("serverUrl", activeHandoff.serverUrl);
+  setField("deviceLabel", activeHandoff.deviceLabel);
+}
+
+if (document.readyState === "loading") {
+  window.addEventListener("DOMContentLoaded", prefillHandoffFields);
+} else {
+  prefillHandoffFields();
 }
 
 document.addEventListener("htmx:after:request", (evt: Event) => {
@@ -107,7 +131,14 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
         { type: "nm:ceremony-bundle", nonce: activeHandoff.nonce, bundle: parsed.bundle },
         activeHandoff.returnOrigin,
       );
-      setTimeout(() => window.close(), 350);
+      try {
+        sessionStorage.removeItem(HANDOFF_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+      ctx.text = `<mdui-card variant="outlined" class="nm-card"><div class="nm-row"><mdui-icon name="check_circle" style="color:rgb(var(--mdui-color-primary))"></mdui-icon><strong>已无感回传证书包给主客户端，正在关闭窗口...</strong></div></mdui-card>`;
+      setTimeout(() => window.close(), 300);
+      return;
     }
     ctx.text = env.render(tplName, parsed);
   }
