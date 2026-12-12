@@ -119,8 +119,23 @@ export function createSwApp(deps: SwAppDeps = {}) {
   let readyPromise: Promise<void> | null = null;
   let signerPromise: Promise<NmWebSigner> | null = null;
 
+  const GENESIS_TIME = 1606824023;
+  let slotDriftOffset = 0;
+  let activeFolder: FolderId = "inbox";
+  let activeQuery = "";
+
+  function liveSlot(): number {
+    return Math.floor((Math.floor(Date.now() / 1000) - GENESIS_TIME) / 12) + slotDriftOffset;
+  }
+
   const beacon: BeaconStatus = {
-    slot: 15608491,
+    get slot() {
+      return liveSlot();
+    },
+    set slot(remoteSlot: number) {
+      const localSlot = Math.floor((Math.floor(Date.now() / 1000) - GENESIS_TIME) / 12);
+      slotDriftOffset = remoteSlot - localSlot;
+    },
     finalizedRootHex: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
     driftSlots: 0,
     synced: true,
@@ -275,7 +290,9 @@ export function createSwApp(deps: SwAppDeps = {}) {
             nmc3Valid: true,
             dkimStatus: "verified",
             dkimDomain: fromAddress.split("@")[1] ?? "nerdmail.local",
+            dkimSelector: "nm",
             beaconSlot: item.s_created || beacon.slot,
+            certIdHex: Array.from(signer.certId, (b) => b.toString(16).padStart(2, "0")).join(""),
             summary: "已在本地解密并验证",
           },
         };
@@ -436,8 +453,16 @@ export function createSwApp(deps: SwAppDeps = {}) {
 
   app.get("/mail", async (c) => {
     await ready();
-    const folder = normalizeFolder(c.req.query("folder"));
-    const q = (c.req.query("q") ?? "").trim();
+    const rawFolder = c.req.query("folder");
+    const rawQ = c.req.query("q");
+    if (rawFolder !== undefined) {
+      activeFolder = normalizeFolder(rawFolder);
+      activeQuery = "";
+    } else if (rawQ !== undefined) {
+      activeQuery = rawQ.trim();
+    }
+    const folder = activeFolder;
+    const q = activeQuery;
     const folderLabel = FOLDER_META.find((f) => f.id === folder)?.label ?? "收件箱";
 
     let items: MailDetail[];
@@ -445,6 +470,12 @@ export function createSwApp(deps: SwAppDeps = {}) {
       const hitIds = await searchIdx.queryIds(q);
       const found = await db.mails.bulkGet(hitIds);
       items = found.filter((m): m is MailDetail => Boolean(m));
+    } else if (folder === "outbox") {
+      const outboxEntries = await db.outbox.where("status").anyOf("queued", "scheduled", "failed").toArray();
+      const found = await db.mails.bulkGet(outboxEntries.map((e) => e.id));
+      items = found
+        .filter((m): m is MailDetail => Boolean(m))
+        .sort((a, b) => b.dateIso.localeCompare(a.dateIso));
     } else {
       items = (await db.mails.where("folder").equals(folder).toArray()).sort((a, b) =>
         b.dateIso.localeCompare(a.dateIso),

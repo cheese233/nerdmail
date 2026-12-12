@@ -1,6 +1,7 @@
 import {
   createBackendApp,
   type ClockPort,
+  type MailSenderPort,
   type OutboundQueueMessage,
 } from "@nerdmail/backend-core";
 import { SesMailSender } from "@nerdmail/mail-ses";
@@ -72,20 +73,35 @@ async function createAppForEnv(env: Env) {
   await metadata.ensureSchema();
   const realtime = new DoRealtimeHubAdapter(env.REALTIME_HUB);
   const cache = new CloudflareCacheAdapter();
-  const mailSender = new SesMailSender({
-    region: env.AWS_SES_REGION || "us-east-1",
-    credentials: {
-      accessKeyId: env.AWS_ACCESS_KEY_ID ?? "",
-      secretAccessKey: env.AWS_SECRET_ACCESS_KEY ?? "",
-    },
-    configurationSetName: env.AWS_SES_CONFIGURATION_SET,
-  });
+  const mailSender: MailSenderPort =
+    env.ALLOW_DEV_CRYPTO === "true" && (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY)
+      ? {
+          async sendRawMime(envelope, rawMime) {
+            console.log(
+              `[nerdmail/dev-mail-sender] simulated delivery from=${envelope.mailFrom} to=${envelope.rcptTo.join(",")} bytes=${rawMime.length}`,
+            );
+            return { messageId: `dev-${Date.now().toString(36)}` };
+          },
+        }
+      : new SesMailSender({
+          region: env.AWS_SES_REGION || "us-east-1",
+          credentials: {
+            accessKeyId: env.AWS_ACCESS_KEY_ID ?? "",
+            secretAccessKey: env.AWS_SECRET_ACCESS_KEY ?? "",
+          },
+          configurationSetName: env.AWS_SES_CONFIGURATION_SET,
+        });
 
   const splitList = (raw: string | undefined) =>
     (raw ?? "")
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+
+  const allowedDomains = splitList(env.MAIL_DOMAINS);
+  if (env.ALLOW_DEV_CRYPTO === "true" && !allowedDomains.includes("nerdmail.local")) {
+    allowedDomains.push("nerdmail.local");
+  }
 
   return createBackendApp({
     crypto,
@@ -99,7 +115,7 @@ async function createAppForEnv(env: Env) {
       : undefined,
     clock: new SystemClock(),
     cache,
-    allowedDomains: splitList(env.MAIL_DOMAINS),
+    allowedDomains,
     beaconEndpoints: splitList(env.BEACON_ENDPOINTS),
     dohEndpoints: splitList(env.DOH_ENDPOINTS),
     openApiYaml,

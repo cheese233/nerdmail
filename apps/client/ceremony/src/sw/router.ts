@@ -11,10 +11,11 @@ async function readForm(req: Request): Promise<Record<string, string>> {
 
 export function createCeremonyApp(ceremonyOrigin = "https://ceremony.nerdmail.local") {
   const app = new Hono().basePath("/ceremony-api");
-  const currentSlot = 15608491;
+  const liveSlot = () => Math.floor((Math.floor(Date.now() / 1000) - 1606824023) / 12);
   const anchorRootHex = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4";
 
   app.get("/status", (c) => {
+    const currentSlot = liveSlot();
     const preview = alignDeviceWindow(currentSlot, 30);
     return c.json({
       ceremonyOrigin,
@@ -30,7 +31,7 @@ export function createCeremonyApp(ceremonyOrigin = "https://ceremony.nerdmail.lo
   app.post("/preview-window", async (c) => {
     const form = await readForm(c.req.raw);
     const days = Number(form.durationDays) || 30;
-    return c.json(alignDeviceWindow(currentSlot, days));
+    return c.json(alignDeviceWindow(liveSlot(), days));
   });
 
   app.post("/issue", async (c) => {
@@ -42,7 +43,7 @@ export function createCeremonyApp(ceremonyOrigin = "https://ceremony.nerdmail.lo
           rootSeedHex: form.rootSeedHex,
           generateNewRoot,
           gen: Number(form.gen) || 1,
-          currentSlot,
+          currentSlot: liveSlot(),
           beaconAnchorHex: anchorRootHex,
           deviceLabel: form.deviceLabel?.trim() || "NerdMail Device",
           deviceHolderEdPubHex: form.holderEdPubHex ?? "",

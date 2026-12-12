@@ -26,7 +26,7 @@
     <div style="display:none" aria-hidden="true">
       <div
         hx-post="/local/sync"
-        hx-trigger="load, visibilitychange[document.visibilityState=='visible'] from:document, online from:window, offline from:window"
+        hx-trigger="load, every 30s, visibilitychange[document.visibilityState=='visible'] from:document, online from:window, offline from:window"
         hx-swap="none"
         hx-indicator="#nm-sync-bar"
       ></div>
@@ -83,7 +83,7 @@
           hx-get="/local/mail"
           hx-target="#mail-list"
           hx-swap="innerMorph"
-          hx-trigger="submit, input delay:250ms from:find input"
+          hx-trigger="submit"
           nunjucks-template="mail-list"
         >
           <mdui-icon name="search" class="nm-search-icon"></mdui-icon>
@@ -94,6 +94,11 @@
             placeholder="搜索邮件"
             autocomplete="off"
             aria-label="搜索邮件"
+            hx-get="/local/mail"
+            hx-target="#mail-list"
+            hx-swap="innerMorph"
+            hx-trigger="input delay:250ms, search"
+            nunjucks-template="mail-list"
           />
         </form>
 
@@ -222,7 +227,7 @@
           <div
             id="mail-list"
             class="nm-list-scroll"
-            hx-get="/local/mail?folder=inbox"
+            hx-get="/local/mail"
             hx-trigger="load, nm:refresh from:body"
             hx-swap="innerMorph"
             nunjucks-template="mail-list"

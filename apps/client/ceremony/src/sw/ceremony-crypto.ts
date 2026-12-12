@@ -167,6 +167,51 @@ function u64be(val: number): Uint8Array {
   return out;
 }
 
+function largestPow2Lt(n: number): number {
+  let p = 1;
+  while (p * 2 < n) p *= 2;
+  return p;
+}
+
+async function merkleNodeHash(left: Uint8Array, right: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(
+    await globalThis.crypto.subtle.digest(
+      "SHA-256",
+      concatBytes([Uint8Array.of(0x01), left, right]) as BufferSource,
+    ),
+  );
+}
+
+async function merkleTreeHash(leaves: readonly Uint8Array[]): Promise<Uint8Array> {
+  if (leaves.length === 0) {
+    return new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new Uint8Array(0)));
+  }
+  if (leaves.length === 1) return leaves[0]!;
+  const k = largestPow2Lt(leaves.length);
+  const [left, right] = await Promise.all([
+    merkleTreeHash(leaves.slice(0, k)),
+    merkleTreeHash(leaves.slice(k)),
+  ]);
+  return merkleNodeHash(left, right);
+}
+
+async function merkleAuditPath(index: number, leaves: readonly Uint8Array[]): Promise<Uint8Array[]> {
+  if (leaves.length <= 1) return [];
+  const k = largestPow2Lt(leaves.length);
+  if (index < k) {
+    const [sub, sibling] = await Promise.all([
+      merkleAuditPath(index, leaves.slice(0, k)),
+      merkleTreeHash(leaves.slice(k)),
+    ]);
+    return [...sub, sibling];
+  }
+  const [sub, sibling] = await Promise.all([
+    merkleAuditPath(index - k, leaves.slice(k)),
+    merkleTreeHash(leaves.slice(0, k)),
+  ]);
+  return [...sub, sibling];
+}
+
 function encodeCbor(val: unknown): Uint8Array {
   if (val === null) return Uint8Array.of(0xf6);
   if (val === false) return Uint8Array.of(0xf4);
@@ -345,14 +390,20 @@ export async function executeCeremonyIssue(
     deviceWindowPk[1] = 0x01;
     deviceWindowPk.set(holderKemPubBytes, 1186 - 32);
 
-    // Single-window Merkle tree for current window w = wFirst (index=0, size=1, path=[])
-    const currentWin = windowPlan.wFirst;
-    const windowLeaf = new Uint8Array(
-      await globalThis.crypto.subtle.digest(
-        "SHA-256",
-        concatBytes([Uint8Array.of(0x00), u64be(currentWin), deviceWindowPk]) as BufferSource,
-      ),
+    // Full multi-window Merkle tree covering wFirst..wLast (§5.2 / merkle.ts)
+    const windowCount = Math.max(1, windowPlan.wLast - windowPlan.wFirst + 1);
+    const windowLeaves = await Promise.all(
+      Array.from({ length: windowCount }, async (_, i) => {
+        const w = windowPlan.wFirst + i;
+        return new Uint8Array(
+          await globalThis.crypto.subtle.digest(
+            "SHA-256",
+            concatBytes([Uint8Array.of(0x00), u64be(w), deviceWindowPk]) as BufferSource,
+          ),
+        );
+      }),
     );
+    const pkRoot = await merkleTreeHash(windowLeaves);
 
     const anchorBytes = new Uint8Array(32).fill(0xaa);
     const deviceCertBytes = encodeCbor({
@@ -385,7 +436,7 @@ export async function executeCeremonyIssue(
         admin: perms.admin,
         delegate: 0,
       },
-      pk_root: windowLeaf,
+      pk_root: pkRoot,
     });
     const deviceCertHash = new Uint8Array(
       await globalThis.crypto.subtle.digest("SHA-256", encodeCbor(["nm/v3/h/cert", deviceCertBytes]) as BufferSource),
@@ -472,26 +523,36 @@ export async function executeCeremonyIssue(
         body: manifestBodyBytes,
       });
       if (putRes.ok) {
-        const pkPath = `/api/o/cert/${deviceCertHashHex}/pk/${currentWin}`;
-        const pkBody = encodeCbor({
-          pk: deviceWindowPk,
-          index: 0,
-          size: 1,
-          path: [],
-        });
-        const pkHeaders = await signIkRequest("PUT", pkPath, pkBody);
-        const pkRes = await fetchFn(`${baseUrl}${pkPath}`, {
-          method: "PUT",
-          headers: {
-            "Content-Type": "application/octet-stream",
-            ...pkHeaders,
-          },
-          body: pkBody as BodyInit,
-        });
-        workerBootstrapped = true;
-        workerBootstrapNote = pkRes.ok
-          ? `已初始化服务器并注册设备加密公钥 (gen=${input.gen}, seq=${nextSeq})`
-          : `已初始化 Manifest，但窗口公钥上传返回 HTTP ${pkRes.status}`;
+        // Upload current + next 3 windows (~27 hours of coverage) with verified Merkle inclusion paths
+        const preUploadCount = Math.min(4, windowLeaves.length);
+        let firstWinOk = false;
+        let lastPkStatus = 200;
+        for (let i = 0; i < preUploadCount; i += 1) {
+          const w = windowPlan.wFirst + i;
+          const path = await merkleAuditPath(i, windowLeaves);
+          const pkPath = `/api/o/cert/${deviceCertHashHex}/pk/${w}`;
+          const pkBody = encodeCbor({
+            pk: deviceWindowPk,
+            index: i,
+            size: windowLeaves.length,
+            path,
+          });
+          const pkHeaders = await signIkRequest("PUT", pkPath, pkBody);
+          const pkRes = await fetchFn(`${baseUrl}${pkPath}`, {
+            method: "PUT",
+            headers: {
+              "Content-Type": "application/octet-stream",
+              ...pkHeaders,
+            },
+            body: pkBody as BodyInit,
+          });
+          lastPkStatus = pkRes.status;
+          if (i === 0 && pkRes.ok) firstWinOk = true;
+        }
+        workerBootstrapped = firstWinOk;
+        workerBootstrapNote = firstWinOk
+          ? `已初始化服务器并注册设备加密公钥 (gen=${input.gen}, seq=${nextSeq}, ${preUploadCount} 个时间窗口)`
+          : `Worker 窗口公钥上传失败 (HTTP ${lastPkStatus})`;
       } else {
         const errText = await putRes.text().catch(() => "");
         workerBootstrapNote = `Worker PUT /api/manifest 返回 HTTP ${putRes.status} ${errText}`;

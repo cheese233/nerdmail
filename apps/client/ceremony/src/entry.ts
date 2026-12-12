@@ -119,12 +119,20 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
   if (!tplName || !precompiledMap[tplName]) return;
   const trimmed = (ctx.text ?? "").trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    const parsed = JSON.parse(trimmed) as { ok?: boolean; bundle?: unknown };
+    const parsed = JSON.parse(trimmed) as {
+      ok?: boolean;
+      bundle?: { workerBootstrapped?: boolean; workerBootstrapNote?: string };
+    };
     // Seamless postMessage handoff back to `mail.<domain>` when opened via window.open
+    // Only auto-close when Worker bootstrap succeeded (never swallow HTTP 401/403/500 errors)
+    const hasWorkerHttpError =
+      parsed.bundle?.workerBootstrapped === false &&
+      Boolean(parsed.bundle?.workerBootstrapNote?.startsWith("Worker "));
     if (
       tplName === "result" &&
       parsed.ok &&
       parsed.bundle &&
+      !hasWorkerHttpError &&
       activeHandoff &&
       window.opener &&
       isAllowedReturnOrigin(activeHandoff.returnOrigin)

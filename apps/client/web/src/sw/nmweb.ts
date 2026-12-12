@@ -1,4 +1,4 @@
-import { createMimeMessage } from "mimetext";
+import { createMimeMessage } from "mimetext/browser";
 import PostalMime from "postal-mime";
 
 /**
@@ -248,7 +248,7 @@ async function hkdfExtract(salt: Uint8Array, ikm: Uint8Array): Promise<Uint8Arra
 
 async function hkdfExpand(prk: Uint8Array, info: Uint8Array, len: number): Promise<Uint8Array> {
   const blocks: Uint8Array[] = [];
-  let prev = new Uint8Array(0);
+  let prev: Uint8Array = new Uint8Array(0);
   let counter = 1;
   let total = 0;
   while (total < len) {
@@ -297,7 +297,7 @@ export async function createNmWebSigner(kv?: PersistedKeyStore): Promise<NmWebSi
 
   // 2. Load or generate persistent X25519 KEM keypair for dev-mKEM decapsulation
   let kemPriv: CryptoKey | null = null;
-  let kemPubRaw = new Uint8Array(32);
+  let kemPubRaw: Uint8Array = new Uint8Array(32);
   try {
     const savedKem = (await kv?.get("device_x25519"))?.value as { pkcs8Hex?: string; pubHex?: string } | undefined;
     if (savedKem?.pkcs8Hex && savedKem?.pubHex) {
