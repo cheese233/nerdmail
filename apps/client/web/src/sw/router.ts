@@ -101,12 +101,12 @@ export function createSwApp(deps: SwAppDeps = {}) {
   const searchIdx = new MailSearchIndex();
   let connection: ConnectionStatus = {
     state: "reconnecting",
-    detail: "正在连接...",
+    detail: "连接中...",
   };
   const realtime = new SwRealtimeHub((online) => {
     connection = online
       ? { state: "online", detail: "" }
-      : { state: "offline", detail: "未连接服务器" };
+      : { state: "offline", detail: "未连接" };
   });
   const remoteFetch = deps.fetchRemote ?? globalThis.fetch.bind(globalThis);
   let readyPromise: Promise<void> | null = null;
@@ -547,7 +547,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
       return c.json<ActionFeedbackResponse>({ ok: true, message: "离线模式", severity: "info" });
     }
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      connection = { state: "offline", detail: "未连接服务器" };
+      connection = { state: "offline", detail: "未连接" };
       if (prevState !== connection.state) c.header("HX-Trigger", "nm:refresh");
       return c.json<ActionFeedbackResponse>({ ok: true, message: "offline", severity: "info" });
     }
@@ -574,10 +574,10 @@ export function createSwApp(deps: SwAppDeps = {}) {
           }
         }
       } else {
-        connection = { state: "offline", detail: `服务器异常 (${res.status})` };
+        connection = { state: "offline", detail: `未连接 (${res.status})` };
       }
     } catch {
-      connection = { state: "offline", detail: "未连接服务器" };
+      connection = { state: "offline", detail: "未连接" };
     }
     if (changed || prevState !== connection.state) {
       c.header("HX-Trigger", "nm:refresh");

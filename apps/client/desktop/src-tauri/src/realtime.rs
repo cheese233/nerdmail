@@ -82,10 +82,10 @@ pub fn spawn_realtime_worker(app: AppHandle, state: AppState) {
                             handle_event(&app, &state, evt);
                         }
                     }
-                    set_connection(&app, &state, "offline", "未连接服务器");
+                    set_connection(&app, &state, "offline", "未连接");
                 }
                 Err(_) => {
-                    set_connection(&app, &state, "offline", "未连接服务器");
+                    set_connection(&app, &state, "offline", "未连接");
                     tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                     backoff_secs = (backoff_secs * 2).min(30);
                 }

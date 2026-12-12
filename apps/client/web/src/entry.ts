@@ -21,7 +21,7 @@ if ("serviceWorker" in navigator) {
   };
 
   swControlledPromise = navigator.serviceWorker
-    .register(swUrl, { type: "module", scope: "/" })
+    .register(swUrl, { type: "module", scope: "/", updateViaCache: "none" })
     .then(() => navigator.serviceWorker.ready)
     .then(() => waitForController())
     .then(() => {

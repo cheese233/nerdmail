@@ -49,7 +49,7 @@ impl AppState {
         };
         let connection = ConnectionStatus {
             state: "reconnecting".into(),
-            detail: "正在连接...".into(),
+            detail: "连接中...".into(),
         };
         Self {
             db,
@@ -746,13 +746,13 @@ pub async fn run_silent_sync(state: &AppState) -> bool {
         Ok(resp) => {
             *state.connection.lock().unwrap() = ConnectionStatus {
                 state: "offline".into(),
-                detail: format!("服务器异常 ({})", resp.status().as_u16()),
+                detail: format!("未连接 ({})", resp.status().as_u16()),
             };
         }
         Err(_) => {
             *state.connection.lock().unwrap() = ConnectionStatus {
                 state: "offline".into(),
-                detail: "未连接服务器".into(),
+                detail: "未连接".into(),
             };
         }
     }
