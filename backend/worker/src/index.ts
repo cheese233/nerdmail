@@ -9,6 +9,7 @@ import { createDevSealNmCrypto, createWasmNmCrypto } from "@nerdmail/nmca-wasm";
 import { decodeManifestBase, hexEncode, type NmCrypto } from "@nerdmail/nmproto";
 import openApiYaml from "../../../docs/openapi.yaml?raw";
 import { CloudflareCacheAdapter } from "./adapters/cf-cache.ts";
+import { CloudflareEmailSender } from "./adapters/cf-email-sender.ts";
 import { CloudflareQueueAdapter } from "./adapters/cf-queue.ts";
 import { CoordinatorDO, DoCoordinatorAdapter } from "./adapters/coordinator-do.ts";
 import { D1MetadataStore } from "./adapters/d1-metadata-store.ts";
@@ -24,12 +25,14 @@ export interface Env {
   COORDINATOR: DurableObjectNamespace;
   REALTIME_HUB: DurableObjectNamespace;
   OUTBOUND_QUEUE?: Queue<OutboundQueueMessage>;
+  SEND_EMAIL?: SendEmail;
   NMCORE_WASM?: WebAssembly.Module;
 
+  MAIL_PROVIDER?: string;
   MAIL_DOMAINS: string;
   BEACON_ENDPOINTS: string;
   DOH_ENDPOINTS: string;
-  AWS_SES_REGION: string;
+  AWS_SES_REGION?: string;
   AWS_SES_CONFIGURATION_SET?: string;
   AWS_ACCESS_KEY_ID?: string;
   AWS_SECRET_ACCESS_KEY?: string;
@@ -66,6 +69,63 @@ async function resolveNmCrypto(
   );
 }
 
+function resolveMailSender(env: Env): MailSenderPort {
+  const provider = (env.MAIL_PROVIDER ?? "auto").trim().toLowerCase();
+  const hasRealAwsCreds =
+    Boolean(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) &&
+    /^(AKIA|ASIA)[A-Z0-9]{16}$/.test(env.AWS_ACCESS_KEY_ID!.trim());
+
+  const devSimulator: MailSenderPort = {
+    async sendRawMime(envelope, rawMime) {
+      console.log(
+        `[nerdmail/dev-mail-sender] simulated delivery from=${envelope.mailFrom} to=${envelope.rcptTo.join(",")} bytes=${rawMime.length}`,
+      );
+      return { messageId: `dev-${Date.now().toString(36)}` };
+    },
+  };
+
+  if (provider === "dev") {
+    return devSimulator;
+  }
+  if (provider === "cloudflare") {
+    if (!env.SEND_EMAIL) {
+      throw new Error("MAIL_PROVIDER=cloudflare requires the SEND_EMAIL Worker binding");
+    }
+    return new CloudflareEmailSender(env.SEND_EMAIL);
+  }
+  if (provider === "ses") {
+    return new SesMailSender({
+      region: env.AWS_SES_REGION || "us-east-1",
+      credentials: {
+        accessKeyId: env.AWS_ACCESS_KEY_ID ?? "",
+        secretAccessKey: env.AWS_SECRET_ACCESS_KEY ?? "",
+      },
+      configurationSetName: env.AWS_SES_CONFIGURATION_SET,
+    });
+  }
+
+  // provider === "auto": prefer real AWS SES if configured, then Cloudflare SendEmail binding, then dev simulator
+  if (hasRealAwsCreds) {
+    return new SesMailSender({
+      region: env.AWS_SES_REGION || "us-east-1",
+      credentials: {
+        accessKeyId: env.AWS_ACCESS_KEY_ID ?? "",
+        secretAccessKey: env.AWS_SECRET_ACCESS_KEY ?? "",
+      },
+      configurationSetName: env.AWS_SES_CONFIGURATION_SET,
+    });
+  }
+  if (env.SEND_EMAIL) {
+    return new CloudflareEmailSender(env.SEND_EMAIL);
+  }
+  if (env.ALLOW_DEV_CRYPTO === "true") {
+    return devSimulator;
+  }
+  throw new Error(
+    "No outbound mail provider configured: bind SEND_EMAIL (Cloudflare) or configure AWS SES credentials",
+  );
+}
+
 async function createAppForEnv(env: Env) {
   const coordinator = new DoCoordinatorAdapter(env.COORDINATOR);
   const crypto = await resolveNmCrypto(env, coordinator);
@@ -74,27 +134,7 @@ async function createAppForEnv(env: Env) {
   await metadata.ensureSchema();
   const realtime = new DoRealtimeHubAdapter(env.REALTIME_HUB);
   const cache = new CloudflareCacheAdapter();
-  const hasRealAwsCreds =
-    Boolean(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) &&
-    /^(AKIA|ASIA)[A-Z0-9]{16}$/.test(env.AWS_ACCESS_KEY_ID!.trim());
-  const mailSender: MailSenderPort =
-    env.ALLOW_DEV_CRYPTO === "true" && !hasRealAwsCreds
-      ? {
-          async sendRawMime(envelope, rawMime) {
-            console.log(
-              `[nerdmail/dev-mail-sender] simulated delivery from=${envelope.mailFrom} to=${envelope.rcptTo.join(",")} bytes=${rawMime.length}`,
-            );
-            return { messageId: `dev-${Date.now().toString(36)}` };
-          },
-        }
-      : new SesMailSender({
-          region: env.AWS_SES_REGION || "us-east-1",
-          credentials: {
-            accessKeyId: env.AWS_ACCESS_KEY_ID ?? "",
-            secretAccessKey: env.AWS_SECRET_ACCESS_KEY ?? "",
-          },
-          configurationSetName: env.AWS_SES_CONFIGURATION_SET,
-        });
+  const mailSender = resolveMailSender(env);
 
   const splitList = (raw: string | undefined) =>
     (raw ?? "")

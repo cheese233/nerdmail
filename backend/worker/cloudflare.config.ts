@@ -37,6 +37,8 @@ export default defineConfig({
         exportName: "RealtimeHubDO",
       }),
       OUTBOUND_QUEUE: bindings.queue({ name: "nerdmail-outbound" }),
+      SEND_EMAIL: bindings.sendEmail(),
+      MAIL_PROVIDER: bindings.text("auto"),
       MAIL_DOMAINS: bindings.text("example.com"),
       BEACON_ENDPOINTS: bindings.text(
         "https://ethereum-beacon-api.publicnode.com,https://beaconstate.info,https://lodestar-mainnet.chainsafe.io",

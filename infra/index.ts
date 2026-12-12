@@ -20,6 +20,7 @@ const outboundDlqName = config.get("outboundDlqName") ?? `nerdmail-outbound-dlq-
 const apiRoutePattern = config.get("apiRoutePattern");
 const enableEmailRouting = config.getBoolean("enableEmailRouting") ?? Boolean(cloudflareZoneId);
 const allowDevCrypto = config.get("allowDevCrypto") ?? "false";
+const mailProvider = (config.get("mailProvider") ?? "ses").trim().toLowerCase();
 
 const beaconEndpoints =
   config.get("beaconEndpoints") ??
@@ -72,48 +73,53 @@ function hashDirectorySha256(dir: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 1. AWS SES v2 Domain Identity + Least-Privilege IAM Credentials (Outbound)
+// 1. Outbound Mail Provider: AWS SES v2 (when mailProvider=ses) or Cloudflare Email Send
 // ---------------------------------------------------------------------------
-const sesIdentity = new aws.sesv2.EmailIdentity("nerdmail-ses-domain", {
-  emailIdentity: mailDomain,
-});
+let sesIdentity: aws.sesv2.EmailIdentity | undefined;
+let sesAccessKey: aws.iam.AccessKey | undefined;
 
-const sesSenderUser = new aws.iam.User("nerdmail-ses-sender", {
-  name: `nerdmail-ses-${pulumi.getStack()}`,
-  path: "/nerdmail/",
-});
+if (mailProvider === "ses") {
+  sesIdentity = new aws.sesv2.EmailIdentity("nerdmail-ses-domain", {
+    emailIdentity: mailDomain,
+  });
 
-new aws.iam.UserPolicy("nerdmail-ses-send-policy", {
-  user: sesSenderUser.name,
-  policy: sesIdentity.arn.apply((identityArn) =>
-    JSON.stringify({
-      Version: "2012-10-17",
-      Statement: [
-        {
-          Sid: "AllowSesRawSend",
-          Effect: "Allow",
-          Action: ["ses:SendEmail", "ses:SendRawEmail"],
-          Resource: "*",
-          Condition: {
-            StringEquals: {
-              "ses:FromAddress": `*@${mailDomain}`,
+  const sesSenderUser = new aws.iam.User("nerdmail-ses-sender", {
+    name: `nerdmail-ses-${pulumi.getStack()}`,
+    path: "/nerdmail/",
+  });
+
+  new aws.iam.UserPolicy("nerdmail-ses-send-policy", {
+    user: sesSenderUser.name,
+    policy: sesIdentity.arn.apply((identityArn) =>
+      JSON.stringify({
+        Version: "2012-10-17",
+        Statement: [
+          {
+            Sid: "AllowSesRawSend",
+            Effect: "Allow",
+            Action: ["ses:SendEmail", "ses:SendRawEmail"],
+            Resource: "*",
+            Condition: {
+              StringEquals: {
+                "ses:FromAddress": `*@${mailDomain}`,
+              },
             },
           },
-        },
-        {
-          Sid: "AllowSesIdentityReference",
-          Effect: "Allow",
-          Action: ["ses:GetEmailIdentity"],
-          Resource: identityArn,
-        },
-      ],
-    }),
-  ),
-});
+          {
+            Sid: "AllowSesIdentityReference",
+            Effect: "Allow",
+            Action: ["ses:GetEmailIdentity"],
+            Resource: identityArn,
+          },
+        ],
+      }),
+    ),
+  });
 
-const sesAccessKey = new aws.iam.AccessKey("nerdmail-ses-key", {
-  user: sesSenderUser.name,
-});
+  sesAccessKey = new aws.iam.AccessKey("nerdmail-ses-key", {
+    user: sesSenderUser.name,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // 2. Cloudflare Storage & Database (R2 + D1)
@@ -181,14 +187,25 @@ const workerBindings: cloudflare.types.input.WorkersScriptBinding[] = [
     type: "queue",
     queueName: outboundQueue.queueName,
   },
+  { name: "MAIL_PROVIDER", type: "plain_text", text: mailProvider },
   { name: "MAIL_DOMAINS", type: "plain_text", text: mailDomain },
   { name: "BEACON_ENDPOINTS", type: "plain_text", text: beaconEndpoints },
   { name: "DOH_ENDPOINTS", type: "plain_text", text: dohEndpoints },
-  { name: "AWS_SES_REGION", type: "plain_text", text: awsRegion },
   { name: "ALLOW_DEV_CRYPTO", type: "plain_text", text: allowDevCrypto },
-  { name: "AWS_ACCESS_KEY_ID", type: "secret_text", text: sesAccessKey.id },
-  { name: "AWS_SECRET_ACCESS_KEY", type: "secret_text", text: sesAccessKey.secret },
 ];
+
+if (mailProvider === "cloudflare") {
+  workerBindings.push({
+    name: "SEND_EMAIL",
+    type: "send_email",
+  });
+} else if (sesAccessKey) {
+  workerBindings.push(
+    { name: "AWS_SES_REGION", type: "plain_text", text: awsRegion },
+    { name: "AWS_ACCESS_KEY_ID", type: "secret_text", text: sesAccessKey.id },
+    { name: "AWS_SECRET_ACCESS_KEY", type: "secret_text", text: sesAccessKey.secret },
+  );
+}
 
 if (hasWebAssets) {
   workerBindings.push({
@@ -249,7 +266,7 @@ const worker = new cloudflare.WorkersScript(
       : {}),
     ...(Object.keys(workerFiles).length > 0 ? { files: workerFiles } : {}),
   },
-  { dependsOn: [objectsBucket, metadataDb, outboundQueue, sesAccessKey] },
+  { dependsOn: [objectsBucket, metadataDb, outboundQueue, ...(sesAccessKey ? [sesAccessKey] : [])] },
 );
 
 // ---------------------------------------------------------------------------
@@ -418,5 +435,6 @@ export const exportedOutboundQueueName = outboundQueue.queueName;
 export const exportedOutboundDlqName = outboundDlq.queueName;
 export const exportedCeremonyDomain = ceremonySubdomain;
 export const exportedCeremonyBundleDir = ceremonyDistDir;
-export const sesDomainIdentityArn = sesIdentity.arn;
-export const sesDkimTokens = sesIdentity.dkimSigningAttributes.apply((a) => a?.tokens ?? []);
+export const exportedMailProvider = mailProvider;
+export const sesDomainIdentityArn = sesIdentity?.arn;
+export const sesDkimTokens = sesIdentity?.dkimSigningAttributes.apply((a) => a?.tokens ?? []);
