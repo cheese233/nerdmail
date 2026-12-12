@@ -23,6 +23,9 @@ importers:
       '@pulumi/cloudflare':
         specifier: ^6.25.0
         version: 6.25.0(typescript@5.9.3)
+      '@pulumi/github':
+        specifier: ^6.7.0
+        version: 6.15.1(typescript@5.9.3)
       '@pulumi/pulumi':
         specifier: ^3.279.0
         version: 3.279.0(typescript@5.9.3)
@@ -797,6 +800,9 @@ packages:
 
   '@pulumi/cloudflare@6.25.0':
     resolution: {integrity: sha512-5hhE7GqskZD0gXAPpFehRDiJlFE6DBhjrb2b2YdpUEPtt2hsOgITtWG5qg4CpX6UNcqkyjyZCumbgQ0REngtZw==}
+
+  '@pulumi/github@6.15.1':
+    resolution: {integrity: sha512-lXoLADTzeUvhOwxqnpt1Cz2loBm7B1ufsztBBvW4QiBkam6zbNOyq6WbOQVFMVEpoKpPhQxENTLTiJt1NKxLOQ==}
 
   '@pulumi/pulumi@3.279.0':
     resolution: {integrity: sha512-KcUrOZUKIniGJd9vnJThDXSGW24HRW2AexquhXeJLdRNz+GXwB0C/C1wtSVh2Xzjiway1DFgkpjmWrgTQUiozQ==}
@@ -2494,6 +2500,14 @@ snapshots:
       - typescript
 
   '@pulumi/cloudflare@6.25.0(typescript@5.9.3)':
+    dependencies:
+      '@pulumi/pulumi': 3.279.0(typescript@5.9.3)
+    transitivePeerDependencies:
+      - supports-color
+      - ts-node
+      - typescript
+
+  '@pulumi/github@6.15.1(typescript@5.9.3)':
     dependencies:
       '@pulumi/pulumi': 3.279.0(typescript@5.9.3)
     transitivePeerDependencies:

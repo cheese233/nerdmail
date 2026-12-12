@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as aws from "@pulumi/aws";
 import * as cloudflare from "@pulumi/cloudflare";
+import * as github from "@pulumi/github";
 import * as pulumi from "@pulumi/pulumi";
 
 const config = new pulumi.Config();
@@ -253,8 +254,25 @@ if (cloudflareZoneId && apiRoutePattern) {
 // 6. Ceremony Subdomain (ceremony.<mailDomain> -> GitHub Pages, D13)
 // ---------------------------------------------------------------------------
 const ceremonySubdomain = config.get("ceremonySubdomain") ?? `ceremony.${mailDomain}`;
-const ceremonyGithubPagesTarget = config.get("ceremonyGithubPagesTarget"); // e.g. "<org>.github.io"
+const ceremonyGithubPagesTarget = config.get("ceremonyGithubPagesTarget"); // e.g. "<owner>.github.io"
+const ceremonyGithubRepo = config.get("ceremonyGithubRepo"); // e.g. "nerdmail-ceremony"
+const ceremonyGithubPagesBranch = config.get("ceremonyGithubPagesBranch") ?? "gh-pages";
+const ceremonyManageRepo = config.getBoolean("ceremonyManageRepo") ?? false;
 const ceremonyDistDir = path.resolve(__dirname, "../apps/client/ceremony/dist");
+
+function collectDistFiles(dir: string, baseDir = dir): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const results: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectDistFiles(full, baseDir));
+    } else if (entry.isFile()) {
+      results.push(path.relative(baseDir, full).replace(/\\/g, "/"));
+    }
+  }
+  return results;
+}
 
 if (cloudflareZoneId && ceremonyGithubPagesTarget) {
   new cloudflare.DnsRecord("nerdmail-ceremony-cname", {
@@ -265,6 +283,81 @@ if (cloudflareZoneId && ceremonyGithubPagesTarget) {
     proxied: false, // D13: DNS-only to GitHub Pages (never proxied through platform origin)
     ttl: 300,
   });
+}
+
+if (ceremonyGithubRepo) {
+  let repoDependsOn: pulumi.Resource[] = [];
+
+  if (ceremonyManageRepo) {
+    const ceremonyRepo = new github.Repository("nerdmail-ceremony-repo", {
+      name: ceremonyGithubRepo,
+      description: "NerdMail v3 independent Login Ceremony origin (CRYPTO-CORE.md D13)",
+      visibility: "public",
+      autoInit: true,
+      pages: {
+        buildType: "legacy",
+        cname: ceremonySubdomain,
+        source: {
+          branch: ceremonyGithubPagesBranch,
+          path: "/",
+        },
+      },
+    });
+    repoDependsOn = [ceremonyRepo];
+  }
+
+  const pagesBranch = new github.Branch(
+    "nerdmail-ceremony-gh-pages",
+    {
+      repository: ceremonyGithubRepo,
+      branch: ceremonyGithubPagesBranch,
+    },
+    { dependsOn: repoDependsOn },
+  );
+
+  // Disable Jekyll processing and bind custom subdomain CNAME on gh-pages
+  new github.RepositoryFile(
+    "nerdmail-ceremony-nojekyll",
+    {
+      repository: ceremonyGithubRepo,
+      branch: pagesBranch.branch,
+      file: ".nojekyll",
+      content: "",
+      commitMessage: "chore(ceremony): manage .nojekyll via Pulumi",
+      overwriteOnCreate: true,
+    },
+    { dependsOn: [pagesBranch] },
+  );
+
+  new github.RepositoryFile(
+    "nerdmail-ceremony-cname-file",
+    {
+      repository: ceremonyGithubRepo,
+      branch: pagesBranch.branch,
+      file: "CNAME",
+      content: `${ceremonySubdomain}\n`,
+      commitMessage: `chore(ceremony): set CNAME to ${ceremonySubdomain} via Pulumi`,
+      overwriteOnCreate: true,
+    },
+    { dependsOn: [pagesBranch] },
+  );
+
+  for (const relPath of collectDistFiles(ceremonyDistDir)) {
+    const absPath = path.join(ceremonyDistDir, relPath);
+    const resName = `nerdmail-ceremony-file-${relPath.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+    new github.RepositoryFile(
+      resName,
+      {
+        repository: ceremonyGithubRepo,
+        branch: pagesBranch.branch,
+        file: relPath,
+        content: fs.readFileSync(absPath, "utf8"),
+        commitMessage: `deploy(ceremony): update ${relPath} via Pulumi`,
+        overwriteOnCreate: true,
+      },
+      { dependsOn: [pagesBranch] },
+    );
+  }
 }
 
 export const exportedWorkerName = worker.scriptName;
