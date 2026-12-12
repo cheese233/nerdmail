@@ -249,10 +249,30 @@ if (cloudflareZoneId && apiRoutePattern) {
   });
 }
 
+// ---------------------------------------------------------------------------
+// 6. Ceremony Subdomain (ceremony.<mailDomain> -> GitHub Pages, D13)
+// ---------------------------------------------------------------------------
+const ceremonySubdomain = config.get("ceremonySubdomain") ?? `ceremony.${mailDomain}`;
+const ceremonyGithubPagesTarget = config.get("ceremonyGithubPagesTarget"); // e.g. "<org>.github.io"
+const ceremonyDistDir = path.resolve(__dirname, "../apps/client/ceremony/dist");
+
+if (cloudflareZoneId && ceremonyGithubPagesTarget) {
+  new cloudflare.DnsRecord("nerdmail-ceremony-cname", {
+    zoneId: cloudflareZoneId,
+    name: ceremonySubdomain,
+    type: "CNAME",
+    content: ceremonyGithubPagesTarget,
+    proxied: false, // D13: DNS-only to GitHub Pages (never proxied through platform origin)
+    ttl: 300,
+  });
+}
+
 export const exportedWorkerName = worker.scriptName;
 export const exportedBucketName = objectsBucket.name;
 export const exportedD1DatabaseId = metadataDb.id;
 export const exportedOutboundQueueName = outboundQueue.queueName;
 export const exportedOutboundDlqName = outboundDlq.queueName;
+export const exportedCeremonyDomain = ceremonySubdomain;
+export const exportedCeremonyBundleDir = ceremonyDistDir;
 export const sesDomainIdentityArn = sesIdentity.arn;
 export const sesDkimTokens = sesIdentity.dkimSigningAttributes.apply((a) => a?.tokens ?? []);

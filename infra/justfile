@@ -21,14 +21,16 @@ stack-init stack="dev":
 stack-select stack:
     pulumi -C "{{infra_dir}}" stack select {{stack}}
 
-# Build Worker bundle and preview Pulumi changes
+# Build Worker & Ceremony bundles and preview Pulumi changes
 preview *args:
     pnpm --dir "{{infra_dir}}/../backend" --filter @nerdmail/worker build
+    pnpm --dir "{{infra_dir}}/../apps/client" --filter @nerdmail/ceremony build
     pulumi -C "{{infra_dir}}" preview {{args}}
 
-# Build Worker bundle and deploy via Pulumi
+# Build Worker & Ceremony bundles and deploy via Pulumi
 up *args:
     pnpm --dir "{{infra_dir}}/../backend" --filter @nerdmail/worker build
+    pnpm --dir "{{infra_dir}}/../apps/client" --filter @nerdmail/ceremony build
     pulumi -C "{{infra_dir}}" up {{args}}
 
 # Refresh Pulumi stack state against cloud providers
