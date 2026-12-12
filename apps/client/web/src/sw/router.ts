@@ -24,6 +24,8 @@ import {
   buildOutboundMime,
   createNmWebSigner,
   decodeCborValue,
+  encodeCborValue,
+  hexEncode,
   parseRawMime,
   sanitizeEmailHtml,
   type NmWebSigner,
@@ -176,11 +178,134 @@ export function createSwApp(deps: SwAppDeps = {}) {
     await db.kv.put({ key: "deleted_mail_ids", value: Array.from(deleted) });
   }
 
+  interface StateOpPayload {
+    mailId: string;
+    ts: number;
+    folder?: FolderId;
+    unread?: boolean;
+    starred?: boolean;
+    deleted?: boolean;
+  }
+
+  async function publishStateOp(
+    settings: ClientSettings,
+    signer: NmWebSigner,
+    op: StateOpPayload,
+  ): Promise<void> {
+    if (settings.offlineMode || !signer.hasVaultKey()) return;
+    try {
+      const seqRow = await db.kv.get("state_seq");
+      const nextSeq = (typeof seqRow?.value === "number" ? seqRow.value : 0) + 1;
+      await db.kv.put({ key: "state_seq", value: nextSeq });
+
+      const certIdHex = hexEncode(signer.certId);
+      const key = `state/${certIdHex}/${nextSeq}`;
+      const path = `/api/o/${key}`;
+      const opObj: Record<string, unknown> = { mail_id: op.mailId, ts: op.ts };
+      if (op.folder !== undefined) opObj.folder = op.folder;
+      if (op.unread !== undefined) opObj.unread = op.unread;
+      if (op.starred !== undefined) opObj.starred = op.starred;
+      if (op.deleted !== undefined) opObj.deleted = op.deleted;
+
+      const sealed = await signer.sealNmc3WithVault("state/op", encodeCborValue(opObj), beacon.slot);
+      const authHeaders = await signer.signHeaders("PUT", path, sealed, beacon.slot);
+      const res = await remoteFetch(`${settings.serverUrl.replace(/\/$/, "")}${path}`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          ...authHeaders,
+        },
+        body: sealed as BodyInit,
+      });
+      if (res.ok) {
+        const appliedRow = await db.kv.get("applied_state_keys");
+        const applied = new Set<string>(Array.isArray(appliedRow?.value) ? (appliedRow.value as string[]) : []);
+        applied.add(key);
+        await db.kv.put({ key: "applied_state_keys", value: Array.from(applied) });
+      }
+    } catch {
+      // Offline or transient error; local state remains authoritative locally
+    }
+  }
+
+  async function syncRemoteStateOps(settings: ClientSettings, signer: NmWebSigner): Promise<boolean> {
+    if (settings.offlineMode || !signer.hasVaultKey()) return false;
+    const baseUrl = settings.serverUrl.replace(/\/$/, "");
+    let changed = false;
+    try {
+      const listRes = await signedRemoteGet(baseUrl, "/api/list/state", signer, beacon.slot);
+      if (!listRes.ok) return false;
+      const listJson = (await listRes.json()) as { items?: Array<{ key: string }> };
+      const items = listJson.items ?? [];
+      if (items.length === 0) return false;
+
+      const appliedRow = await db.kv.get("applied_state_keys");
+      const applied = new Set<string>(Array.isArray(appliedRow?.value) ? (appliedRow.value as string[]) : []);
+      const lwwRow = await db.kv.get("state_lww_ts");
+      const lwwTs: Record<string, number> =
+        lwwRow?.value && typeof lwwRow.value === "object" ? { ...(lwwRow.value as Record<string, number>) } : {};
+
+      for (const item of items) {
+        if (applied.has(item.key)) continue;
+        const objRes = await signedRemoteGet(baseUrl, `/api/o/${item.key}`, signer, beacon.slot);
+        if (!objRes.ok) continue;
+        try {
+          const wire = new Uint8Array(await objRes.arrayBuffer());
+          const plain = await signer.openNmc3WithVault(wire);
+          const m = decodeCborValue(plain) as Map<unknown, unknown>;
+          const mailId = String(m.get("mail_id") ?? "");
+          const ts = Number(m.get("ts") ?? 0);
+          if (!mailId) {
+            applied.add(item.key);
+            continue;
+          }
+          if (ts >= (lwwTs[mailId] ?? 0)) {
+            lwwTs[mailId] = ts;
+            if (m.get("deleted") === true) {
+              await db.mails.delete(mailId);
+              await searchIdx.deleteId(mailId);
+              await markMailDeletedForever(mailId);
+              changed = true;
+            } else {
+              const existing = await db.mails.get(mailId);
+              if (existing) {
+                const updated: MailDetail = {
+                  ...existing,
+                  ...(typeof m.get("folder") === "string"
+                    ? { folder: normalizeFolder(m.get("folder") as string) }
+                    : {}),
+                  ...(typeof m.get("unread") === "boolean" ? { unread: m.get("unread") as boolean } : {}),
+                  ...(typeof m.get("starred") === "boolean" ? { starred: m.get("starred") as boolean } : {}),
+                };
+                await db.mails.put(updated);
+                await searchIdx.upsert(updated);
+                changed = true;
+              }
+            }
+          }
+          applied.add(item.key);
+        } catch {
+          // Skip state objects encrypted under another vault key
+        }
+      }
+
+      await db.kv.put({ key: "applied_state_keys", value: Array.from(applied) });
+      await db.kv.put({ key: "state_lww_ts", value: lwwTs });
+    } catch {
+      // Ignore transient errors
+    }
+    return changed;
+  }
+
   async function syncRemoteInbox(settings: ClientSettings, signer: NmWebSigner): Promise<boolean> {
     if (settings.offlineMode) return false;
     const baseUrl = settings.serverUrl.replace(/\/$/, "");
     let added = false;
     try {
+      // Merge encrypted §14.3 state/{cert}/{seq} ops from other devices before/after pulling mail
+      if (await syncRemoteStateOps(settings, signer)) {
+        added = true;
+      }
       const deletedIds = await getDeletedMailIds();
       const listRes = await signedRemoteGet(baseUrl, "/api/list/mail%2Fmeta", signer, beacon.slot);
       if (!listRes.ok) return false;
@@ -341,7 +466,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
     if (eventName !== "object") return;
     try {
       const parsed = JSON.parse(dataJson) as { ns?: string };
-      if (parsed.ns === "mail/meta" || parsed.ns === "mail/body") {
+      if (parsed.ns === "mail/meta" || parsed.ns === "mail/body" || parsed.ns === "state") {
         void (async () => {
           const signer = await ready();
           const settings = await getSettings();
@@ -522,23 +647,24 @@ export function createSwApp(deps: SwAppDeps = {}) {
   });
 
   app.get("/mail/:id", async (c) => {
-    await ready();
+    const signer = await ready();
     const id = c.req.param("id");
     const mail = await db.mails.get(id);
     if (!mail) {
       return c.json({ error: "not_found", message: "邮件不存在" }, 404);
     }
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
     if (mail.unread) {
       await db.mails.update(id, { unread: false });
+      await publishStateOp(settings, signer, { mailId: id, ts: Date.now(), unread: false });
       c.header("HX-Trigger", "nm:refresh");
     }
-    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
     const frameCss = buildMailFrameCss(settings.theme, settings.effectiveAccentColor);
     return c.json({ ...mail, unread: false, frameCss });
   });
 
   app.post("/mail/:id/star", async (c) => {
-    await ready();
+    const signer = await ready();
     const id = c.req.param("id");
     const mail = await db.mails.get(id);
     if (!mail) {
@@ -546,6 +672,8 @@ export function createSwApp(deps: SwAppDeps = {}) {
     }
     const nextStarred = !mail.starred;
     await db.mails.update(id, { starred: nextStarred });
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
+    await publishStateOp(settings, signer, { mailId: id, ts: Date.now(), starred: nextStarred });
     c.header("HX-Trigger", "nm:refresh");
     return c.json<ActionFeedbackResponse>({
       ok: true,
@@ -562,25 +690,17 @@ export function createSwApp(deps: SwAppDeps = {}) {
     if (!mail) {
       return c.json<ActionFeedbackResponse>({ ok: false, message: "邮件不存在", severity: "error" }, 404);
     }
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
     if (mail.folder === "trash") {
       await db.mails.delete(id);
       await searchIdx.deleteId(id);
       await markMailDeletedForever(id);
-      const settings = await getSettings(c.req.header("X-NM-System-Accent"));
-      if (!settings.offlineMode) {
-        const baseUrl = settings.serverUrl.replace(/\/$/, "");
-        await Promise.allSettled(
-          ["meta", "body", "ev"].map(async (part) => {
-            const path = `/api/o/mail/${encodeURIComponent(id)}/${part}`;
-            const authHeaders = await signer.signHeaders("DELETE", path, new Uint8Array(0), beacon.slot);
-            await remoteFetch(`${baseUrl}${path}`, { method: "DELETE", headers: authHeaders });
-          }),
-        );
-      }
+      await publishStateOp(settings, signer, { mailId: id, ts: Date.now(), deleted: true });
     } else {
       const updated = { ...mail, folder: "trash" as const };
       await db.mails.put(updated);
       await searchIdx.upsert(updated);
+      await publishStateOp(settings, signer, { mailId: id, ts: Date.now(), folder: "trash" });
     }
     c.header("HX-Trigger", "nm:refresh, nm:mail-deleted");
     return c.json<ActionFeedbackResponse>({
@@ -812,6 +932,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
         };
         issuedSlot?: number;
         ikPubHex?: string;
+        rhoHex?: string;
         manifest?: { serverUrl?: string; accountAddress?: string };
       };
       if (!bundle.cert?.certIdHex) {
@@ -819,6 +940,9 @@ export function createSwApp(deps: SwAppDeps = {}) {
       }
       await db.kv.put({ key: "device_cert_id", value: bundle.cert.certIdHex });
       signer.setCertIdHex(bundle.cert.certIdHex);
+      if (bundle.rhoHex) {
+        await signer.setVaultKeyFromRhoHex(bundle.rhoHex);
+      }
       await db.certs.put({
         certIdHex: bundle.cert.certIdHex,
         label: bundle.cert.label ?? "Imported Device",

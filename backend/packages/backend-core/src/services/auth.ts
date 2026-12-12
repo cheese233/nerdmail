@@ -148,12 +148,3 @@ export function canWriteNamespace(caller: AuthenticatedCaller, objectKey: string
   }
   return false;
 }
-
-/** §14.1 namespace delete authorization check (allows state_write devices to purge mail/* objects). */
-export function canDeleteNamespace(caller: AuthenticatedCaller, objectKey: string): boolean {
-  if (canWriteNamespace(caller, objectKey)) return true;
-  if (objectKey.startsWith("mail/") && caller.cert?.role === "device" && caller.cert.perms.state_write) {
-    return true;
-  }
-  return false;
-}

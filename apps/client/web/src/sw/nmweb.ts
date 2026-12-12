@@ -127,6 +127,19 @@ export function encodeCborValue(val: unknown): Uint8Array {
   if (Array.isArray(val)) {
     return concatBytes([cborHead(4, val.length), ...val.map(encodeCborValue)]);
   }
+  if (val instanceof Map) {
+    const entries = Array.from(val.entries()).sort(([a], [b]) => {
+      if (typeof a === "number" && typeof b === "number") return a - b;
+      const sa = String(a);
+      const sb = String(b);
+      return sa.length !== sb.length ? sa.length - sb.length : sa < sb ? -1 : sa > sb ? 1 : 0;
+    });
+    const parts: Uint8Array[] = [cborHead(5, entries.length)];
+    for (const [k, v] of entries) {
+      parts.push(encodeCborValue(k), encodeCborValue(v));
+    }
+    return concatBytes(parts);
+  }
   if (val && typeof val === "object") {
     // RFC 8949 §4.2 deterministic map key ordering (length-first, then bytewise)
     const entries = Object.entries(val as Record<string, unknown>).sort(([a], [b]) =>
@@ -228,11 +241,46 @@ export interface NmWebSigner {
   readonly pubHex: string;
   readonly kemPubHex: string;
   setCertIdHex(certIdHex: string): void;
+  setVaultKeyFromRhoHex(rhoHex: string): Promise<void>;
+  hasVaultKey(): boolean;
   signHeaders(method: string, path: string, bodyBytes: Uint8Array, slot: number): Promise<Record<string, string>>;
+  sealNmc3WithVault(ctx: string, plaintext: Uint8Array, sCreated: number): Promise<Uint8Array>;
+  openNmc3WithVault(wire: Uint8Array): Promise<Uint8Array>;
   openNmc3WithMkem(
     wire: Uint8Array,
     fetchMkemHeader: (grpHex: string) => Promise<Uint8Array | null>,
   ): Promise<Uint8Array>;
+}
+
+function padmeFrame(plaintext: Uint8Array): Uint8Array {
+  const n = 4 + plaintext.length;
+  let target = n;
+  if (n > 1) {
+    let e = 0;
+    let p = 2;
+    while (p <= n) {
+      e += 1;
+      p *= 2;
+    }
+    let s = 0;
+    let pe = 2;
+    while (pe <= e) {
+      s += 1;
+      pe *= 2;
+    }
+    s += 1;
+    const size = 2 ** Math.max(0, e - s);
+    const mask = size - 1;
+    target = Math.floor((n + mask) / size) * size;
+  }
+  const out = new Uint8Array(target);
+  const len = plaintext.length;
+  out[0] = (len >>> 24) & 0xff;
+  out[1] = (len >>> 16) & 0xff;
+  out[2] = (len >>> 8) & 0xff;
+  out[3] = len & 0xff;
+  out.set(plaintext, 4);
+  return out;
 }
 
 async function hmacSha256(key: Uint8Array, data: Uint8Array): Promise<Uint8Array> {
@@ -333,6 +381,20 @@ export async function createNmWebSigner(kv?: PersistedKeyStore): Promise<NmWebSi
       ? hexDecode(savedCertId)
       : (await sha256(pubRaw)).slice(0, 16);
 
+  let vaultKey: Uint8Array | null = null;
+  let vaultKid: Uint8Array | null = null;
+  const deriveVaultFromRho = async (rhoHex: string) => {
+    if (!/^[0-9a-f]{64}$/i.test(rhoHex.trim())) return;
+    const rho = hexDecode(rhoHex.trim());
+    const prk = await hkdfExtract(new Uint8Array(0), rho);
+    vaultKey = await hkdfExpand(prk, encodeCborValue(["nm/v3/state-vault"]), 32);
+    vaultKid = (await sha256(encodeCborValue(["nm/v3/h/kid", ["state-vault", vaultKey]]))).slice(0, 16);
+  };
+  const savedRho = (await kv?.get("account_rho_hex"))?.value;
+  if (typeof savedRho === "string") {
+    await deriveVaultFromRho(savedRho);
+  }
+
   return {
     crypto: { random, sha256 },
     get certId() {
@@ -347,6 +409,197 @@ export async function createNmWebSigner(kv?: PersistedKeyStore): Promise<NmWebSi
       if (/^[0-9a-f]{32}$/i.test(certIdHex)) {
         activeCertId = hexDecode(certIdHex);
       }
+    },
+    async setVaultKeyFromRhoHex(rhoHex: string) {
+      await deriveVaultFromRho(rhoHex);
+      await kv?.put({ key: "account_rho_hex", value: rhoHex.trim().toLowerCase() });
+    },
+    hasVaultKey() {
+      return vaultKey !== null && vaultKid !== null;
+    },
+    async sealNmc3WithVault(ctx, plaintext, sCreated) {
+      if (!vaultKey || !vaultKid) throw new Error("State vault key not initialized");
+      const suite = 1;
+      const chunk = 65536;
+      const objId = await random(16);
+      const dek = await random(32);
+      const salt = await random(32);
+      const prk = await hkdfExtract(salt, dek);
+      const kEnc = await hkdfExpand(prk, encodeCborValue(["nm/v3/nmc/enc", suite, ctx, objId]), 32);
+      const kCommit = await hkdfExpand(prk, encodeCborValue(["nm/v3/nmc/commit", suite, ctx, objId]), 32);
+      const np = await hkdfExpand(prk, encodeCborValue(["nm/v3/nmc/nonce", suite, ctx, objId]), 7);
+
+      const headerNoCommit = encodeCborValue(
+        new Map<number, unknown>([
+          [1, 3],
+          [2, suite],
+          [3, ctx],
+          [4, chunk],
+          [5, objId],
+          [6, salt],
+          [8, { kind: "cert", signer: activeCertId }],
+          [9, "padme"],
+          [10, sCreated],
+        ]),
+      );
+      const commit = await hmacSha256(kCommit, headerNoCommit);
+      const headerBytes = encodeCborValue(
+        new Map<number, unknown>([
+          [1, 3],
+          [2, suite],
+          [3, ctx],
+          [4, chunk],
+          [5, objId],
+          [6, salt],
+          [7, commit],
+          [8, { kind: "cert", signer: activeCertId }],
+          [9, "padme"],
+          [10, sCreated],
+        ]),
+      );
+      const aad = await sha256(headerBytes);
+
+      const kvwPrk = await hkdfExtract(new Uint8Array(0), vaultKey);
+      const kvw = await hkdfExpand(kvwPrk, encodeCborValue(["nm/v3/vault/wrap", objId]), 32);
+      const wrapNonce = await random(12);
+      const wrapAes = await subtle.importKey("raw", kvw as BufferSource, { name: "AES-GCM" }, false, ["encrypt"]);
+      const wrappedCt = new Uint8Array(
+        await subtle.encrypt(
+          { name: "AES-GCM", iv: wrapNonce as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+          wrapAes,
+          dek as BufferSource,
+        ),
+      );
+      const recipientsBytes = encodeCborValue([{ t: 1, kid: vaultKid, nonce: wrapNonce, ct: wrappedCt }]);
+
+      const framed = padmeFrame(plaintext);
+      const encAes = await subtle.importKey("raw", kEnc as BufferSource, { name: "AES-GCM" }, false, ["encrypt"]);
+      const nchunks = Math.max(1, Math.ceil(framed.length / chunk));
+      const encChunks: Uint8Array[] = [];
+      const tags: Uint8Array[] = [];
+      for (let i = 0; i < nchunks; i += 1) {
+        const ptChunk = framed.subarray(i * chunk, Math.min(framed.length, (i + 1) * chunk));
+        const nonce = new Uint8Array(12);
+        nonce.set(np, 0);
+        nonce[7] = (i >>> 24) & 0xff;
+        nonce[8] = (i >>> 16) & 0xff;
+        nonce[9] = (i >>> 8) & 0xff;
+        nonce[10] = i & 0xff;
+        nonce[11] = i === nchunks - 1 ? 0x01 : 0x00;
+        const ctChunk = new Uint8Array(
+          await subtle.encrypt(
+            { name: "AES-GCM", iv: nonce as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+            encAes,
+            ptChunk as BufferSource,
+          ),
+        );
+        encChunks.push(ctChunk);
+        tags.push(ctChunk.subarray(ctChunk.length - 16));
+      }
+
+      const digest = await sha256(encodeCborValue(["nm/v3/h/payload", [aad, ...tags]]));
+      const sig = new Uint8Array(
+        await subtle.sign("Ed25519", edPriv, encodeCborValue(["nm/v3/sig/nmc", digest]) as BufferSource),
+      );
+      const trailerBytes = encodeCborValue(
+        new Map<number, unknown>([
+          [1, digest],
+          [2, sig],
+        ]),
+      );
+
+      const u16be = (v: number) => Uint8Array.of((v >>> 8) & 0xff, v & 0xff);
+      const u32be = (v: number) =>
+        Uint8Array.of((v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff);
+      return concatBytes([
+        Uint8Array.of(0x4e, 0x4d, 0x43, 0x33),
+        u16be(headerBytes.length),
+        headerBytes,
+        u32be(recipientsBytes.length),
+        recipientsBytes,
+        ...encChunks,
+        u16be(trailerBytes.length),
+        trailerBytes,
+      ]);
+    },
+    async openNmc3WithVault(wire) {
+      if (!vaultKey) throw new Error("State vault key not initialized");
+      if (wire.length < 115 || wire[0] !== 0x4e || wire[1] !== 0x4d || wire[2] !== 0x43 || wire[3] !== 0x33) {
+        throw new Error("Invalid NMC3 envelope");
+      }
+      let off = 4;
+      const hdrLen = (wire[off]! << 8) | wire[off + 1]!;
+      off += 2;
+      const headerBytes = wire.subarray(off, off + hdrLen);
+      off += hdrLen;
+      const rcpLen =
+        ((wire[off]! << 24) | (wire[off + 1]! << 16) | (wire[off + 2]! << 8) | wire[off + 3]!) >>> 0;
+      off += 4;
+      const recipientsBytes = wire.subarray(off, off + rcpLen);
+      off += rcpLen;
+      const trailerLenPos = wire.length - 103 - 2;
+      const payloadBytes = wire.subarray(off, trailerLenPos);
+
+      const hMap = decodeCborValue(headerBytes) as Map<unknown, unknown>;
+      const suite = Number(hMap.get(2));
+      const ctx = String(hMap.get(3));
+      const chunk = Number(hMap.get(4));
+      const objId = hMap.get(5) as Uint8Array;
+      const salt = hMap.get(6) as Uint8Array;
+      const aad = await sha256(headerBytes);
+
+      const recipients = decodeCborValue(recipientsBytes) as Array<Map<unknown, unknown>>;
+      const kvwPrk = await hkdfExtract(new Uint8Array(0), vaultKey);
+      const kvw = await hkdfExpand(kvwPrk, encodeCborValue(["nm/v3/vault/wrap", objId]), 32);
+      const wrapAes = await subtle.importKey("raw", kvw as BufferSource, { name: "AES-GCM" }, false, ["decrypt"]);
+      let dek: Uint8Array | null = null;
+      for (const entry of recipients) {
+        if (Number(entry.get("t")) !== 1) continue;
+        const nonce = entry.get("nonce") as Uint8Array;
+        const ct = entry.get("ct") as Uint8Array;
+        try {
+          dek = new Uint8Array(
+            await subtle.decrypt(
+              { name: "AES-GCM", iv: nonce as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+              wrapAes,
+              ct as BufferSource,
+            ),
+          );
+          break;
+        } catch {
+          // try next sym entry
+        }
+      }
+      if (!dek) throw new Error("Unable to unwrap vault NMC3 DEK");
+
+      const prk = await hkdfExtract(salt, dek);
+      const kEnc = await hkdfExpand(prk, encodeCborValue(["nm/v3/nmc/enc", suite, ctx, objId]), 32);
+      const np = await hkdfExpand(prk, encodeCborValue(["nm/v3/nmc/nonce", suite, ctx, objId]), 7);
+      const encAes = await subtle.importKey("raw", kEnc as BufferSource, { name: "AES-GCM" }, false, ["decrypt"]);
+
+      const encChunkStride = chunk + 16;
+      const nchunks = Math.max(1, Math.ceil(payloadBytes.length / encChunkStride));
+      const plainChunks: Uint8Array[] = [];
+      for (let i = 0; i < nchunks; i += 1) {
+        const ctChunk = payloadBytes.subarray(i * encChunkStride, Math.min(payloadBytes.length, (i + 1) * encChunkStride));
+        const nonce = new Uint8Array(12);
+        nonce.set(np, 0);
+        nonce[7] = (i >>> 24) & 0xff;
+        nonce[8] = (i >>> 16) & 0xff;
+        nonce[9] = (i >>> 8) & 0xff;
+        nonce[10] = i & 0xff;
+        nonce[11] = i === nchunks - 1 ? 0x01 : 0x00;
+        const pt = await subtle.decrypt(
+          { name: "AES-GCM", iv: nonce as BufferSource, additionalData: aad as BufferSource, tagLength: 128 },
+          encAes,
+          ctChunk as BufferSource,
+        );
+        plainChunks.push(new Uint8Array(pt));
+      }
+      const framed = concatBytes(plainChunks);
+      if (framed.length < 4) throw new Error("Truncated PADME frame");
+      const plainLen = ((framed[0]! << 24) | (framed[1]! << 16) | (framed[2]! << 8) | framed[3]!) >>> 0;
+      return framed.subarray(4, 4 + plainLen);
     },
     async signHeaders(method, path, bodyBytes, slot) {
       const bodyHash = await sha256(bodyBytes);
