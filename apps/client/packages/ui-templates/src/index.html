@@ -82,7 +82,7 @@
           title="Beacon 与日志审计"
           hx-get="/local/audit"
           hx-target="#detail-pane"
-          hx-swap="innerMorph"
+          hx-swap="innerHTML"
           nunjucks-template="audit"
         ></mdui-button-icon>
         <mdui-button-icon
@@ -91,7 +91,7 @@
           title="多设备证书管理"
           hx-get="/local/certs"
           hx-target="#detail-pane"
-          hx-swap="innerMorph"
+          hx-swap="innerHTML"
           nunjucks-template="certs"
         ></mdui-button-icon>
         <mdui-button-icon
@@ -99,7 +99,7 @@
           title="设置与主题"
           hx-get="/local/settings"
           hx-target="#detail-pane"
-          hx-swap="innerMorph"
+          hx-swap="innerHTML"
           nunjucks-template="settings"
         ></mdui-button-icon>
       </mdui-top-app-bar>
@@ -148,7 +148,7 @@
               icon="outbox"
               hx-get="/local/outbox"
               hx-target="#detail-pane"
-              hx-swap="innerMorph"
+              hx-swap="innerHTML"
               nunjucks-template="outbox"
             >
               离线发件队列
@@ -159,7 +159,7 @@
               icon="key"
               hx-get="/local/certs"
               hx-target="#detail-pane"
-              hx-swap="innerMorph"
+              hx-swap="innerHTML"
               nunjucks-template="certs"
             >
               设备证书与吊销
@@ -169,7 +169,7 @@
               icon="shield"
               hx-get="/local/audit"
               hx-target="#detail-pane"
-              hx-swap="innerMorph"
+              hx-swap="innerHTML"
               nunjucks-template="audit"
             >
               Beacon / Log 审计

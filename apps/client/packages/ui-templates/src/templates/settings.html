@@ -6,18 +6,18 @@
     hx-target="#toast-host"
     nunjucks-template="toast"
   >
-    <mdui-text-field name="serverUrl" label="NerdMail Worker 服务器地址" value="{{ serverUrl }}" required></mdui-text-field>
-    <mdui-text-field name="accountAddress" label="本机邮箱地址" value="{{ accountAddress }}" required></mdui-text-field>
-    <mdui-text-field name="displayName" label="发件人显示名称" value="{{ displayName }}"></mdui-text-field>
+    <mdui-text-field variant="outlined" name="serverUrl" label="NerdMail Worker 服务器地址" value="{{ serverUrl }}" required></mdui-text-field>
+    <mdui-text-field variant="outlined" name="accountAddress" label="本机邮箱地址" value="{{ accountAddress }}" required></mdui-text-field>
+    <mdui-text-field variant="outlined" name="displayName" label="发件人显示名称" value="{{ displayName }}"></mdui-text-field>
 
     <div class="nm-form-row">
-      <mdui-select name="theme" label="主题模式" value="{{ theme }}" style="min-width:160px">
+      <mdui-select variant="outlined" name="theme" label="主题模式" value="{{ theme }}" style="min-width:160px">
         <mdui-menu-item value="auto">跟随系统</mdui-menu-item>
         <mdui-menu-item value="light">浅色</mdui-menu-item>
         <mdui-menu-item value="dark">暗黑</mdui-menu-item>
       </mdui-select>
-      <mdui-text-field name="accentColor" label="自定义主色 (Hex，取消跟随系统时生效)" value="{{ accentColor }}" style="min-width:220px"></mdui-text-field>
-      <mdui-text-field name="syncIntervalSec" label="同步间隔 (秒)" type="number" value="{{ syncIntervalSec }}" style="min-width:140px"></mdui-text-field>
+      <mdui-text-field variant="outlined" name="accentColor" label="自定义主色 (Hex，取消跟随系统时生效)" value="{{ accentColor }}" style="min-width:220px"></mdui-text-field>
+      <mdui-text-field variant="outlined" name="syncIntervalSec" label="同步间隔 (秒)" type="number" value="{{ syncIntervalSec }}" style="min-width:140px"></mdui-text-field>
     </div>
 
     <div class="nm-form-row">

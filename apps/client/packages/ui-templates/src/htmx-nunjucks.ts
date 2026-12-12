@@ -117,6 +117,15 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
 document.addEventListener("htmx:after:swap", (evt: Event) => {
   applyMduiThemeFromSlot();
   const target = (evt as CustomEvent<{ ctx?: { target?: Element | null } }>).detail?.ctx?.target;
+  if (target) {
+    // Ensure MDUI v2 form controls sync their JS `value` property with HTML `value` attribute so floating labels lift properly
+    for (const field of target.querySelectorAll<HTMLElement & { value?: string }>("mdui-text-field, mdui-select")) {
+      const attrVal = field.getAttribute("value");
+      if (attrVal !== null && field.value !== attrVal) {
+        field.value = attrVal;
+      }
+    }
+  }
   if (target?.id === "mail-list" || target?.id === "detail-pane") {
     const toggle = document.getElementById("nm-drawer-toggle") as HTMLInputElement | null;
     if (toggle) toggle.checked = false;
