@@ -436,15 +436,8 @@ impl LocalDb {
     }
 }
 
-/// Helper to store vault KEK in the OS Keychain on desktop (`keyring` crate).
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+/// Helper to store vault KEK in the OS Keychain / Keystore across desktop & mobile (`keyring` crate).
 pub fn store_vault_secret(account: &str, secret_hex: &str) -> Result<(), String> {
     let entry = keyring::Entry::new("me.nerdmail.desktop", account).map_err(|e| e.to_string())?;
     entry.set_password(secret_hex).map_err(|e| e.to_string())
-}
-
-/// Mobile fallback (Android Keystore / iOS Keychain handled via Tauri secure storage).
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn store_vault_secret(_account: &str, _secret_hex: &str) -> Result<(), String> {
-    Ok(())
 }

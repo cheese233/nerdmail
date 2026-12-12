@@ -37,8 +37,9 @@ aws-lc-rs = "1"
 wasmtime = { version = "29", default-features = false, features = ["runtime", "gc", "gc-drc", "std"] }
 wasmtime-wasi = "29"
 
-# Encrypted / FTS5 local SQLite
+# Encrypted / FTS5 local SQLite + Cross-platform OS Keychain (Windows, macOS/iOS, Linux, Android Keystore)
 rusqlite = { version = "0.32", features = ["bundled"] }
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 
 # Email MIME parsing, building, and XSS HTML sanitization
 mail-parser = "0.11"
@@ -60,7 +61,3 @@ base64 = "0.22"
 hex = "0.4"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
-
-# Desktop-only OS Keychain (excluded on Android/iOS mobile targets)
-[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-keyring = "3"
