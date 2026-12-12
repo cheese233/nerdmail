@@ -8,6 +8,7 @@ client_dir := source_directory()
 
 mod web 'web'
 mod desktop 'desktop'
+mod ceremony 'ceremony'
 
 # List all client recipes
 default:
@@ -25,4 +26,5 @@ typecheck:
 test:
     pnpm --dir "{{client_dir}}" --filter @nerdmail/client-contract test
     pnpm --dir "{{client_dir}}" --filter @nerdmail/web test
+    pnpm --dir "{{client_dir}}" --filter @nerdmail/ceremony test
     cargo test --manifest-path "{{client_dir}}/desktop/src-tauri/Cargo.toml"

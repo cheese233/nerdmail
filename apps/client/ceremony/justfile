@@ -1,0 +1,35 @@
+# NerdMail Ceremony Subdomain (GitHub Pages) recipes (mounted as `mod ceremony` from apps/client/justfile).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+set windows-shell := ["pwsh.exe", "-NoLogo", "-Command"]
+
+ceremony_dir := source_directory()
+
+# List all ceremony recipes
+default:
+    @just --list --justfile "{{source_file()}}"
+
+# Start local Ceremony subdomain dev server (http://localhost:5175)
+dev:
+    pnpm --dir "{{ceremony_dir}}/.." --filter @nerdmail/ceremony dev
+
+# Build static GitHub Pages bundle (dist/ + sw.js)
+build:
+    pnpm --dir "{{ceremony_dir}}/.." --filter @nerdmail/ceremony build
+
+# Run Ceremony crypto & alignment unit tests
+test:
+    pnpm --dir "{{ceremony_dir}}/.." --filter @nerdmail/ceremony test
+
+# Typecheck Ceremony TypeScript sources
+typecheck:
+    pnpm --dir "{{ceremony_dir}}/.." --filter @nerdmail/ceremony typecheck
+
+# Remove Ceremony build artifacts
+[windows]
+clean:
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "{{ceremony_dir}}/dist"
+
+[unix]
+clean:
+    rm -rf "{{ceremony_dir}}/dist"
