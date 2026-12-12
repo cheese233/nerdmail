@@ -38,6 +38,7 @@ body {
 }
 
 .nm-brand-title {
+  flex: 1 1 auto;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -55,8 +56,12 @@ body {
   align-items: center;
   gap: 8px;
   margin-right: 4px;
-  min-width: 0;
-  flex-shrink: 1;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.nm-topbar > mdui-button-icon {
+  flex: 0 0 auto;
 }
 
 .nm-drawer-btn {
@@ -307,7 +312,7 @@ body {
 }
 
 /* Hide secondary status chips before topbar gets crowded */
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
   .nm-status-chip-secondary {
     display: none;
   }
@@ -348,12 +353,14 @@ body {
   }
 }
 
-@media (max-width: 640px) {
+@media (max-width: 780px) {
   .nm-brand-sub,
   .nm-status-chip-primary {
     display: none;
   }
+}
 
+@media (max-width: 640px) {
   .nm-toast-host {
     left: 12px;
     right: 12px;
