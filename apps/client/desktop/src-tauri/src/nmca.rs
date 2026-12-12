@@ -4,13 +4,15 @@
 
 use aws_lc_rs::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM},
+    agreement::{agree, PrivateKey as AgreementPrivateKey, UnparsedPublicKey, X25519},
     digest, hkdf, hmac,
     rand::{SecureRandom, SystemRandom},
     signature::{self, Ed25519KeyPair, KeyPair},
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use ciborium::Value;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use wasmtime::{Engine, Linker, Module, Store};
 use wasmtime_wasi::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::preview1::{self, WasiP1Ctx};
@@ -41,7 +43,9 @@ pub trait NmCryptoAbi: Send + Sync {
 pub struct RustlsAwsLcCrypto {
     rng: SystemRandom,
     device_ed: Ed25519KeyPair,
-    device_cert_id: [u8; 16],
+    device_x25519_seed: [u8; 32],
+    device_x25519_pub: [u8; 32],
+    device_cert_id: RwLock<[u8; 16]>,
     wasm_engine: Option<Engine>,
     aot_nmkem: Option<Module>,
     aot_nmlc: Option<Module>,
@@ -49,28 +53,330 @@ pub struct RustlsAwsLcCrypto {
 
 impl RustlsAwsLcCrypto {
     pub fn new() -> Result<Self, String> {
+        let (me, _, _) = Self::with_persisted_keys(None, None, None)?;
+        Ok(me)
+    }
+
+    pub fn with_persisted_keys(
+        ed_pkcs8: Option<&[u8]>,
+        x25519_seed: Option<[u8; 32]>,
+        cert_id: Option<[u8; 16]>,
+    ) -> Result<(Self, Vec<u8>, [u8; 32]), String> {
         // Ensure rustls uses the native aws-lc-rs CryptoProvider process-wide
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let rng = SystemRandom::new();
-        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng)
-            .map_err(|_| "failed to generate Ed25519 device keypair".to_string())?;
-        let device_ed = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
-            .map_err(|_| "failed to parse generated Ed25519 PKCS8".to_string())?;
-        let pub_hash = digest::digest(&digest::SHA256, device_ed.public_key().as_ref());
-        let mut device_cert_id = [0u8; 16];
-        device_cert_id.copy_from_slice(&pub_hash.as_ref()[..16]);
+        let pkcs8_bytes = match ed_pkcs8 {
+            Some(b) => b.to_vec(),
+            None => Ed25519KeyPair::generate_pkcs8(&rng)
+                .map_err(|_| "failed to generate Ed25519 device keypair".to_string())?
+                .as_ref()
+                .to_vec(),
+        };
+        let device_ed = Ed25519KeyPair::from_pkcs8(&pkcs8_bytes)
+            .map_err(|_| "failed to parse Ed25519 PKCS8".to_string())?;
+
+        let mut x_seed = [0u8; 32];
+        match x25519_seed {
+            Some(s) => x_seed = s,
+            None => rng
+                .fill(&mut x_seed)
+                .map_err(|_| "failed to generate X25519 seed".to_string())?,
+        }
+        let x_priv = AgreementPrivateKey::from_private_key(&X25519, &x_seed)
+            .map_err(|_| "failed to construct X25519 private key".to_string())?;
+        let x_pub_raw = x_priv
+            .compute_public_key()
+            .map_err(|_| "failed to compute X25519 public key".to_string())?;
+        let mut device_x25519_pub = [0u8; 32];
+        device_x25519_pub.copy_from_slice(x_pub_raw.as_ref());
+
+        let device_cert_id = match cert_id {
+            Some(id) => id,
+            None => {
+                let pub_hash = digest::digest(&digest::SHA256, device_ed.public_key().as_ref());
+                let mut id = [0u8; 16];
+                id.copy_from_slice(&pub_hash.as_ref()[..16]);
+                id
+            }
+        };
 
         let (wasm_engine, aot_nmkem, aot_nmlc) = Self::init_aot_modules();
 
-        Ok(Self {
-            rng,
-            device_ed,
-            device_cert_id,
-            wasm_engine,
-            aot_nmkem,
-            aot_nmlc,
-        })
+        Ok((
+            Self {
+                rng,
+                device_ed,
+                device_x25519_seed: x_seed,
+                device_x25519_pub,
+                device_cert_id: RwLock::new(device_cert_id),
+                wasm_engine,
+                aot_nmkem,
+                aot_nmlc,
+            },
+            pkcs8_bytes,
+            x_seed,
+        ))
+    }
+
+    pub fn device_kem_pub_bytes(&self) -> [u8; 32] {
+        self.device_x25519_pub
+    }
+
+    pub fn set_device_cert_id(&self, id: [u8; 16]) {
+        if let Ok(mut g) = self.device_cert_id.write() {
+            *g = id;
+        }
+    }
+
+    pub fn x25519_ecdh(&self, peer_pub32: &[u8]) -> Result<Vec<u8>, String> {
+        let priv_key = AgreementPrivateKey::from_private_key(&X25519, &self.device_x25519_seed)
+            .map_err(|_| "x25519 private key error".to_string())?;
+        let peer = UnparsedPublicKey::new(&X25519, peer_pub32);
+        agree(&priv_key, peer, "x25519 ecdh failed", |shared| Ok(shared.to_vec()))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Extract mKEM group IDs (hex) from an NMC3 envelope so the caller can fetch `/api/o/mkem/<grp>`.
+    pub fn extract_nmc3_mkem_groups(wire: &[u8]) -> Result<Vec<String>, String> {
+        if wire.len() < 115 || &wire[0..4] != b"NMC3" {
+            return Err("invalid NMC3 envelope".into());
+        }
+        let hdr_len = u16::from_be_bytes([wire[4], wire[5]]) as usize;
+        let rcp_off = 6 + hdr_len;
+        if rcp_off + 4 > wire.len() {
+            return Err("truncated NMC3 header".into());
+        }
+        let rcp_len = u32::from_be_bytes([
+            wire[rcp_off],
+            wire[rcp_off + 1],
+            wire[rcp_off + 2],
+            wire[rcp_off + 3],
+        ]) as usize;
+        let rcp_start = rcp_off + 4;
+        if rcp_start + rcp_len > wire.len() {
+            return Err("truncated NMC3 recipients".into());
+        }
+        let val: Value = ciborium::from_reader(&wire[rcp_start..rcp_start + rcp_len])
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        if let Value::Array(arr) = val {
+            for entry in arr {
+                if let Value::Map(m) = entry {
+                    let mut is_mkem = false;
+                    let mut grp_bytes = None;
+                    for (k, v) in m {
+                        if let Value::Text(ks) = k {
+                            if ks == "t" {
+                                if let Value::Integer(n) = v {
+                                    if i128::from(n) == 2 {
+                                        is_mkem = true;
+                                    }
+                                }
+                            } else if ks == "grp" {
+                                if let Value::Bytes(b) = v {
+                                    grp_bytes = Some(b);
+                                }
+                            }
+                        }
+                    }
+                    if is_mkem {
+                        if let Some(g) = grp_bytes {
+                            out.push(hex::encode(g));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Open an NMC3 container using the device's X25519 key (dev-mkem compatible) and fetched `mkem/<grp>` headers.
+    pub fn open_nmc3_with_mkem(
+        &self,
+        wire: &[u8],
+        mkem_headers: &HashMap<String, Vec<u8>>,
+    ) -> Result<Vec<u8>, String> {
+        if wire.len() < 115 || &wire[0..4] != b"NMC3" {
+            return Err("invalid NMC3 envelope".into());
+        }
+        let hdr_len = u16::from_be_bytes([wire[4], wire[5]]) as usize;
+        let header_bytes = &wire[6..6 + hdr_len];
+        let rcp_off = 6 + hdr_len;
+        let rcp_len = u32::from_be_bytes([
+            wire[rcp_off],
+            wire[rcp_off + 1],
+            wire[rcp_off + 2],
+            wire[rcp_off + 3],
+        ]) as usize;
+        let rcp_bytes = &wire[rcp_off + 4..rcp_off + 4 + rcp_len];
+        let trailer_len_pos = wire.len() - 103 - 2;
+        let payload_bytes = &wire[rcp_off + 4 + rcp_len..trailer_len_pos];
+
+        let h_val: Value = ciborium::from_reader(header_bytes).map_err(|e| e.to_string())?;
+        let mut suite: u64 = 1;
+        let mut ctx = String::new();
+        let mut chunk: usize = 65536;
+        let mut obj_id = Vec::new();
+        let mut salt = Vec::new();
+        if let Value::Map(entries) = h_val {
+            for (k, v) in entries {
+                if let Value::Integer(ki) = k {
+                    match i128::from(ki) {
+                        2 => if let Value::Integer(n) = v { suite = i128::from(n) as u64; },
+                        3 => if let Value::Text(s) = v { ctx = s; },
+                        4 => if let Value::Integer(n) = v { chunk = i128::from(n) as usize; },
+                        5 => if let Value::Bytes(b) = v { obj_id = b; },
+                        6 => if let Value::Bytes(b) = v { salt = b; },
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let aad = self.sha256(header_bytes);
+
+        let rcp_val: Value = ciborium::from_reader(rcp_bytes).map_err(|e| e.to_string())?;
+        let mut dek: Option<Vec<u8>> = None;
+
+        if let Value::Array(entries) = rcp_val {
+            for entry in entries {
+                let Value::Map(m) = entry else { continue };
+                let mut is_mkem = false;
+                let mut grp = Vec::new();
+                let mut w_list: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+                for (k, v) in m {
+                    if let Value::Text(ks) = k {
+                        match ks.as_str() {
+                            "t" => if let Value::Integer(n) = v { is_mkem = i128::from(n) == 2; },
+                            "grp" => if let Value::Bytes(b) = v { grp = b; },
+                            "w" => if let Value::Array(arr) = v {
+                                for item in arr {
+                                    if let Value::Map(im) = item {
+                                        let mut kid = Vec::new();
+                                        let mut ct = Vec::new();
+                                        for (ik, iv) in im {
+                                            if let Value::Text(iks) = ik {
+                                                if iks == "kid" {
+                                                    if let Value::Bytes(b) = iv { kid = b; }
+                                                } else if iks == "ct" {
+                                                    if let Value::Bytes(b) = iv { ct = b; }
+                                                }
+                                            }
+                                        }
+                                        w_list.push((kid, ct));
+                                    }
+                                }
+                            },
+                            _ => {}
+                        }
+                    }
+                }
+                if !is_mkem {
+                    continue;
+                }
+                let grp_hex = hex::encode(&grp);
+                let Some(mkem_raw) = mkem_headers.get(&grp_hex) else { continue };
+                let mkem_val: Value = ciborium::from_reader(mkem_raw.as_slice()).map_err(|e| e.to_string())?;
+                let mut rho_id = Vec::new();
+                let mut epk = Vec::new();
+                if let Value::Map(mm) = mkem_val {
+                    for (k, v) in mm {
+                        if let Value::Text(ks) = k {
+                            if ks == "rho_id" {
+                                if let Value::Bytes(b) = v { rho_id = b; }
+                            } else if ks == "epk" {
+                                if let Value::Bytes(b) = v { epk = b; }
+                            }
+                        }
+                    }
+                }
+                if epk.len() != 32 {
+                    continue;
+                }
+                let Ok(ecdh) = self.x25519_ecdh(&epk) else { continue };
+
+                for (kid, ct) in w_list {
+                    let mut dev_info = Vec::new();
+                    let _ = ciborium::into_writer(
+                        &Value::Array(vec![
+                            Value::Text("nm/v3/dev-mkem".into()),
+                            Value::Bytes(kid.clone()),
+                        ]),
+                        &mut dev_info,
+                    );
+                    let Ok(ss) = self.hkdf_sha256(&rho_id, &ecdh, &dev_info, 32) else { continue };
+                    let mut wrap_info = Vec::new();
+                    let _ = ciborium::into_writer(
+                        &Value::Array(vec![
+                            Value::Text("nm/v3/mkem/wrap".into()),
+                            Value::Bytes(grp.clone()),
+                            Value::Text(ctx.clone()),
+                            Value::Bytes(obj_id.clone()),
+                        ]),
+                        &mut wrap_info,
+                    );
+                    let Ok(wrap_key) = self.hkdf_sha256(&[], &ss, &wrap_info, 32) else { continue };
+                    let Ok(wk32): Result<[u8; 32], _> = wrap_key.try_into() else { continue };
+                    if let Ok(pt) = self.aead_open(&wk32, &[0u8; 12], &aad, &ct) {
+                        dek = Some(pt);
+                        break;
+                    }
+                }
+                if dek.is_some() {
+                    break;
+                }
+            }
+        }
+
+        let dek = dek.ok_or_else(|| "unable to unwrap NMC3 DEK with device key".to_string())?;
+        let mut enc_info = Vec::new();
+        ciborium::into_writer(
+            &Value::Array(vec![
+                Value::Text("nm/v3/nmc/enc".into()),
+                Value::Integer(suite.into()),
+                Value::Text(ctx.clone()),
+                Value::Bytes(obj_id.clone()),
+            ]),
+            &mut enc_info,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut np_info = Vec::new();
+        ciborium::into_writer(
+            &Value::Array(vec![
+                Value::Text("nm/v3/nmc/nonce".into()),
+                Value::Integer(suite.into()),
+                Value::Text(ctx),
+                Value::Bytes(obj_id),
+            ]),
+            &mut np_info,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let k_enc_vec = self.hkdf_sha256(&salt, &dek, &enc_info, 32)?;
+        let k_enc: [u8; 32] = k_enc_vec.try_into().map_err(|_| "k_enc len".to_string())?;
+        let np = self.hkdf_sha256(&salt, &dek, &np_info, 7)?;
+
+        let stride = chunk + 16;
+        let nchunks = payload_bytes.len().div_ceil(stride).max(1);
+        let mut framed = Vec::new();
+        for i in 0..nchunks {
+            let start = i * stride;
+            let end = (start + stride).min(payload_bytes.len());
+            let mut nonce = [0u8; 12];
+            nonce[..7].copy_from_slice(&np[..7]);
+            nonce[7..11].copy_from_slice(&(i as u32).to_be_bytes());
+            nonce[11] = if i == nchunks - 1 { 0x01 } else { 0x00 };
+            let pt = self.aead_open(&k_enc, &nonce, &aad, &payload_bytes[start..end])?;
+            framed.extend_from_slice(&pt);
+        }
+        if framed.len() < 4 {
+            return Err("truncated PADME frame".into());
+        }
+        let plain_len = u32::from_be_bytes([framed[0], framed[1], framed[2], framed[3]]) as usize;
+        if 4 + plain_len > framed.len() {
+            return Err("invalid PADME length".into());
+        }
+        Ok(framed[4..4 + plain_len].to_vec())
     }
 
     fn init_aot_modules() -> (Option<Engine>, Option<Module>, Option<Module>) {
@@ -214,10 +520,11 @@ impl RustlsAwsLcCrypto {
         let body_hash = self.sha256(body);
         let nonce = self.random(16)?;
 
+        let cert_id = *self.device_cert_id.read().unwrap();
         // Deterministic CBOR map sorted by key length then lexicographical order (RFC 8949 §4.2)
         let auth_map = Value::Map(vec![
             (Value::Text("s".into()), Value::Integer(slot.into())),
-            (Value::Text("cert".into()), Value::Bytes(self.device_cert_id.to_vec())),
+            (Value::Text("cert".into()), Value::Bytes(cert_id.to_vec())),
             (Value::Text("path".into()), Value::Text(path.into())),
             (Value::Text("nonce".into()), Value::Bytes(nonce)),
             (Value::Text("method".into()), Value::Text(method.to_uppercase())),
@@ -326,7 +633,7 @@ impl NmCryptoAbi for RustlsAwsLcCrypto {
     }
 
     fn device_cert_id(&self) -> [u8; 16] {
-        self.device_cert_id
+        *self.device_cert_id.read().unwrap()
     }
 }
 

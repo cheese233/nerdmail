@@ -204,7 +204,79 @@ pub async fn execute_native_ceremony(
 
     let window = align_device_window(slot, duration_days);
     let perms = preset_permissions(&preset);
-    let holder_pub_hex = hex::encode(state.crypto.device_pub_bytes());
+    let holder_pub_bytes = state.crypto.device_pub_bytes();
+    let holder_pub_hex = hex::encode(&holder_pub_bytes);
+
+    // Build 1186-byte device mKEM window pk (0xff 0x01 || ... || 32B X25519 pub)
+    let mut device_window_pk = vec![0u8; 1186];
+    device_window_pk[0] = 0xff;
+    device_window_pk[1] = 0x01;
+    let kem_pub32 = state.crypto.device_kem_pub_bytes();
+    device_window_pk[1186 - 32..].copy_from_slice(&kem_pub32);
+
+    // Single-window Merkle tree for current window w = window.w_first
+    let mut leaf_input = Vec::with_capacity(1 + 8 + 1186);
+    leaf_input.push(0x00);
+    leaf_input.extend_from_slice(&window.w_first.to_be_bytes());
+    leaf_input.extend_from_slice(&device_window_pk);
+    let pk_root = state.crypto.sha256(&leaf_input).to_vec();
+
+    let is_meta_only = preset == "meta-only";
+    let is_full = preset == "full" || (!is_meta_only && preset != "readonly" && preset != "readonly-recent");
+    let device_cert_val = cbor_map_sorted(vec![
+        ("v", Value::Integer(3.into())),
+        ("role", Value::Text("device".into())),
+        ("parent", Value::Bytes(ik_pub.clone())),
+        (
+            "holder",
+            cbor_map_sorted(vec![
+                ("sig_pub", Value::Bytes(holder_pub_bytes)),
+                ("kem_pub", Value::Bytes(device_window_pk.clone())),
+            ]),
+        ),
+        ("k", Value::Integer((WINDOW_SHIFT as u64).into())),
+        ("w_first", Value::Integer(window.w_first.into())),
+        ("w_last", Value::Integer(window.w_last.into())),
+        (
+            "anchor",
+            cbor_map_sorted(vec![
+                ("slot", Value::Integer(slot.saturating_sub(1).into())),
+                ("root", Value::Bytes(vec![0xaau8; 32])),
+            ]),
+        ),
+        (
+            "perms",
+            cbor_map_sorted(vec![
+                (
+                    "read",
+                    cbor_map_sorted(vec![
+                        ("inbound", Value::Bool(true)),
+                        ("body", Value::Bool(!is_meta_only)),
+                    ]),
+                ),
+                ("vault", Value::Bool(!is_meta_only)),
+                ("search", Value::Bool(!is_meta_only)),
+                ("send", Value::Bool(is_full)),
+                ("state_write", Value::Bool(is_full)),
+                ("draft", Value::Bool(is_full)),
+                ("ingest", Value::Bool(false)),
+                ("dns", Value::Bool(is_full)),
+                ("admin", Value::Bool(is_full)),
+                ("delegate", Value::Integer(0.into())),
+            ]),
+        ),
+        ("pk_root", Value::Bytes(pk_root)),
+    ]);
+    let device_cert_bytes = to_cbor_bytes(&device_cert_val)?;
+    let cert_hash_input = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/h/cert".into()),
+        Value::Bytes(device_cert_bytes.clone()),
+    ]))?;
+    let cert_hash = state.crypto.sha256(&cert_hash_input);
+    let cert_hash_hex = hex::encode(cert_hash);
+    let mut cert_id16 = [0u8; 16];
+    cert_id16.copy_from_slice(&cert_hash[..16]);
+    let cert_id_hex = hex::encode(cert_id16);
 
     // Build §16.1 ManifestBase CBOR & publish PUT /api/manifest signed by Root IK
     let mut arch_pk = vec![0u8; 1186];
@@ -254,7 +326,7 @@ pub async fn execute_native_ceremony(
             ]),
         ),
         ("suites", Value::Array(vec![Value::Integer(1.into())])),
-        ("certs", Value::Array(vec![])),
+        ("certs", Value::Array(vec![Value::Bytes(device_cert_bytes)])),
         ("grants", Value::Array(vec![])),
         ("vault", Value::Array(vec![])),
         ("dkim", Value::Array(vec![])),
@@ -286,53 +358,69 @@ pub async fn execute_native_ceremony(
 
     let mut worker_bootstrapped = false;
     if !cur_settings.offline_mode {
-        let nonce = state.crypto.random(16)?;
-        let auth_cbor = to_cbor_bytes(&cbor_map_sorted(vec![
-            ("s", Value::Integer(slot.into())),
-            ("cert", Value::Bytes(ik_pub.clone())),
-            ("path", Value::Text("/api/manifest".into())),
-            ("nonce", Value::Bytes(nonce)),
-            ("method", Value::Text("PUT".into())),
-            ("body_hash", Value::Bytes(state.crypto.sha256(&manifest_body).to_vec())),
-        ]))?;
-        let req_sig_input = to_cbor_bytes(&Value::Array(vec![
-            Value::Text("nm/v3/sig/req".into()),
-            Value::Bytes(auth_cbor.clone()),
-        ]))?;
-        let req_sig = ik_kp.sign(&req_sig_input);
+        let sign_ik = |method: &str, req_path: &str, body: &[u8]| -> Result<(String, String), String> {
+            let nonce = state.crypto.random(16)?;
+            let auth_cbor = to_cbor_bytes(&cbor_map_sorted(vec![
+                ("s", Value::Integer(slot.into())),
+                ("cert", Value::Bytes(ik_pub.clone())),
+                ("path", Value::Text(req_path.into())),
+                ("nonce", Value::Bytes(nonce)),
+                ("method", Value::Text(method.into())),
+                ("body_hash", Value::Bytes(state.crypto.sha256(body).to_vec())),
+            ]))?;
+            let req_sig_input = to_cbor_bytes(&Value::Array(vec![
+                Value::Text("nm/v3/sig/req".into()),
+                Value::Bytes(auth_cbor.clone()),
+            ]))?;
+            let req_sig = ik_kp.sign(&req_sig_input);
+            Ok((B64_URL.encode(&auth_cbor), B64_URL.encode(req_sig.as_ref())))
+        };
 
-        if let Ok(resp) = state
-            .http
-            .put(format!("{base_url}/api/manifest"))
-            .header("content-type", "application/json")
-            .header("x-nm-auth", B64_URL.encode(&auth_cbor))
-            .header("x-nm-sig", B64_URL.encode(req_sig.as_ref()))
-            .body(manifest_body)
-            .send()
-            .await
-        {
-            worker_bootstrapped = resp.status().is_success();
+        if let Ok((auth_h, sig_h)) = sign_ik("PUT", "/api/manifest", &manifest_body) {
+            if let Ok(resp) = state
+                .http
+                .put(format!("{base_url}/api/manifest"))
+                .header("content-type", "application/json")
+                .header("x-nm-auth", auth_h)
+                .header("x-nm-sig", sig_h)
+                .body(manifest_body)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    worker_bootstrapped = true;
+                    // Upload device window pk so Worker inbound sealing includes this device
+                    let pk_path = format!("/api/o/cert/{cert_hash_hex}/pk/{}", window.w_first);
+                    if let Ok(pk_body) = to_cbor_bytes(&cbor_map_sorted(vec![
+                        ("pk", Value::Bytes(device_window_pk)),
+                        ("index", Value::Integer(0.into())),
+                        ("size", Value::Integer(1.into())),
+                        ("path", Value::Array(vec![])),
+                    ])) {
+                        if let Ok((pk_auth, pk_sig)) = sign_ik("PUT", &pk_path, &pk_body) {
+                            let _ = state
+                                .http
+                                .put(format!("{base_url}{pk_path}"))
+                                .header("content-type", "application/octet-stream")
+                                .header("x-nm-auth", pk_auth)
+                                .header("x-nm-sig", pk_sig)
+                                .body(pk_body)
+                                .send()
+                                .await;
+                        }
+                    }
+                }
+            }
         }
     }
-
-    let cert_payload = serde_json::json!({
-        "role": "device",
-        "k": WINDOW_SHIFT,
-        "wFirst": window.w_first,
-        "wLast": window.w_last,
-        "notAfterSlot": window.not_after_slot,
-        "label": device_label,
-        "holderEdPub": holder_pub_hex,
-        "perms": perms,
-    });
-    let cert_bytes = serde_json::to_vec(&cert_payload).map_err(|e| e.to_string())?;
-    let _ik_sig = ik_kp.sign(&cert_bytes);
-    let cert_id_hex = hex::encode(&state.crypto.sha256(&cert_bytes)[..16]);
 
     // Zeroize all Root secrets in memory immediately after signing (§5.2 Step 7)
     zeroize_bytes(&mut rs);
     zeroize_bytes(&mut ik_seed);
     zeroize_bytes(&mut k_cert);
+
+    state.crypto.set_device_cert_id(cert_id16);
+    let _ = state.db.set_kv("device_cert_id_hex", &cert_id_hex);
 
     let rec = DeviceCertRecord {
         cert_id_hex: cert_id_hex.clone(),

@@ -352,10 +352,12 @@ export function createSwApp(deps: SwAppDeps = {}) {
     try {
       const path = `/api/o/out/${encodeURIComponent(entry.id)}`;
       const payload = JSON.stringify({
-        raw_mime_b64: btoa(unescape(encodeURIComponent(rawMime))),
-        from: settings.accountAddress,
-        to: entry.to,
-        hold_until: entry.holdUntilIso ? Math.floor(Date.parse(entry.holdUntilIso) / 1000) : undefined,
+        envelope: {
+          mail_from: settings.accountAddress,
+          rcpt_to: entry.to,
+        },
+        signed_mime: btoa(unescape(encodeURIComponent(rawMime))),
+        ...(entry.holdUntilIso ? { hold_until: Math.floor(Date.parse(entry.holdUntilIso) / 1000) } : {}),
       });
       const bodyBytes = new TextEncoder().encode(payload);
       const authHeaders = await signer.signHeaders("PUT", path, bodyBytes, beacon.slot);
@@ -384,7 +386,19 @@ export function createSwApp(deps: SwAppDeps = {}) {
     const folders = await getFolders();
     const unlocked = Boolean((await db.kv.get("unlocked"))?.value ?? true);
     const outboxPending = await db.outbox.where("status").anyOf("queued", "scheduled", "failed").count();
-    const res: BootstrapResponse = {
+    const replyToId = c.req.query("replyTo");
+    let composeDefaults: { to: string; subject: string; body: string } | undefined;
+    if (replyToId) {
+      const orig = await db.mails.get(replyToId);
+      if (orig) {
+        composeDefaults = {
+          to: orig.fromAddress,
+          subject: orig.subject.toLowerCase().startsWith("re:") ? orig.subject : `Re: ${orig.subject}`,
+          body: `\n\n--- 原邮件 (${orig.fromName}) ---\n${orig.textPlain}`,
+        };
+      }
+    }
+    const res: BootstrapResponse & { composeDefaults?: { to: string; subject: string; body: string } } = {
       backend: "service-worker",
       unlocked,
       needsSetup: false,
@@ -396,6 +410,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
       connection: settings.offlineMode
         ? { state: "offline", detail: "离线模式" }
         : connection,
+      ...(composeDefaults ? { composeDefaults } : {}),
     };
     return c.json(res);
   });
@@ -762,6 +777,8 @@ export function createSwApp(deps: SwAppDeps = {}) {
         signerHex: bundle.ikPubHex ?? "ceremony_ik",
         summary: `从独立仪式源导入设备证书 ${bundle.cert.label ?? bundle.cert.certIdHex}`,
       });
+      const updatedSettings = await getSettings(c.req.header("X-NM-System-Accent"));
+      await syncRemoteInbox(updatedSettings, signer);
       c.header("HX-Trigger", "nm:refresh");
       return c.json({
         ok: true,

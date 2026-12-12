@@ -8,10 +8,10 @@
     hx-target="#toast-host"
     nunjucks-template="toast"
   >
-    <mdui-text-field variant="outlined" name="to" label="收件人" required placeholder="name@example.com"></mdui-text-field>
+    <mdui-text-field variant="outlined" name="to" label="收件人" required placeholder="name@example.com" value="{% if composeDefaults %}{{ composeDefaults.to }}{% endif %}"></mdui-text-field>
     <mdui-text-field variant="outlined" name="cc" label="抄送" placeholder="可选"></mdui-text-field>
-    <mdui-text-field variant="outlined" name="subject" label="主题" required></mdui-text-field>
-    <mdui-text-field variant="outlined" name="body" label="正文" rows="12" required placeholder="写点什么..."></mdui-text-field>
+    <mdui-text-field variant="outlined" name="subject" label="主题" required value="{% if composeDefaults %}{{ composeDefaults.subject }}{% endif %}"></mdui-text-field>
+    <mdui-text-field variant="outlined" name="body" label="正文" rows="12" required placeholder="写点什么..." value="{% if composeDefaults %}{{ composeDefaults.body }}{% endif %}"></mdui-text-field>
 
     <details class="nm-disclosure">
       <summary>定时发送或存为草稿</summary>

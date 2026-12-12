@@ -218,6 +218,24 @@ impl LocalDb {
         Ok(())
     }
 
+    pub fn get_kv(&self, key: &str) -> Option<String> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT value_json FROM kv WHERE key = ?1", params![key], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok()
+    }
+
+    pub fn set_kv(&self, key: &str, val: &str) -> Result<(), String> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO kv (key, value_json) VALUES (?1, ?2)",
+            params![key, val],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn is_unlocked(&self) -> bool {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT value_json FROM kv WHERE key = 'unlocked'", [], |r| {

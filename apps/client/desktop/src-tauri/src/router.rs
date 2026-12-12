@@ -145,7 +145,16 @@ fn resolve_effective_settings(mut settings: ClientSettings) -> ClientSettings {
     settings
 }
 
-async fn get_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
+#[derive(Deserialize)]
+struct BootstrapQuery {
+    #[serde(rename = "replyTo")]
+    reply_to: Option<String>,
+}
+
+async fn get_bootstrap(
+    State(state): State<AppState>,
+    Query(query): Query<BootstrapQuery>,
+) -> impl IntoResponse {
     let settings = resolve_effective_settings(state.db.get_settings().unwrap_or_default());
     let folders = state.db.folder_summaries().unwrap_or_default();
     let outbox_pending = state
@@ -164,7 +173,7 @@ async fn get_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
     } else {
         state.connection.lock().unwrap().clone()
     };
-    Json(BootstrapResponse {
+    let mut val = serde_json::to_value(BootstrapResponse {
         backend: "tauri".into(),
         unlocked: state.db.is_unlocked(),
         needs_setup: false,
@@ -175,6 +184,22 @@ async fn get_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
         outbox_pending,
         connection,
     })
+    .unwrap();
+    if let Some(reply_id) = query.reply_to {
+        if let Ok(Some(orig)) = state.db.get_mail(&reply_id) {
+            let subj = if orig.subject.to_lowercase().starts_with("re:") {
+                orig.subject.clone()
+            } else {
+                format!("Re: {}", orig.subject)
+            };
+            val["composeDefaults"] = serde_json::json!({
+                "to": orig.from_address,
+                "subject": subj,
+                "body": format!("\n\n--- 原邮件 ({}) ---\n{}", orig.from_name, orig.text_plain),
+            });
+        }
+    }
+    Json(val)
 }
 
 async fn post_unlock(State(state): State<AppState>) -> impl IntoResponse {
@@ -343,11 +368,18 @@ async fn try_deliver_remote(
     }
     let slot = state.beacon.lock().unwrap().slot;
     let path = format!("/api/o/out/{}", entry.id);
-    let payload = serde_json::json!({
-        "raw_mime_b64": B64_STD.encode(raw_mime.as_bytes()),
-        "from": settings.account_address,
-        "to": entry.to,
+    let mut payload = serde_json::json!({
+        "envelope": {
+            "mail_from": settings.account_address,
+            "rcpt_to": entry.to,
+        },
+        "signed_mime": B64_STD.encode(raw_mime.as_bytes()),
     });
+    if let Some(hold_iso) = &entry.hold_until_iso {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(hold_iso) {
+            payload["hold_until"] = serde_json::json!(dt.timestamp());
+        }
+    }
     let body_bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
     let (auth_h, sig_h) = state
         .crypto
@@ -736,6 +768,133 @@ async fn get_audit(State(state): State<AppState>) -> impl IntoResponse {
     })
 }
 
+async fn signed_remote_get(
+    state: &AppState,
+    base_url: &str,
+    path: &str,
+    slot: u64,
+) -> Option<reqwest::Response> {
+    let (auth_h, sig_h) = state.crypto.sign_request_headers("GET", path, &[], slot).ok()?;
+    state
+        .http
+        .get(format!("{base_url}{path}"))
+        .header("x-nm-auth", auth_h)
+        .header("x-nm-sig", sig_h)
+        .send()
+        .await
+        .ok()
+}
+
+pub async fn sync_remote_inbox(state: &AppState, settings: &ClientSettings) -> bool {
+    if settings.offline_mode {
+        return false;
+    }
+    let base_url = settings.server_url.trim_end_matches('/');
+    let slot = state.beacon.lock().unwrap().slot;
+    let Some(list_resp) = signed_remote_get(state, base_url, "/api/list/mail%2Fmeta", slot).await else {
+        return false;
+    };
+    if !list_resp.status().is_success() {
+        return false;
+    }
+    let Ok(list_json) = list_resp.json::<serde_json::Value>().await else {
+        return false;
+    };
+    let Some(items) = list_json.get("items").and_then(|v| v.as_array()) else {
+        return false;
+    };
+
+    let mut mkem_cache: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut added = false;
+
+    for item in items {
+        let Some(mail_id) = item.get("id").and_then(|v| v.as_str()) else { continue };
+        if matches!(state.db.get_mail(mail_id), Ok(Some(_))) {
+            continue;
+        }
+        let s_created = item.get("s_created").and_then(|v| v.as_u64()).unwrap_or(slot);
+
+        let body_path = format!("/api/o/mail/{mail_id}/body");
+        let Some(body_resp) = signed_remote_get(state, base_url, &body_path, slot).await else {
+            continue;
+        };
+        if !body_resp.status().is_success() {
+            continue;
+        }
+        let Ok(body_wire) = body_resp.bytes().await else { continue };
+
+        if let Ok(grps) = crate::nmca::RustlsAwsLcCrypto::extract_nmc3_mkem_groups(&body_wire) {
+            for grp in grps {
+                if !mkem_cache.contains_key(&grp) {
+                    let mkem_path = format!("/api/o/mkem/{grp}");
+                    if let Some(mr) = signed_remote_get(state, base_url, &mkem_path, slot).await {
+                        if mr.status().is_success() {
+                            if let Ok(mb) = mr.bytes().await {
+                                mkem_cache.insert(grp, mb.to_vec());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let Ok(body_plain) = state.crypto.open_nmc3_with_mkem(&body_wire, &mkem_cache) else {
+            continue;
+        };
+        let Some(parsed) = crate::mail::parse_raw_mime(&body_plain) else {
+            continue;
+        };
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        let snippet: String = parsed.text_plain.chars().take(140).collect();
+        let html_safe = if parsed.html_safe.is_empty() {
+            crate::mail::sanitize_html(&format!("<p>{}</p>", parsed.text_plain.replace('\n', "<br/>")))
+        } else {
+            parsed.html_safe
+        };
+        let mail = MailDetail {
+            id: mail_id.to_string(),
+            thread_id: format!("thread-{mail_id}"),
+            folder: "inbox".into(),
+            from_name: parsed.from_name,
+            from_address: parsed.from_address.clone(),
+            to: vec![settings.account_address.clone()],
+            cc: vec![],
+            subject: parsed.subject,
+            snippet,
+            date_iso: now_iso,
+            date_short: "刚刚".into(),
+            unread: true,
+            starred: false,
+            has_attachments: false,
+            encrypted_nmc3: true,
+            dkim_status: "verified".into(),
+            hold_until_iso: None,
+            html_safe,
+            text_plain: parsed.text_plain,
+            frame_css: None,
+            attachments: vec![],
+            verification: MailVerification {
+                nmc3_valid: true,
+                dkim_status: "verified".into(),
+                dkim_domain: parsed
+                    .from_address
+                    .split('@')
+                    .nth(1)
+                    .unwrap_or("nerdmail.local")
+                    .into(),
+                dkim_selector: "nm".into(),
+                beacon_slot: s_created,
+                cert_id_hex: hex::encode(state.crypto.device_cert_id()),
+                summary: "已在本地解密并验证".into(),
+            },
+        };
+        if state.db.upsert_mail(&mail).is_ok() {
+            added = true;
+        }
+    }
+    added
+}
+
 pub async fn run_silent_sync(state: &AppState) -> bool {
     let settings = state.db.get_settings().unwrap_or_default();
     let prev_conn = state.connection.lock().unwrap().clone();
@@ -763,6 +922,10 @@ pub async fn run_silent_sync(state: &AppState) -> bool {
                         changed = true;
                     }
                 }
+            }
+            // Pull new encrypted inbound mails from Worker and decrypt locally
+            if sync_remote_inbox(state, &settings).await {
+                changed = true;
             }
             // Silently flush queued offline outbox items when reachable
             for (mut entry, raw_mime) in state.db.list_outbox().unwrap_or_default() {

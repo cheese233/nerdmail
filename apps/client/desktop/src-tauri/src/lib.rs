@@ -73,8 +73,6 @@ async fn local_fetch(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let crypto = Arc::new(nmca::RustlsAwsLcCrypto::new().expect("failed to init rustls NMCA crypto"));
-
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -89,6 +87,31 @@ pub fn run() {
                 Some(p) => Arc::new(db::LocalDb::open_file(&p).expect("failed to open SQLite DB")),
                 None => Arc::new(db::LocalDb::open_in_memory().expect("failed to open memory DB")),
             };
+
+            let saved_ed = db.get_kv("device_ed_pkcs8_hex").and_then(|h| hex::decode(h).ok());
+            let saved_x: Option<[u8; 32]> = db
+                .get_kv("device_x25519_hex")
+                .and_then(|h| hex::decode(h).ok())
+                .and_then(|v| v.try_into().ok());
+            let saved_cert_id: Option<[u8; 16]> = db
+                .get_kv("device_cert_id_hex")
+                .and_then(|h| hex::decode(h).ok())
+                .and_then(|v| v.try_into().ok());
+
+            let (crypto_inner, ed_pkcs8, x_seed) = nmca::RustlsAwsLcCrypto::with_persisted_keys(
+                saved_ed.as_deref(),
+                saved_x,
+                saved_cert_id,
+            )
+            .expect("failed to init rustls NMCA crypto");
+            if saved_ed.is_none() {
+                let _ = db.set_kv("device_ed_pkcs8_hex", &hex::encode(&ed_pkcs8));
+            }
+            if saved_x.is_none() {
+                let _ = db.set_kv("device_x25519_hex", &hex::encode(x_seed));
+            }
+            let crypto = Arc::new(crypto_inner);
+
             let state = router::AppState::new(db, crypto);
             realtime::spawn_realtime_worker(app.handle().clone(), state.clone());
             let axum_router = router::build_router(state);
@@ -99,7 +122,7 @@ pub fn run() {
                 .initialization_script(include_str!("bridge.js"));
             #[cfg(desktop)]
             let builder = builder
-                .title("NerdMail — Post-Quantum Encrypted Mail")
+                .title("NerdMail")
                 .inner_size(1280.0, 840.0)
                 .min_inner_size(800.0, 600.0);
             builder.build()?;

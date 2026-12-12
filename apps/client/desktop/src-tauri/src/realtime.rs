@@ -115,6 +115,16 @@ fn handle_event(app: &AppHandle, state: &AppState, evt: RealtimeEvent) {
                     b.slot = s_created;
                 }
             }
+            if ns == "mail/meta" || ns == "mail/body" {
+                let app_clone = app.clone();
+                let state_clone = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let settings = state_clone.db.get_settings().unwrap_or_default();
+                    if crate::router::sync_remote_inbox(&state_clone, &settings).await {
+                        let _ = app_clone.emit("nm:realtime", serde_json::json!({ "type": "sync" }));
+                    }
+                });
+            }
             let _ = app.emit(
                 "nm:realtime",
                 serde_json::json!({ "type": "object", "ns": ns, "id": id, "slot": s_created }),
