@@ -85,6 +85,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/local/outbox/flush", post(flush_outbox))
         .route("/local/certs", get(get_certs).post(issue_cert))
         .route("/local/certs/{id}/revoke", post(revoke_cert))
+        .route("/local/ceremony", get(get_ceremony_view))
+        .route("/local/ceremony/issue", post(post_ceremony_issue))
         .route("/local/audit", get(get_audit))
         .route("/local/sync", post(post_sync))
         .route("/local/settings", get(get_settings).post(post_settings))
@@ -670,6 +672,41 @@ async fn revoke_cert(State(state): State<AppState>, Path(id): Path<String>) -> i
         }),
     )
         .into_response()
+}
+
+async fn get_ceremony_view(State(state): State<AppState>) -> impl IntoResponse {
+    let settings = resolve_effective_settings(state.db.get_settings().unwrap_or_default());
+    let slot = state.beacon.lock().unwrap().slot;
+    let default_window = crate::ceremony::align_device_window(slot, 30.0);
+    Json(serde_json::json!({
+        "mode": "native",
+        "slot": slot,
+        "defaultWindow": default_window,
+        "devicePubHex": hex::encode(state.crypto.device_pub_bytes()),
+        "serverUrl": settings.server_url,
+        "accountAddress": settings.account_address,
+    }))
+}
+
+async fn post_ceremony_issue(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    let params = parse_form_or_json(&headers, &body);
+    match crate::ceremony::execute_native_ceremony(&state, &params) {
+        Ok(outcome) => (
+            StatusCode::OK,
+            hx_trigger("nm:refresh"),
+            Json(serde_json::to_value(outcome).unwrap()),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "message": err })),
+        )
+            .into_response(),
+    }
 }
 
 async fn get_audit(State(state): State<AppState>) -> impl IntoResponse {

@@ -518,6 +518,80 @@ export function createSwApp(deps: SwAppDeps = {}) {
     return c.json<ActionFeedbackResponse>({ ok: true, message: `已吊销证书：${cert.label}`, severity: "warning", id });
   });
 
+  app.get("/ceremony", async (c) => {
+    const signer = await ready();
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
+    return c.json({
+      mode: "external-subdomain",
+      ceremonyUrl: "http://localhost:5175",
+      slot: beacon.slot,
+      devicePubHex: signer.pubHex,
+      serverUrl: settings.serverUrl,
+      accountAddress: settings.accountAddress,
+    });
+  });
+
+  app.post("/ceremony/import", async (c) => {
+    await ready();
+    const params = await readBodyParams(c.req.raw);
+    const raw = (params.bundleJson ?? "").trim();
+    try {
+      const bundle = JSON.parse(raw) as {
+        cert?: {
+          certIdHex?: string;
+          label?: string;
+          holderEdPubHex?: string;
+          notAfterSlot?: number;
+          preset?: string;
+        };
+        issuedSlot?: number;
+        ikPubHex?: string;
+        manifest?: { serverUrl?: string; accountAddress?: string };
+      };
+      if (!bundle.cert?.certIdHex) {
+        return c.json({ ok: false, message: "无效的仪式签发包 JSON" }, 400);
+      }
+      await db.certs.put({
+        certIdHex: bundle.cert.certIdHex,
+        label: bundle.cert.label ?? "Imported Device",
+        pubKeyHex: bundle.cert.holderEdPubHex ?? "",
+        permissions: [bundle.cert.preset ?? "full"],
+        issuedSlot: bundle.issuedSlot ?? beacon.slot,
+        notAfterSlot: bundle.cert.notAfterSlot ?? beacon.slot + 200_000,
+        status: "active",
+        isCurrentDevice: true,
+      });
+      const current = await getSettings(c.req.header("X-NM-System-Accent"));
+      if (bundle.manifest?.serverUrl || bundle.manifest?.accountAddress) {
+        await db.settings.put({
+          key: "settings",
+          value: {
+            ...current,
+            serverUrl: bundle.manifest.serverUrl || current.serverUrl,
+            accountAddress: bundle.manifest.accountAddress || current.accountAddress,
+          },
+        });
+      }
+      const nextSeq = (await db.auditLogs.count()) + 1;
+      await db.auditLogs.put({
+        seq: nextSeq,
+        kind: "ceremony_import",
+        slot: beacon.slot,
+        hashHex: bundle.cert.certIdHex.repeat(2).slice(0, 64),
+        signerHex: bundle.ikPubHex ?? "ceremony_ik",
+        summary: `从独立仪式源导入设备证书 ${bundle.cert.label ?? bundle.cert.certIdHex}`,
+      });
+      c.header("HX-Trigger", "nm:refresh");
+      return c.json({
+        ok: true,
+        message: `已导入仪式签发证书：${bundle.cert.label ?? bundle.cert.certIdHex}`,
+        certIdHex: bundle.cert.certIdHex,
+      });
+    } catch {
+      return c.json({ ok: false, message: "签发包 JSON 解析失败" }, 400);
+    }
+  });
+
   app.get("/audit", async (c) => {
     const signer = await ready();
     const settings = await getSettings();

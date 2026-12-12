@@ -1,3 +1,4 @@
+pub mod ceremony;
 pub mod db;
 pub mod mail;
 pub mod models;

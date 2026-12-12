@@ -168,6 +168,16 @@
             </mdui-list-item>
             <mdui-list-item
               rounded
+              icon="vpn_key"
+              hx-get="/local/ceremony"
+              hx-target="#detail-pane"
+              hx-swap="innerHTML"
+              nunjucks-template="ceremony"
+            >
+              登录仪式 (Ceremony)
+            </mdui-list-item>
+            <mdui-list-item
+              rounded
               icon="key"
               hx-get="/local/certs"
               hx-target="#detail-pane"
