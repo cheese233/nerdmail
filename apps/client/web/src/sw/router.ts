@@ -164,11 +164,24 @@ export function createSwApp(deps: SwAppDeps = {}) {
     return remoteFetch(`${baseUrl}${path}`, { method: "GET", headers: authHeaders });
   }
 
+  async function getDeletedMailIds(): Promise<Set<string>> {
+    const row = await db.kv.get("deleted_mail_ids");
+    const arr = Array.isArray(row?.value) ? (row.value as string[]) : [];
+    return new Set(arr);
+  }
+
+  async function markMailDeletedForever(id: string): Promise<void> {
+    const deleted = await getDeletedMailIds();
+    deleted.add(id);
+    await db.kv.put({ key: "deleted_mail_ids", value: Array.from(deleted) });
+  }
+
   async function syncRemoteInbox(settings: ClientSettings, signer: NmWebSigner): Promise<boolean> {
     if (settings.offlineMode) return false;
     const baseUrl = settings.serverUrl.replace(/\/$/, "");
     let added = false;
     try {
+      const deletedIds = await getDeletedMailIds();
       const listRes = await signedRemoteGet(baseUrl, "/api/list/mail%2Fmeta", signer, beacon.slot);
       if (!listRes.ok) return false;
       const listJson = (await listRes.json()) as {
@@ -189,6 +202,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
 
       for (const item of items) {
         const mailId = item.id;
+        if (deletedIds.has(mailId)) continue;
         if (await db.mails.get(mailId)) continue;
 
         const [metaRes, bodyRes] = await Promise.all([
@@ -551,12 +565,13 @@ export function createSwApp(deps: SwAppDeps = {}) {
     if (mail.folder === "trash") {
       await db.mails.delete(id);
       await searchIdx.deleteId(id);
+      await markMailDeletedForever(id);
     } else {
       const updated = { ...mail, folder: "trash" as const };
       await db.mails.put(updated);
       await searchIdx.upsert(updated);
     }
-    c.header("HX-Trigger", "nm:refresh");
+    c.header("HX-Trigger", "nm:refresh, nm:mail-deleted");
     return c.json<ActionFeedbackResponse>({
       ok: true,
       message: mail.folder === "trash" ? "已永久删除" : "已移入回收站",

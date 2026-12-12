@@ -25,6 +25,13 @@
     <!-- Declarative global keyboard shortcuts & silent auto-sync (0 hand-written JS) -->
     <div style="display:none" aria-hidden="true">
       <div
+        hx-get="/local/bootstrap"
+        hx-trigger="nm:mail-deleted from:body"
+        hx-target="#detail-pane"
+        hx-swap="innerHTML"
+        nunjucks-template="empty-detail"
+      ></div>
+      <div
         hx-post="/local/sync"
         hx-trigger="load, every 30s, visibilitychange[document.visibilityState=='visible'] from:document, online from:window, offline from:window"
         hx-swap="none"

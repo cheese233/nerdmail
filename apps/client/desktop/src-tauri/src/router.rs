@@ -338,6 +338,17 @@ async fn delete_mail(State(state): State<AppState>, Path(id): Path<String>) -> i
     };
     let msg = if mail.folder == "trash" {
         let _ = state.db.delete_mail(&id);
+        let mut deleted: Vec<String> = state
+            .db
+            .get_kv("deleted_mail_ids")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if !deleted.iter().any(|x| x == &id) {
+            deleted.push(id.clone());
+            if let Ok(json) = serde_json::to_string(&deleted) {
+                let _ = state.db.set_kv("deleted_mail_ids", &json);
+            }
+        }
         "已永久删除"
     } else {
         mail.folder = "trash".into();
@@ -346,7 +357,7 @@ async fn delete_mail(State(state): State<AppState>, Path(id): Path<String>) -> i
     };
     (
         StatusCode::OK,
-        hx_trigger("nm:refresh"),
+        hx_trigger("nm:refresh, nm:mail-deleted"),
         Json(ActionFeedbackResponse {
             ok: true,
             message: msg.into(),
@@ -804,11 +815,21 @@ pub async fn sync_remote_inbox(state: &AppState, settings: &ClientSettings) -> b
         return false;
     };
 
+    let deleted_ids: std::collections::HashSet<String> = state
+        .db
+        .get_kv("deleted_mail_ids")
+        .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let mut mkem_cache: HashMap<String, Vec<u8>> = HashMap::new();
     let mut added = false;
 
     for item in items {
         let Some(mail_id) = item.get("id").and_then(|v| v.as_str()) else { continue };
+        if deleted_ids.contains(mail_id) {
+            continue;
+        }
         if matches!(state.db.get_mail(mail_id), Ok(Some(_))) {
             continue;
         }
