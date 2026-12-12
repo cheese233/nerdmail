@@ -1,9 +1,31 @@
-import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import nunjucks from "nunjucks";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
   base: "/",
   plugins: [
+    {
+      // Precompile `src/templates/*.html?njk` at build/dev time -> zero `new Function` / `eval` at runtime (strict CSP)
+      name: "nerdmail-nunjucks-precompile",
+      enforce: "pre",
+      load(id) {
+        if (!id.endsWith(".html?njk")) return null;
+        const filePath = id.slice(0, -4);
+        const name = basename(filePath, ".html");
+        const src = readFileSync(filePath, "utf8");
+        const compiled = nunjucks.precompileString(src, {
+          name,
+          wrapper: ((templates: Array<{ template: string }>) =>
+            `export default (function() {\n${templates[0]?.template ?? "return {};"}\n})();`) as unknown as (
+            templates: { name: string; template: string },
+            opts: nunjucks.PrecompileOptions,
+          ) => string,
+        });
+        return compiled;
+      },
+    },
     {
       name: "nerdmail-ceremony-sw-dev",
       configureServer(server) {

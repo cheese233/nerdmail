@@ -7,20 +7,24 @@ import nunjucks from "nunjucks";
 
 (globalThis as unknown as { htmx: typeof htmx }).htmx = htmx;
 
-const env = new nunjucks.Environment(null, { autoescape: true });
-const rawTemplateModules = import.meta.glob<string>("./templates/*.html", {
-  query: "?raw",
+const precompiledModules = import.meta.glob<{ root: (...args: unknown[]) => void }>("./templates/*.html", {
+  query: "?njk",
   import: "default",
   eager: true,
 });
 
-const templates = new Map<string, string>();
-for (const [path, source] of Object.entries(rawTemplateModules)) {
+const precompiledMap: Record<string, { root: (...args: unknown[]) => void }> = {};
+for (const [path, mod] of Object.entries(precompiledModules)) {
   const match = path.match(/\/([^/]+)\.html$/);
   if (match?.[1]) {
-    templates.set(match[1], source);
+    precompiledMap[match[1]] = mod;
   }
 }
+
+const env = new nunjucks.Environment(
+  new nunjucks.PrecompiledLoader(precompiledMap as unknown as never[]),
+  { autoescape: true },
+);
 
 interface CeremonyHandoff {
   nonce: string;
@@ -86,9 +90,7 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
   const tplName =
     sourceEl.getAttribute("nunjucks-template") ??
     sourceEl.closest("[nunjucks-template]")?.getAttribute("nunjucks-template");
-  if (!tplName) return;
-  const source = templates.get(tplName);
-  if (!source) return;
+  if (!tplName || !precompiledMap[tplName]) return;
   const trimmed = (ctx.text ?? "").trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     const parsed = JSON.parse(trimmed) as { ok?: boolean; bundle?: unknown };
@@ -107,7 +109,7 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
       );
       setTimeout(() => window.close(), 350);
     }
-    ctx.text = env.renderString(source, parsed);
+    ctx.text = env.render(tplName, parsed);
   }
 });
 
