@@ -684,48 +684,60 @@ async fn get_audit(State(state): State<AppState>) -> impl IntoResponse {
     })
 }
 
-async fn post_sync(State(state): State<AppState>) -> impl IntoResponse {
+pub async fn run_silent_sync(state: &AppState) -> bool {
     let settings = state.db.get_settings().unwrap_or_default();
     if settings.offline_mode {
-        return (
-            HeaderMap::new(),
-            Json(ActionFeedbackResponse {
-                ok: true,
-                message: "当前为离线模式，跳过远端同步".into(),
-                severity: "info".into(),
-                id: None,
-            }),
-        );
+        return false;
     }
+    let mut changed = false;
     let url = format!("{}/health", settings.server_url.trim_end_matches('/'));
-    match state.http.get(&url).send().await {
-        Ok(resp) if resp.status().is_success() => {
+    if let Ok(resp) = state.http.get(&url).send().await {
+        if resp.status().is_success() {
             if let Ok(v) = resp.json::<serde_json::Value>().await {
                 if let Some(slot) = v.get("slot").and_then(|s| s.as_u64()) {
-                    state.beacon.lock().unwrap().slot = slot;
+                    let mut b = state.beacon.lock().unwrap();
+                    if slot != b.slot {
+                        b.slot = slot;
+                        changed = true;
+                    }
                 }
             }
-            let slot = state.beacon.lock().unwrap().slot;
-            (
-                hx_trigger("nm:refresh"),
-                Json(ActionFeedbackResponse {
-                    ok: true,
-                    message: format!("已同步远端 Worker (Slot #{slot})"),
-                    severity: "success".into(),
-                    id: None,
-                }),
-            )
+            // Silently flush queued offline outbox items when reachable
+            for (mut entry, raw_mime) in state.db.list_outbox().unwrap_or_default() {
+                if entry.status == "queued" || entry.status == "failed" {
+                    entry.attempts += 1;
+                    if try_deliver_remote(state, &entry, &raw_mime, &settings)
+                        .await
+                        .is_ok()
+                    {
+                        entry.status = "sent".into();
+                        entry.last_error = None;
+                        let _ = state.db.upsert_outbox(&entry, &raw_mime);
+                        changed = true;
+                    }
+                }
+            }
         }
-        _ => (
-            HeaderMap::new(),
-            Json(ActionFeedbackResponse {
-                ok: true,
-                message: "远端 Worker 未启动，继续使用本地加密 SQLite 缓存".into(),
-                severity: "info".into(),
-                id: None,
-            }),
-        ),
     }
+    changed
+}
+
+async fn post_sync(State(state): State<AppState>) -> impl IntoResponse {
+    let changed = run_silent_sync(&state).await;
+    let headers = if changed {
+        hx_trigger("nm:refresh")
+    } else {
+        HeaderMap::new()
+    };
+    (
+        headers,
+        Json(ActionFeedbackResponse {
+            ok: true,
+            message: "auto-sync".into(),
+            severity: "info".into(),
+            id: None,
+        }),
+    )
 }
 
 async fn get_settings(State(state): State<AppState>) -> impl IntoResponse {

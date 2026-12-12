@@ -19,14 +19,14 @@
       nunjucks-template="theme"
     ></div>
 
-    <!-- Declarative global keyboard shortcuts (0 hand-written JS) -->
+    <!-- Declarative global keyboard shortcuts & YouTube-style silent auto-sync (0 hand-written JS) -->
     <div style="display:none" aria-hidden="true">
-      <button
+      <div
         hx-post="/local/sync"
-        hx-trigger="keyup[key=='r' && !ctrlKey && !metaKey && !altKey && target.tagName!='INPUT' && target.tagName!='TEXTAREA' && target.tagName!='MDUI-TEXT-FIELD'] from:body"
-        hx-target="#toast-host"
-        nunjucks-template="toast"
-      ></button>
+        hx-trigger="load, visibilitychange[document.visibilityState=='visible'] from:document, online from:window"
+        hx-swap="none"
+        hx-indicator="#nm-sync-bar"
+      ></div>
       <button
         hx-get="/local/mail?folder=inbox"
         hx-trigger="keyup[key=='g' && !ctrlKey && !metaKey && !altKey && target.tagName!='INPUT' && target.tagName!='TEXTAREA' && target.tagName!='MDUI-TEXT-FIELD'] from:body"
@@ -51,6 +51,9 @@
     </div>
 
     <div class="nm-shell">
+      <!-- YouTube-style 2px hairline progress bar shown only while background sync is in flight -->
+      <mdui-linear-progress id="nm-sync-bar" class="nm-sync-bar"></mdui-linear-progress>
+
       <!-- Top App Bar -->
       <mdui-top-app-bar variant="small" scroll-behavior="elevate" class="nm-topbar">
         <label for="nm-drawer-toggle" class="nm-drawer-btn" title="切换导航抽屉" aria-label="切换导航抽屉">
@@ -73,13 +76,6 @@
           <mdui-chip loading>连接本地后端...</mdui-chip>
         </div>
 
-        <mdui-button-icon
-          icon="sync"
-          title="立即同步 (R)"
-          hx-post="/local/sync"
-          hx-target="#toast-host"
-          nunjucks-template="toast"
-        ></mdui-button-icon>
         <mdui-button-icon
           class="nm-topbar-desktop-action"
           icon="verified_user"
@@ -238,7 +234,6 @@
               <div class="nm-form-row nm-shortcuts-hint">
                 <span class="nm-kbd">C</span> 写信
                 <span class="nm-kbd">G</span> 收件箱
-                <span class="nm-kbd">R</span> 同步
                 <span class="nm-kbd">O</span> 离线队列
               </div>
             </div>

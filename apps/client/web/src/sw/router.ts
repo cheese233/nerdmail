@@ -526,33 +526,40 @@ export function createSwApp(deps: SwAppDeps = {}) {
   });
 
   app.post("/sync", async (c) => {
-    await ready();
-    const settings = await getSettings();
+    const signer = await ready();
+    const settings = await getSettings(c.req.header("X-NM-System-Accent"));
     if (settings.offlineMode) {
-      return c.json<ActionFeedbackResponse>({ ok: true, message: "当前为离线模式，跳过远端同步", severity: "info" });
+      return c.json<ActionFeedbackResponse>({ ok: true, message: "离线模式", severity: "info" });
     }
+    realtime.ensureConnected(settings.serverUrl, settings.offlineMode);
+    let changed = false;
     try {
       const res = await remoteFetch(`${settings.serverUrl.replace(/\/$/, "")}/health`);
       if (res.ok) {
         const health = (await res.json()) as { slot?: number };
-        if (typeof health.slot === "number") {
+        if (typeof health.slot === "number" && health.slot !== beacon.slot) {
           (beacon as { slot: number }).slot = health.slot;
+          changed = true;
         }
-        c.header("HX-Trigger", "nm:refresh");
-        return c.json<ActionFeedbackResponse>({
-          ok: true,
-          message: `已同步远端 Worker (Slot #${beacon.slot})`,
-          severity: "success",
-        });
+        // Silently flush queued offline outbox items when reachable
+        const pending = await db.outbox.where("status").anyOf("queued", "failed").toArray();
+        for (const item of pending) {
+          const mimeRow = await db.kv.get(`outbox_mime:${item.id}`);
+          const rawMime = typeof mimeRow?.value === "string" ? mimeRow.value : "";
+          const delivery = await tryDeliverOutboxEntry(item, rawMime, settings, signer);
+          if (delivery.delivered) {
+            await db.outbox.put({ ...item, attempts: item.attempts + 1, status: "sent", lastError: undefined });
+            changed = true;
+          }
+        }
       }
-      return c.json<ActionFeedbackResponse>({ ok: false, message: `远端返回 HTTP ${res.status}`, severity: "warning" });
     } catch {
-      return c.json<ActionFeedbackResponse>({
-        ok: true,
-        message: "远端 Worker 未启动，继续使用本地加密缓存",
-        severity: "info",
-      });
+      // Silent background sync: keep working offline without intrusive errors
     }
+    if (changed) {
+      c.header("HX-Trigger", "nm:refresh");
+    }
+    return c.json<ActionFeedbackResponse>({ ok: true, message: "auto-sync", severity: "info" });
   });
 
   app.get("/settings", async (c) => {
