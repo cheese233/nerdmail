@@ -556,7 +556,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
   });
 
   app.delete("/mail/:id", async (c) => {
-    await ready();
+    const signer = await ready();
     const id = c.req.param("id");
     const mail = await db.mails.get(id);
     if (!mail) {
@@ -566,6 +566,17 @@ export function createSwApp(deps: SwAppDeps = {}) {
       await db.mails.delete(id);
       await searchIdx.deleteId(id);
       await markMailDeletedForever(id);
+      const settings = await getSettings(c.req.header("X-NM-System-Accent"));
+      if (!settings.offlineMode) {
+        const baseUrl = settings.serverUrl.replace(/\/$/, "");
+        await Promise.allSettled(
+          ["meta", "body", "ev"].map(async (part) => {
+            const path = `/api/o/mail/${encodeURIComponent(id)}/${part}`;
+            const authHeaders = await signer.signHeaders("DELETE", path, new Uint8Array(0), beacon.slot);
+            await remoteFetch(`${baseUrl}${path}`, { method: "DELETE", headers: authHeaders });
+          }),
+        );
+      }
     } else {
       const updated = { ...mail, folder: "trash" as const };
       await db.mails.put(updated);

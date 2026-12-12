@@ -46,7 +46,7 @@ import type {
   OutboundQueueMessage,
   RealtimeHubPort,
 } from "../ports/index.ts";
-import { authenticateHttpRequest, canWriteNamespace } from "./auth.ts";
+import { authenticateHttpRequest, canDeleteNamespace, canWriteNamespace } from "./auth.ts";
 import { anchorToJson, fetchConsensusAnchor, proxyBeaconRequest } from "./beacon.ts";
 import { processInboundEmail, type InboundEmailMessage } from "./inbound.ts";
 import {
@@ -663,7 +663,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
       }
 
       if (method === "DELETE") {
-        if (!canWriteNamespace(caller, loc.key)) {
+        if (!canDeleteNamespace(caller, loc.key)) {
           return jsonResponse({ ok: false, err: "forbidden for namespace" }, 403);
         }
         await cfg.objectStore.delete(loc.key);

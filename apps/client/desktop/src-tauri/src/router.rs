@@ -349,6 +349,23 @@ async fn delete_mail(State(state): State<AppState>, Path(id): Path<String>) -> i
                 let _ = state.db.set_kv("deleted_mail_ids", &json);
             }
         }
+        let settings = state.db.get_settings().unwrap_or_default();
+        if !settings.offline_mode {
+            let base_url = settings.server_url.trim_end_matches('/');
+            let slot = state.beacon.lock().unwrap().slot;
+            for part in ["meta", "body", "ev"] {
+                let path = format!("/api/o/mail/{id}/{part}");
+                if let Ok((auth_h, sig_h)) = state.crypto.sign_request_headers("DELETE", &path, &[], slot) {
+                    let _ = state
+                        .http
+                        .delete(format!("{base_url}{path}"))
+                        .header("x-nm-auth", auth_h)
+                        .header("x-nm-sig", sig_h)
+                        .send()
+                        .await;
+                }
+            }
+        }
         "已永久删除"
     } else {
         mail.folder = "trash".into();
