@@ -867,7 +867,7 @@ pub async fn sync_remote_inbox(state: &AppState, settings: &ClientSettings) -> b
             starred: false,
             has_attachments: false,
             encrypted_nmc3: true,
-            dkim_status: "verified".into(),
+            dkim_status: "unverified".into(),
             hold_until_iso: None,
             html_safe,
             text_plain: parsed.text_plain,
@@ -875,17 +875,12 @@ pub async fn sync_remote_inbox(state: &AppState, settings: &ClientSettings) -> b
             attachments: vec![],
             verification: MailVerification {
                 nmc3_valid: true,
-                dkim_status: "verified".into(),
-                dkim_domain: parsed
-                    .from_address
-                    .split('@')
-                    .nth(1)
-                    .unwrap_or("nerdmail.local")
-                    .into(),
-                dkim_selector: "nm".into(),
+                dkim_status: "unverified".into(),
+                dkim_domain: String::new(),
+                dkim_selector: String::new(),
                 beacon_slot: s_created,
                 cert_id_hex: hex::encode(state.crypto.device_cert_id()),
-                summary: "已在本地解密并验证".into(),
+                summary: "已解密，尚未验证 DKIM 签名".into(),
             },
         };
         if state.db.upsert_mail(&mail).is_ok() {

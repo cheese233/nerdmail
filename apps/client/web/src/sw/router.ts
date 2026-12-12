@@ -233,10 +233,25 @@ export function createSwApp(deps: SwAppDeps = {}) {
           }
         }
 
+        let dkimStatus: MailDetail["dkimStatus"] = "unverified";
+        let dkimDomain = "";
+        let dkimSelector = "";
+
         if (bodyRes.ok) {
           try {
             const bodyWire = new Uint8Array(await bodyRes.arrayBuffer());
             const bodyPlain = await signer.openNmc3WithMkem(bodyWire, fetchMkem);
+            // Inspect raw RFC 5322 headers for DKIM-Signature (never fabricate "verified" without crypto check)
+            const headerText = new TextDecoder().decode(bodyPlain.subarray(0, Math.min(bodyPlain.length, 16384)));
+            const dkimMatch = /^dkim-signature:\s*([^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*)/im.exec(headerText);
+            if (dkimMatch?.[1]) {
+              const unfolded = dkimMatch[1].replace(/\r?\n[ \t]+/g, " ");
+              dkimDomain = /(?:^|;)\s*d=([^;\s]+)/i.exec(unfolded)?.[1] ?? "";
+              dkimSelector = /(?:^|;)\s*s=([^;\s]+)/i.exec(unfolded)?.[1] ?? "";
+              dkimStatus = "unverified";
+            } else {
+              dkimStatus = "unverified";
+            }
             const parsed = await parseRawMime(bodyPlain);
             subject = parsed.subject || subject;
             fromName = parsed.fromName || fromName;
@@ -282,18 +297,18 @@ export function createSwApp(deps: SwAppDeps = {}) {
           starred: false,
           hasAttachments: attachments.length > 0,
           encryptedNmc3: true,
-          dkimStatus: "verified",
+          dkimStatus,
           htmlSafe: htmlSafe || sanitizeEmailHtml(`<p>${textPlain.replace(/\n/g, "<br/>")}</p>`),
           textPlain,
           attachments,
           verification: {
             nmc3Valid: true,
-            dkimStatus: "verified",
-            dkimDomain: fromAddress.split("@")[1] ?? "nerdmail.local",
-            dkimSelector: "nm",
+            dkimStatus,
+            dkimDomain,
+            dkimSelector,
             beaconSlot: item.s_created || beacon.slot,
             certIdHex: Array.from(signer.certId, (b) => b.toString(16).padStart(2, "0")).join(""),
-            summary: "已在本地解密并验证",
+            summary: dkimSelector ? `发现 DKIM 签名 (${dkimDomain})，尚未验证` : "邮件未携带 DKIM 签名",
           },
         };
 

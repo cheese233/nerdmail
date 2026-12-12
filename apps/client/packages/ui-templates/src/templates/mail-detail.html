@@ -51,7 +51,7 @@
           </summary>
           <div class="nm-trust-panel">
             <div>端到端加密：{% if verification.nmc3Valid %}已保护{% else %}未验证{% endif %}</div>
-            <div>发件人签名：{% if verification.dkimStatus == 'verified' %}已通过 ({{ verification.dkimDomain }}){% else %}{{ verification.dkimStatus }}{% endif %}</div>
+            <div>发件人签名：{% if verification.dkimStatus == 'verified' %}已通过 ({{ verification.dkimDomain }}){% elif verification.dkimDomain %}未验证 ({{ verification.dkimDomain }}){% else %}未签名{% endif %}</div>
             <div>时间锚点：#{{ verification.beaconSlot }}</div>
           </div>
         </details>
