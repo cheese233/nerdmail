@@ -114,6 +114,11 @@ document.addEventListener("htmx:after:request", (evt: Event) => {
 
 // Apply MDUI v2 `setTheme` + `setColorScheme` whenever `#theme-slot` swaps;
 // `<nm-mail-frame>` observes `<html>` class/style mutations and auto-updates its sandboxed iframe.
-document.addEventListener("htmx:after:swap", () => {
+document.addEventListener("htmx:after:swap", (evt: Event) => {
   applyMduiThemeFromSlot();
+  const target = (evt as CustomEvent<{ ctx?: { target?: Element | null } }>).detail?.ctx?.target;
+  if (target?.id === "mail-list" || target?.id === "detail-pane") {
+    const toggle = document.getElementById("nm-drawer-toggle") as HTMLInputElement | null;
+    if (toggle) toggle.checked = false;
+  }
 });

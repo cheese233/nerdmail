@@ -52,7 +52,7 @@ export class NmMailFrameElement extends HTMLElement {
     const style = document.createElement("style");
     style.textContent = `
       :host { display: block; width: 100%; }
-      iframe { width: 100%; min-height: 420px; border: 0; border-radius: 8px; background: transparent; display: block; }
+      iframe { width: 100%; min-height: clamp(280px, 55dvh, 520px); border: 0; border-radius: 8px; background: transparent; display: block; }
     `;
     this.iframe = document.createElement("iframe");
     this.iframe.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");

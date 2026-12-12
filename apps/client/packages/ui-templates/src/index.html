@@ -2,11 +2,14 @@
 <html lang="zh-CN" class="mdui-theme-auto">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>NerdMail — Post-Quantum Encrypted Mail</title>
     <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons" />
   </head>
   <body>
+    <!-- Zero-JS responsive drawer state toggle (used on < 1200px viewports) -->
+    <input type="checkbox" id="nm-drawer-toggle" class="nm-drawer-toggle" aria-hidden="true" />
+
     <!-- Dynamic theme & accent color slot (rendered by templates/theme.html) -->
     <div
       id="theme-slot"
@@ -49,15 +52,19 @@
 
     <div class="nm-shell">
       <!-- Top App Bar -->
-      <mdui-top-app-bar variant="small" scroll-behavior="elevate">
-        <mdui-top-app-bar-title>
+      <mdui-top-app-bar variant="small" scroll-behavior="elevate" class="nm-topbar">
+        <label for="nm-drawer-toggle" class="nm-drawer-btn" title="切换导航抽屉" aria-label="切换导航抽屉">
+          <mdui-icon name="menu"></mdui-icon>
+        </label>
+
+        <mdui-top-app-bar-title class="nm-brand-title">
           <strong>NerdMail</strong>
-          <span style="font-size:12px;opacity:.7;margin-left:8px">NMCA v3 · mMLKEM768</span>
+          <span class="nm-brand-sub">NMCA v3 · mMLKEM768</span>
         </mdui-top-app-bar-title>
 
         <div
           id="status-bar"
-          style="display:flex;align-items:center;gap:8px;margin-right:8px"
+          class="nm-status-bar"
           hx-get="/local/bootstrap"
           hx-trigger="load, every 15s, nm:refresh from:body"
           hx-swap="innerMorph"
@@ -74,6 +81,7 @@
           nunjucks-template="toast"
         ></mdui-button-icon>
         <mdui-button-icon
+          class="nm-topbar-desktop-action"
           icon="verified_user"
           title="Beacon 与日志审计"
           hx-get="/local/audit"
@@ -82,6 +90,7 @@
           nunjucks-template="audit"
         ></mdui-button-icon>
         <mdui-button-icon
+          class="nm-topbar-desktop-action"
           icon="devices"
           title="多设备证书管理"
           hx-get="/local/certs"
@@ -99,10 +108,20 @@
         ></mdui-button-icon>
       </mdui-top-app-bar>
 
-      <!-- Main 3-Column Workspace -->
+      <!-- Main Responsive Workspace -->
       <div class="nm-main">
-        <!-- Sidebar: Compose + Folders + Security Views -->
+        <!-- Drawer backdrop for < 1200px -->
+        <label for="nm-drawer-toggle" class="nm-drawer-backdrop" aria-hidden="true"></label>
+
+        <!-- Sidebar / Slide-over Drawer -->
         <aside class="nm-sidebar">
+          <div class="nm-sidebar-mobile-head">
+            <strong>NerdMail</strong>
+            <label for="nm-drawer-toggle" class="nm-drawer-btn" title="关闭抽屉" aria-label="关闭抽屉">
+              <mdui-icon name="close"></mdui-icon>
+            </label>
+          </div>
+
           <mdui-button
             variant="filled"
             icon="edit"
@@ -198,21 +217,33 @@
         </section>
 
         <!-- Right Pane: Detail / Compose / Outbox / Certs / Audit / Settings -->
-        <main id="detail-pane" class="nm-detail-pane">
-          <div class="nm-empty">
-            <mdui-icon name="mark_email_unread" style="font-size:48px"></mdui-icon>
-            <h3 style="margin:0">选择一封邮件开始阅读</h3>
-            <p style="margin:0;max-width:420px">
-              所有 NMC3/mMLKEM768 解密、DKIM 验签与 Ethereum Beacon 轻客户端校验均在本地后端（Service Worker 或 Tauri Rust）完成。
-            </p>
-            <div class="nm-form-row">
-              <span class="nm-kbd">C</span> 写信
-              <span class="nm-kbd">G</span> 收件箱
-              <span class="nm-kbd">R</span> 同步
-              <span class="nm-kbd">O</span> 离线队列
-            </div>
+        <section class="nm-detail-shell">
+          <div class="nm-mobile-detail-bar">
+            <mdui-button
+              variant="text"
+              icon="arrow_back"
+              hx-get="/local/bootstrap"
+              hx-target="#detail-pane"
+              hx-swap="innerHTML"
+              nunjucks-template="empty-detail"
+            >返回邮件列表</mdui-button>
           </div>
-        </main>
+          <main id="detail-pane" class="nm-detail-pane">
+            <div class="nm-empty">
+              <mdui-icon name="mark_email_unread" style="font-size:48px"></mdui-icon>
+              <h3 style="margin:0">选择一封邮件开始阅读</h3>
+              <p style="margin:0;max-width:420px">
+                所有 NMC3/mMLKEM768 解密、DKIM 验签与 Ethereum Beacon 轻客户端校验均在本地后端（Service Worker 或 Tauri Rust）完成。
+              </p>
+              <div class="nm-form-row nm-shortcuts-hint">
+                <span class="nm-kbd">C</span> 写信
+                <span class="nm-kbd">G</span> 收件箱
+                <span class="nm-kbd">R</span> 同步
+                <span class="nm-kbd">O</span> 离线队列
+              </div>
+            </div>
+          </main>
+        </section>
       </div>
     </div>
 

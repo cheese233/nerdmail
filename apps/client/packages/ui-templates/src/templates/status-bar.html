@@ -1,7 +1,7 @@
-<mdui-chip icon="{% if backend == 'tauri' %}desktop_windows{% else %}public{% endif %}">
-  {% if backend == 'tauri' %}Tauri Rust (Axum + AOT){% else %}Browser SW (Hono){% endif %}
+<mdui-chip class="nm-status-chip-primary" icon="{% if backend == 'tauri' %}desktop_windows{% else %}public{% endif %}">
+  {% if backend == 'tauri' %}Tauri Rust{% else %}Browser SW{% endif %}
 </mdui-chip>
-<mdui-chip icon="schedule">
+<mdui-chip class="nm-status-chip-secondary" icon="schedule">
   Slot #{{ beacon.slot }}
 </mdui-chip>
 {% if outboxPending > 0 %}

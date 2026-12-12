@@ -2,7 +2,8 @@
   <h2 style="margin:0 0 8px">多设备证书管理 (R1–R11)</h2>
   <div class="nm-mono" style="margin-bottom:16px;opacity:.8">Root IK: {{ rootIkPubHex }}</div>
 
-  <table class="nm-table" style="margin-bottom:20px">
+  <div class="nm-table-wrap" style="margin-bottom:20px">
+  <table class="nm-table">
     <thead>
       <tr>
         <th>设备标签</th>
@@ -39,6 +40,7 @@
       {% endfor %}
     </tbody>
   </table>
+  </div>
 
   <mdui-divider></mdui-divider>
   <h3 style="margin:16px 0 12px">签发新设备证书</h3>

@@ -1,6 +1,6 @@
 :root {
-  --nm-sidebar-width: 268px;
-  --nm-list-width: 380px;
+  --nm-sidebar-width: clamp(232px, 18vw, 276px);
+  --nm-list-width: clamp(320px, 28vw, 420px);
 }
 
 * {
@@ -15,20 +15,86 @@ body {
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
   background-color: rgb(var(--mdui-color-surface));
   color: rgb(var(--mdui-color-on-surface));
+  overflow: hidden;
+}
+
+.nm-drawer-toggle {
+  position: fixed;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .nm-shell {
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+
+.nm-topbar {
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.nm-brand-title {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nm-brand-sub {
+  font-size: 12px;
+  opacity: 0.7;
+  margin-left: 8px;
+}
+
+.nm-status-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 4px;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.nm-drawer-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  cursor: pointer;
+  color: rgb(var(--mdui-color-on-surface));
+  flex-shrink: 0;
+  transition: background-color 0.15s ease;
+}
+
+.nm-drawer-btn:hover {
+  background-color: rgba(var(--mdui-color-on-surface), 0.08);
+}
+
+.nm-drawer-backdrop {
+  display: none;
+}
+
+.nm-sidebar-mobile-head {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 4px 8px;
 }
 
 .nm-main {
   flex: 1;
   display: grid;
-  grid-template-columns: var(--nm-sidebar-width) var(--nm-list-width) 1fr;
+  grid-template-columns: var(--nm-sidebar-width) var(--nm-list-width) minmax(0, 1fr);
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
+  position: relative;
 }
 
 .nm-sidebar {
@@ -38,6 +104,7 @@ body {
   flex-direction: column;
   gap: 8px;
   overflow-y: auto;
+  min-height: 0;
   background-color: rgb(var(--mdui-color-surface-container-low));
 }
 
@@ -46,6 +113,7 @@ body {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   background-color: rgb(var(--mdui-color-surface));
 }
 
@@ -55,18 +123,38 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .nm-list-scroll {
   flex: 1;
   overflow-y: auto;
+  min-height: 0;
+}
+
+.nm-detail-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background-color: rgb(var(--mdui-color-surface-container-lowest));
+}
+
+.nm-mobile-detail-bar {
+  display: none;
+  align-items: center;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgb(var(--mdui-color-outline-variant));
+  background-color: rgb(var(--mdui-color-surface-container-low));
+  flex-shrink: 0;
 }
 
 .nm-detail-pane {
-  padding: 20px 24px;
+  flex: 1;
+  padding: clamp(12px, 2vw, 24px);
   overflow-y: auto;
   min-height: 0;
-  background-color: rgb(var(--mdui-color-surface-container-lowest));
+  min-width: 0;
 }
 
 .nm-mail-row-unread {
@@ -77,6 +165,7 @@ body {
 .nm-row-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 12px;
   color: rgb(var(--mdui-color-on-surface-variant));
@@ -95,25 +184,19 @@ body {
   word-break: break-word;
 }
 
-.nm-mail-frame {
-  width: 100%;
-  min-height: 420px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-}
-
 .nm-mail-body pre {
   white-space: pre-wrap;
   background: rgb(var(--mdui-color-surface-container));
   padding: 12px;
   border-radius: 10px;
+  overflow-x: auto;
 }
 
 .nm-section-card {
-  padding: 20px;
+  padding: clamp(14px, 2vw, 20px);
   margin-bottom: 16px;
   width: 100%;
+  min-width: 0;
 }
 
 .nm-form-grid {
@@ -135,7 +218,8 @@ body {
   align-items: center;
   justify-content: center;
   text-align: center;
-  min-height: 320px;
+  min-height: min(320px, 50dvh);
+  padding: 16px;
   gap: 12px;
   color: rgb(var(--mdui-color-on-surface-variant));
 }
@@ -146,8 +230,15 @@ body {
   word-break: break-all;
 }
 
+.nm-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .nm-table {
   width: 100%;
+  min-width: 520px;
   border-collapse: collapse;
   font-size: 13px;
 }
@@ -170,27 +261,102 @@ body {
 
 .nm-toast-host {
   position: fixed;
-  right: 20px;
-  bottom: 20px;
+  right: 16px;
+  bottom: 16px;
   z-index: 9999;
 }
 
-@media (max-width: 1024px) {
-  .nm-main {
-    grid-template-columns: 220px 1fr;
+/* ==================== Medium / Tablet (840px - 1199px) ==================== */
+/* Sidebar becomes a smooth slide-over drawer; workspace stays a crisp 2-column split */
+@media (max-width: 1199px) {
+  .nm-drawer-btn {
+    display: inline-flex;
   }
-  .nm-detail-pane {
-    grid-column: 1 / -1;
-    border-top: 1px solid rgb(var(--mdui-color-outline-variant));
+
+  .nm-sidebar-mobile-head {
+    display: flex;
+  }
+
+  .nm-main {
+    grid-template-columns: clamp(290px, 38vw, 380px) minmax(0, 1fr);
+  }
+
+  .nm-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(300px, 84vw);
+    z-index: 1200;
+    transform: translateX(-104%);
+    transition: transform 0.22s cubic-bezier(0.2, 0, 0, 1);
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.24);
+  }
+
+  .nm-drawer-toggle:checked ~ .nm-shell .nm-sidebar {
+    transform: translateX(0);
+  }
+
+  .nm-drawer-toggle:checked ~ .nm-shell .nm-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 1100;
+    background: rgba(0, 0, 0, 0.42);
   }
 }
 
-@media (max-width: 720px) {
-  .nm-main {
-    grid-template-columns: 1fr;
+/* Hide secondary status chips before topbar gets crowded */
+@media (max-width: 960px) {
+  .nm-status-chip-secondary {
+    display: none;
   }
-  .nm-sidebar {
+}
+
+/* ==================== Compact / Mobile (< 840px) ==================== */
+/* Single-pane Master <-> Detail driven purely by CSS :has() */
+@media (max-width: 839px) {
+  .nm-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .nm-list-pane {
     border-right: none;
-    border-bottom: 1px solid rgb(var(--mdui-color-outline-variant));
+  }
+
+  .nm-detail-shell {
+    display: none;
+  }
+
+  /* Automatically switch to full-screen detail view whenever a card is rendered into #detail-pane */
+  body:has(#detail-pane .nm-section-card) .nm-list-pane {
+    display: none;
+  }
+
+  body:has(#detail-pane .nm-section-card) .nm-detail-shell {
+    display: flex;
+  }
+
+  body:has(#detail-pane .nm-section-card) .nm-mobile-detail-bar {
+    display: flex;
+  }
+
+  .nm-kbd,
+  .nm-shortcuts-hint,
+  .nm-topbar-desktop-action {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .nm-brand-sub,
+  .nm-status-chip-primary {
+    display: none;
+  }
+
+  .nm-toast-host {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
   }
 }
