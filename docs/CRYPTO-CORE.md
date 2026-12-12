@@ -222,7 +222,7 @@ H(type, obj)        := SHA-256(CBOR(["nm/v3/h/" ‖ type, obj]))
 ```
 
 - info 一律用 CBOR 数组编码，消除变长字段拼接的歧义。
-- 签名类型标签：`manifest`、`log`、`cert`、`grant`、`nmc`、`release`、`ingest`、`req`、`relay`。
+- 签名类型标签：`manifest`、`log`、`cert`、`grant`、`nmc`、`release`、`ingest-cp`、`req`、`relay`。
 - 符号：`RS` = Root Seed，`anchor_root` = 信标区块根，`Rt` = Merkle 右子节点。
 
 ### 3.3 NMCA v3 原语 ABI
@@ -789,7 +789,7 @@ NP       = KDF-Expand(PRK, "nmc/nonce",  suite, ctx, obj_id; L = 7)
 commit   = HMAC-SHA256(K_commit, CBOR(header \ {7}))
 AAD      = SHA-256(CBOR(header))
 nonce_i  = NP ‖ u32be(i) ‖ (i == last ? 0x01 : 0x00)
-mkem wrap = AES-256-GCM(KDF(ss_i, "mkem/wrap", ctx, obj_id), 0^12, AAD, DEK)    # ss_i 来自 §3.7.2
+mkem wrap = AES-256-GCM(KDF(ss_i, "mkem/wrap", grp_id, ctx, obj_id), 0^12, AAD, DEK)    # ss_i 来自 §3.7.2，与 §3.7.3 一致
 ```
 
 明文先按 Padmé 填充到长度档位。
@@ -857,7 +857,7 @@ ev 作为 mail/{id}/ev 的明文，NMC trailer 由 ingest 证书签名，签名�
 leaf = H("ingest-leaf", [obj_id, ctx, digest, s_created])
 每 2^6 slot 一个检查点：
   cp_n = { ingest_cert, n, prev: H(cp_{n−1}), s_from, s_to, root: MTH(本区间 leaf), anchor: REST head }
-  SIG(ingest_sk, "ingest", cp_n) → 日志条目 ingest_cp
+  SIG(ingest_sk, "ingest-cp", cp_n) → 日志条目 ingest_cp
 设备每次同步：
   验证新检查点链与自己可解密对象的包含证明
   写 countersign { cp_hash, s_dev, root_dev }，s_dev / root_dev 取自设备自己的 LC，SIG(holder, "log")

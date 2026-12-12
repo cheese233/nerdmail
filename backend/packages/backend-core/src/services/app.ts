@@ -1,4 +1,5 @@
 import {
+  allowedLogSigners,
   asArray,
   asBytes,
   asMap,
@@ -22,21 +23,26 @@ import {
   encodeCbor,
   equalBytes,
   grantHash,
+  grantSigInput,
   hexDecode,
   hexEncode,
   logEntryHash,
   logSigInput,
   manifestSigInput,
+  paddedFrameLen,
   padmeFrame,
   parseNmc3Envelope,
   requireExactKeys,
+  sigInput,
   slotAt,
   verifySubCert,
+  type LogSignerKind,
   type NmCrypto,
   type Nmc3RecipientEntry,
 } from "@nerdmail/nmproto";
 import type {
   CachePort,
+  CertRecord,
   ClockPort,
   CoordinatorPort,
   JobQueuePort,
@@ -46,7 +52,7 @@ import type {
   OutboundQueueMessage,
   RealtimeHubPort,
 } from "../ports/index.ts";
-import { authenticateHttpRequest, canWriteNamespace } from "./auth.ts";
+import { authenticateHttpRequest, canReadNamespace, canWriteNamespace, type AuthenticatedCaller } from "./auth.ts";
 import { anchorToJson, fetchConsensusAnchor, proxyBeaconRequest } from "./beacon.ts";
 import { processInboundEmail, type InboundEmailMessage } from "./inbound.ts";
 import {
@@ -121,15 +127,41 @@ function extractObjectLocation(objectPath: string): { key: string; ns: string; i
   return { key: clean, ns: parts[0]!, id: parts.slice(1).join("/") };
 }
 
-const CORS_HEADERS: Record<string, string> = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-methods": "GET, PUT, POST, DELETE, OPTIONS",
-  "access-control-allow-headers": "Content-Type, X-NM-Auth, X-NM-Sig",
+const SECURITY_HEADERS: Record<string, string> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
 };
 
-function withCors(res: Response): Response {
+function resolveCorsOrigin(request: Request, allowedDomains: readonly string[]): string | null {
+  const origin = request.headers.get("origin");
+  if (!origin) return null;
+  try {
+    const u = new URL(origin);
+    if (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]") {
+      return origin;
+    }
+    for (const d of allowedDomains) {
+      if (u.hostname === d || u.hostname.endsWith(`.${d}`)) {
+        return origin;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function withCors(res: Response, request: Request, allowedDomains: readonly string[]): Response {
   const headers = new Headers(res.headers);
-  for (const [k, v] of Object.entries(CORS_HEADERS)) {
+  const allowedOrigin = resolveCorsOrigin(request, allowedDomains);
+  if (allowedOrigin) {
+    headers.set("access-control-allow-origin", allowedOrigin);
+    headers.set("vary", "Origin");
+  }
+  headers.set("access-control-allow-methods", "GET, PUT, POST, DELETE, OPTIONS");
+  headers.set("access-control-allow-headers", "Content-Type, X-NM-Auth, X-NM-Sig");
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
     if (!headers.has(k)) headers.set(k, v);
   }
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
@@ -141,7 +173,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
     const path = url.pathname;
     const method = request.method.toUpperCase();
     if (method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
+      return withCors(new Response(null, { status: 204 }), request, cfg.allowedDomains);
     }
     const nowUnix = cfg.clock.nowUnixSec();
     const workerSlot = slotAt(nowUnix);
@@ -279,6 +311,32 @@ export function createBackendApp(cfg: BackendAppConfig) {
         return jsonResponse({ ok: false, err: "manifest signature verification failed" }, 401);
       }
 
+      // §6.3 / §16.1 Validate embedded ceremony device certs & not_after_slot before storing manifest
+      for (const c of base.certs) {
+        if (c.role !== "device") {
+          return jsonResponse({ ok: false, err: "manifest certs must have role=device" }, 400);
+        }
+        if (!equalBytes(c.parent, base.ik_pub)) {
+          return jsonResponse({ ok: false, err: "manifest cert parent != ik_pub" }, 400);
+        }
+        if (c.k !== 11 || c.w_first > c.w_last) {
+          return jsonResponse({ ok: false, err: "invalid device cert window range" }, 400);
+        }
+        const cStart = certStartSlot(c);
+        const cNotAfter = certNotAfterSlot(c);
+        if (cNotAfter - cStart > 262144) {
+          return jsonResponse({ ok: false, err: "device cert lifetime exceeds MAX_DEV" }, 400);
+        }
+        if (cNotAfter > base.not_after_slot) {
+          return jsonResponse({ ok: false, err: "device cert not_after exceeds manifest not_after_slot" }, 400);
+        }
+      }
+      for (const g of base.grants) {
+        if (g.not_after > base.not_after_slot) {
+          return jsonResponse({ ok: false, err: "manifest grant not_after exceeds manifest not_after_slot" }, 400);
+        }
+      }
+
       const stored = await cfg.coordinator.putManifest({
         manifestBytes,
         signature,
@@ -299,7 +357,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
           certIdHex: hexEncode(cId),
           role: c.role,
           certBytes: cBytes,
-          signature: new Uint8Array(64),
+          signature,
           startSlot: certStartSlot(c),
           notAfterSlot: certNotAfterSlot(c),
           revoked: false,
@@ -313,7 +371,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
         await cfg.metadata.upsertGrant({
           grantHashHex: hexEncode(gh),
           grantBytes: gBytes,
-          signature: new Uint8Array(64),
+          signature,
           issuerHex: hexEncode(g.issuer),
           notAfterSlot: g.not_after,
           revoked: false,
@@ -327,6 +385,9 @@ export function createBackendApp(cfg: BackendAppConfig) {
     // §14.1 List objects in namespace
     if (method === "GET" && path.startsWith("/api/list/")) {
       const ns = decodeURIComponent(path.slice("/api/list/".length));
+      if (!canReadNamespace(caller, ns)) {
+        return jsonResponse({ ok: false, err: "forbidden for namespace" }, 403);
+      }
       const after = url.searchParams.get("after");
       const limit = Math.min(200, Math.max(1, Number.parseInt(url.searchParams.get("limit") ?? "50", 10) || 50));
       const page = await cfg.metadata.listObjects(ns, after, limit);
@@ -396,96 +457,253 @@ export function createBackendApp(cfg: BackendAppConfig) {
           return jsonResponse({ ok: false, err: "log entry signature verification failed" }, 401);
         }
 
-        // Apply state side effects for cert_add, cert_revoke, cert_retire, grant_add, grant_revoke, dkim_state
-        const bodyCbor = decodeCbor(entry.body);
-        if (entry.type === "cert_add") {
-          const bm = asMap(bodyCbor, "cert_add");
-          requireExactKeys(bm, ["cert", "sig"], [], "cert_add");
-          const cBytes = asBytes(bm.get("cert") ?? null, "cert_add.cert");
-          const cSig = asBytes(bm.get("sig") ?? null, "cert_add.sig");
-          const cert = decodeCert(cBytes);
+        // §16.2 Enforce allowedLogSigners and validate entry body BEFORE appending log or mutating D1
+        const allowedKinds = new Set<LogSignerKind>(allowedLogSigners(entry.type));
+        let bodyCbor;
+        try {
+          bodyCbor = decodeCbor(entry.body);
+        } catch (e) {
+          return jsonResponse({ ok: false, err: `invalid log body CBOR: ${(e as Error).message}` }, 400);
+        }
 
-          const manifestRec = await cfg.coordinator.getManifest();
-          const ikPub = manifestRec
-            ? decodeManifestBase(manifestRec.manifestBytes).ik_pub
-            : caller.auth.cert;
-          let parentArg: { cert: ReturnType<typeof decodeCert>; certBytes: Uint8Array } | undefined;
-          if (cert.role !== "device") {
-            const pRec = await cfg.metadata.getCertById(hexEncode(cert.parent));
-            if (!pRec) return jsonResponse({ ok: false, err: "parent cert not found" }, 400);
-            parentArg = { cert: decodeCert(pRec.certBytes), certBytes: pRec.certBytes };
+        const isAncestorOfCert = async (targetCert: CertRecord): Promise<boolean> => {
+          if (caller.isRootIk) return true;
+          if (!caller.certRecord) return false;
+          const callerHash = caller.certRecord.certHashHex;
+          const callerId = caller.certRecord.certIdHex;
+          const seen = new Set<string>([targetCert.certHashHex]);
+          let curParent = targetCert.parentHex;
+          while (curParent) {
+            if (curParent === callerHash || curParent === callerId) return true;
+            const parentRec =
+              (await cfg.metadata.getCertByHash(curParent)) ??
+              (await cfg.metadata.getCertById(curParent));
+            if (!parentRec || seen.has(parentRec.certHashHex)) break;
+            seen.add(parentRec.certHashHex);
+            curParent = parentRec.parentHex;
           }
-          let grantArg: { grant: ReturnType<typeof decodeGrant>; grantBytes: Uint8Array } | undefined;
-          if (cert.role === "agent" && cert.grant) {
-            const gRec = await cfg.metadata.getGrant(hexEncode(cert.grant));
-            if (!gRec) return jsonResponse({ ok: false, err: "grant not found" }, 400);
-            grantArg = { grant: decodeGrant(gRec.grantBytes), grantBytes: gRec.grantBytes };
-          }
+          return false;
+        };
 
-          const check = await verifySubCert(cfg.crypto, {
-            cert,
-            certBytes: cBytes,
-            signature: cSig,
-            ikPub,
-            parent: parentArg,
-            grant: grantArg,
-            firstSeenSlot: workerSlot,
-          });
-          if (!check.ok) {
-            return jsonResponse({ ok: false, err: check.error }, 400);
-          }
+        let applySideEffects: () => Promise<void> = async () => {};
 
-          const cHash = await certHash(cfg.crypto, cBytes);
-          const cId = await certId(cfg.crypto, cBytes);
-          await cfg.metadata.upsertCert({
-            certHashHex: hexEncode(cHash),
-            certIdHex: hexEncode(cId),
-            role: cert.role,
-            certBytes: cBytes,
-            signature: cSig,
-            startSlot: certStartSlot(cert),
-            notAfterSlot: certNotAfterSlot(cert),
-            revoked: false,
-            parentHex: hexEncode(cert.parent),
-            grantHashHex: cert.grant ? hexEncode(cert.grant) : null,
-          });
+        try {
+          if (entry.type === "cert_add") {
+            const bm = asMap(bodyCbor, "cert_add");
+            requireExactKeys(bm, ["cert", "sig"], [], "cert_add");
+            const cBytes = asBytes(bm.get("cert") ?? null, "cert_add.cert");
+            const cSig = asBytes(bm.get("sig") ?? null, "cert_add.sig");
+            const cert = decodeCert(cBytes);
 
-          if (cert.role === "ingest") {
-            await cfg.coordinator.setActiveIngestCert(cId);
+            if (cert.role === "device") {
+              if (!allowedKinds.has("ceremony") || !caller.isRootIk) {
+                return jsonResponse({ ok: false, err: "forbidden: device cert_add requires ceremony Root IK" }, 403);
+              }
+            } else {
+              const parentHex = hexEncode(cert.parent);
+              const isParent =
+                !caller.isRootIk &&
+                caller.certRecord !== null &&
+                (caller.certRecord.certHashHex === parentHex ||
+                  caller.certRecord.certIdHex === parentHex);
+              if (!allowedKinds.has("parent") || !isParent) {
+                return jsonResponse({ ok: false, err: "forbidden: cert_add signer must be parent cert" }, 403);
+              }
+            }
+
+            const manifestRec = await cfg.coordinator.getManifest();
+            const ikPub = manifestRec
+              ? decodeManifestBase(manifestRec.manifestBytes).ik_pub
+              : caller.auth.cert;
+            let parentArg: { cert: ReturnType<typeof decodeCert>; certBytes: Uint8Array } | undefined;
+            if (cert.role !== "device") {
+              const pHex = hexEncode(cert.parent);
+              const pRec =
+                (await cfg.metadata.getCertByHash(pHex)) ?? (await cfg.metadata.getCertById(pHex));
+              if (!pRec) return jsonResponse({ ok: false, err: "parent cert not found" }, 400);
+              parentArg = { cert: decodeCert(pRec.certBytes), certBytes: pRec.certBytes };
+            }
+            let grantArg: { grant: ReturnType<typeof decodeGrant>; grantBytes: Uint8Array } | undefined;
+            if (cert.role === "agent" && cert.grant) {
+              const gRec = await cfg.metadata.getGrant(hexEncode(cert.grant));
+              if (!gRec) return jsonResponse({ ok: false, err: "grant not found" }, 400);
+              grantArg = { grant: decodeGrant(gRec.grantBytes), grantBytes: gRec.grantBytes };
+            }
+
+            const check = await verifySubCert(cfg.crypto, {
+              cert,
+              certBytes: cBytes,
+              signature: cSig,
+              ikPub,
+              parent: parentArg,
+              grant: grantArg,
+              firstSeenSlot: workerSlot,
+            });
+            if (!check.ok) {
+              return jsonResponse({ ok: false, err: check.error }, 400);
+            }
+
+            const cHash = await certHash(cfg.crypto, cBytes);
+            const cId = await certId(cfg.crypto, cBytes);
+            applySideEffects = async () => {
+              await cfg.metadata.upsertCert({
+                certHashHex: hexEncode(cHash),
+                certIdHex: hexEncode(cId),
+                role: cert.role,
+                certBytes: cBytes,
+                signature: cSig,
+                startSlot: certStartSlot(cert),
+                notAfterSlot: certNotAfterSlot(cert),
+                revoked: false,
+                parentHex: hexEncode(cert.parent),
+                grantHashHex: cert.grant ? hexEncode(cert.grant) : null,
+              });
+              if (cert.role === "ingest") {
+                await cfg.coordinator.setActiveIngestCert(cId);
+              }
+            };
+          } else if (entry.type === "cert_revoke") {
+            const bm = asMap(bodyCbor, "cert_revoke");
+            const targetHash = hexEncode(asBytes(bm.get("cert_hash") ?? null, "cert_hash"));
+            const targetCert = await cfg.metadata.getCertByHash(targetHash);
+            if (!targetCert) {
+              return jsonResponse({ ok: false, err: "target cert not found" }, 404);
+            }
+            const isAnc = await isAncestorOfCert(targetCert);
+            if (!allowedKinds.has("ancestor") || !isAnc) {
+              return jsonResponse({ ok: false, err: "forbidden: cert_revoke requires ancestor" }, 403);
+            }
+            applySideEffects = async () => {
+              await cfg.metadata.markCertRevoked(targetHash);
+            };
+          } else if (entry.type === "cert_retire") {
+            const bm = asMap(bodyCbor, "cert_retire");
+            const targetHash = hexEncode(asBytes(bm.get("cert_hash") ?? null, "cert_hash"));
+            const isSelf =
+              !caller.isRootIk &&
+              caller.certRecord !== null &&
+              caller.certRecord.certHashHex === targetHash;
+            if (!allowedKinds.has("self") || !isSelf) {
+              return jsonResponse({ ok: false, err: "forbidden: cert_retire must be self-signed" }, 403);
+            }
+            applySideEffects = async () => {
+              await cfg.metadata.markCertRevoked(targetHash);
+            };
+          } else if (entry.type === "grant_add") {
+            const bm = asMap(bodyCbor, "grant_add");
+            requireExactKeys(bm, ["grant", "sig"], [], "grant_add");
+            const gBytes = asBytes(bm.get("grant") ?? null, "grant_add.grant");
+            const gSig = asBytes(bm.get("sig") ?? null, "grant_add.sig");
+            const g = decodeGrant(gBytes);
+
+            if (!allowedKinds.has("grant_issuer")) {
+              return jsonResponse({ ok: false, err: "forbidden: grant_add" }, 403);
+            }
+            if (caller.isRootIk) {
+              if (!equalBytes(g.issuer, caller.auth.cert)) {
+                return jsonResponse({ ok: false, err: "forbidden: grant.issuer mismatch with Root IK" }, 403);
+              }
+            } else {
+              const issuerHex = hexEncode(g.issuer);
+              const matchesCaller =
+                caller.certRecord !== null &&
+                (issuerHex === caller.certRecord.certHashHex ||
+                  issuerHex === caller.certRecord.certIdHex);
+              if (!caller.cert || caller.cert.perms.delegate < 1 || !matchesCaller) {
+                return jsonResponse({ ok: false, err: "forbidden: grant_add requires issuer with delegate >= 1" }, 403);
+              }
+              if (g.not_after > certNotAfterSlot(caller.cert)) {
+                return jsonResponse({ ok: false, err: "grant.not_after exceeds issuer cert not_after" }, 400);
+              }
+            }
+
+            const gSigOk = await cfg.crypto.edVerify(signerPub, grantSigInput(gBytes), gSig);
+            if (!gSigOk) {
+              return jsonResponse({ ok: false, err: "grant signature verification failed" }, 400);
+            }
+
+            const gHash = await grantHash(cfg.crypto, gBytes);
+            applySideEffects = async () => {
+              await cfg.metadata.upsertGrant({
+                grantHashHex: hexEncode(gHash),
+                grantBytes: gBytes,
+                signature: gSig,
+                issuerHex: hexEncode(g.issuer),
+                notAfterSlot: g.not_after,
+                revoked: false,
+                parsed: g,
+              });
+            };
+          } else if (entry.type === "grant_revoke") {
+            const bm = asMap(bodyCbor, "grant_revoke");
+            const targetHash = hexEncode(asBytes(bm.get("grant_hash") ?? null, "grant_hash"));
+            const gRec = await cfg.metadata.getGrant(targetHash);
+            if (!gRec) {
+              return jsonResponse({ ok: false, err: "target grant not found" }, 404);
+            }
+            let authorized = false;
+            if (caller.isRootIk) {
+              authorized = allowedKinds.has("ancestor") || allowedKinds.has("grant_issuer");
+            } else if (caller.certRecord) {
+              const isIssuer =
+                gRec.issuerHex === caller.certRecord.certHashHex ||
+                gRec.issuerHex === caller.certRecord.certIdHex;
+              if (isIssuer && allowedKinds.has("grant_issuer")) {
+                authorized = true;
+              } else if (allowedKinds.has("ancestor")) {
+                const issuerCert =
+                  (await cfg.metadata.getCertByHash(gRec.issuerHex)) ??
+                  (await cfg.metadata.getCertById(gRec.issuerHex));
+                if (issuerCert) {
+                  authorized = await isAncestorOfCert(issuerCert);
+                }
+              }
+            }
+            if (!authorized) {
+              return jsonResponse({ ok: false, err: "forbidden: grant_revoke requires issuer or ancestor" }, 403);
+            }
+            applySideEffects = async () => {
+              await cfg.metadata.markGrantRevoked(targetHash);
+            };
+          } else if (entry.type === "vault_add") {
+            const isVaultAdmin =
+              caller.isRootIk ||
+              (caller.cert?.role === "device" &&
+                caller.cert.perms.vault &&
+                caller.cert.perms.admin);
+            if (!allowedKinds.has("vault_admin") || !isVaultAdmin) {
+              return jsonResponse({ ok: false, err: "forbidden: vault_add requires vault && admin device" }, 403);
+            }
+          } else if (entry.type === "ingest_cp") {
+            if (!allowedKinds.has("ingest") || caller.cert?.role !== "ingest") {
+              return jsonResponse({ ok: false, err: "forbidden: ingest_cp requires ingest cert" }, 403);
+            }
+          } else if (entry.type === "countersign") {
+            if (!allowedKinds.has("device") || caller.cert?.role !== "device") {
+              return jsonResponse({ ok: false, err: "forbidden: countersign requires device cert" }, 403);
+            }
+          } else if (entry.type === "dkim_state") {
+            const isDnsOrCeremony =
+              (caller.isRootIk && allowedKinds.has("ceremony")) ||
+              (caller.cert?.role === "device" &&
+                caller.cert.perms.dns &&
+                allowedKinds.has("dns_device"));
+            if (!isDnsOrCeremony) {
+              return jsonResponse({ ok: false, err: "forbidden: dkim_state requires dns device or ceremony" }, 403);
+            }
+            const bm = asMap(bodyCbor, "dkim_state");
+            const state = asText(bm.get("state") ?? null, "dkim_state.state");
+            if (state === "published") {
+              const gen = asUint(bm.get("gen") ?? -1, "dkim_state.gen");
+              const sel = asText(bm.get("sel") ?? null, "dkim_state.sel");
+              const jsonStr = asText(bm.get("key_json") ?? null, "dkim_state.key_json");
+              applySideEffects = async () => {
+                await cfg.metadata.putPublishedDkim(gen, sel, jsonStr);
+              };
+            }
           }
-        } else if (entry.type === "cert_revoke" || entry.type === "cert_retire") {
-          const bm = asMap(bodyCbor, entry.type);
-          const targetHash = hexEncode(asBytes(bm.get("cert_hash") ?? null, "cert_hash"));
-          await cfg.metadata.markCertRevoked(targetHash);
-        } else if (entry.type === "grant_add") {
-          const bm = asMap(bodyCbor, "grant_add");
-          requireExactKeys(bm, ["grant", "sig"], [], "grant_add");
-          const gBytes = asBytes(bm.get("grant") ?? null, "grant_add.grant");
-          const gSig = asBytes(bm.get("sig") ?? null, "grant_add.sig");
-          const g = decodeGrant(gBytes);
-          const gHash = await grantHash(cfg.crypto, gBytes);
-          await cfg.metadata.upsertGrant({
-            grantHashHex: hexEncode(gHash),
-            grantBytes: gBytes,
-            signature: gSig,
-            issuerHex: hexEncode(g.issuer),
-            notAfterSlot: g.not_after,
-            revoked: false,
-            parsed: g,
-          });
-        } else if (entry.type === "grant_revoke") {
-          const bm = asMap(bodyCbor, "grant_revoke");
-          const targetHash = hexEncode(asBytes(bm.get("grant_hash") ?? null, "grant_hash"));
-          await cfg.metadata.markGrantRevoked(targetHash);
-        } else if (entry.type === "dkim_state") {
-          const bm = asMap(bodyCbor, "dkim_state");
-          const state = asText(bm.get("state") ?? null, "dkim_state.state");
-          if (state === "published") {
-            const gen = asUint(bm.get("gen") ?? -1, "dkim_state.gen");
-            const sel = asText(bm.get("sel") ?? null, "dkim_state.sel");
-            const jsonStr = asText(bm.get("key_json") ?? null, "dkim_state.key_json");
-            await cfg.metadata.putPublishedDkim(gen, sel, jsonStr);
-          }
+        } catch (e) {
+          return jsonResponse({ ok: false, err: `invalid log body: ${(e as Error).message}` }, 400);
         }
 
         const eHash = await logEntryHash(cfg.crypto, entryBytes);
@@ -501,6 +719,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
         if (!appendRes.ok) {
           return jsonResponse({ ok: false, err: appendRes.reason }, 409);
         }
+        await applySideEffects();
         await cfg.realtime.broadcast({
           type: "log",
           seq: appendRes.seq,
@@ -515,6 +734,11 @@ export function createBackendApp(cfg: BackendAppConfig) {
       const objPath = path.slice("/api/o/".length, -"/rcpt".length);
       const loc = extractObjectLocation(objPath);
       if (!loc) return jsonResponse({ ok: false, err: "invalid object path" }, 400);
+
+      // §7.2 / §14.1 Require Root IK or device cert with vault permission
+      if (!caller.isRootIk && !(caller.cert?.role === "device" && caller.cert.perms.vault)) {
+        return jsonResponse({ ok: false, err: "forbidden: rcpt append requires vault-capable device" }, 403);
+      }
 
       // Relay rate check if caller is an agent
       if (caller.cert?.role === "agent" && caller.certRecord?.grantHashHex) {
@@ -558,6 +782,9 @@ export function createBackendApp(cfg: BackendAppConfig) {
       if (!loc) return jsonResponse({ ok: false, err: "invalid object path" }, 400);
 
       if (method === "GET") {
+        if (!canReadNamespace(caller, loc.key)) {
+          return jsonResponse({ ok: false, err: "forbidden for namespace" }, 403);
+        }
         const bytes = await cfg.objectStore.get(loc.key);
         if (!bytes) return jsonResponse({ ok: false, err: "not found" }, 404);
         return new Response(bytes as unknown as BodyInit, {
@@ -619,7 +846,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
           }
         }
 
-        // Validate NMC3 signature & agent ctx restrictions (§6.4, §8.3) when object is NMC3
+        // Validate NMC3 signature, origin.signer & agent ctx restrictions (§6.4, §8.3) when object is NMC3
         if (
           loc.key.startsWith("mail/sent/") ||
           loc.key.startsWith("draft/") ||
@@ -642,6 +869,20 @@ export function createBackendApp(cfg: BackendAppConfig) {
           ) {
             return jsonResponse({ ok: false, err: "agent may only sign draft/relay ctx" }, 403);
           }
+          const signerPub = caller.isRootIk ? caller.auth.cert : caller.cert?.holder.sig_pub;
+          if (!signerPub) {
+            return jsonResponse({ ok: false, err: "signer key not resolved" }, 401);
+          }
+          if (caller.certRecord) {
+            const expectedSignerId = hexDecode(caller.certRecord.certIdHex);
+            if (!equalBytes(env.header.origin.signer, expectedSignerId)) {
+              return jsonResponse({ ok: false, err: "NMC3 origin.signer != caller certId" }, 403);
+            }
+          }
+          const sigOk = await cfg.crypto.edVerify(signerPub, sigInput("nmc", env.digest), env.sig);
+          if (!sigOk) {
+            return jsonResponse({ ok: false, err: "NMC3 trailer signature verification failed" }, 400);
+          }
         }
 
         await cfg.objectStore.put(loc.key, bodyBytes, "application/octet-stream");
@@ -649,7 +890,7 @@ export function createBackendApp(cfg: BackendAppConfig) {
           key: loc.key,
           ns: loc.ns,
           id: loc.id,
-          sizeClass: padmeFrame(new Uint8Array(Math.min(bodyBytes.length, 4))).length,
+          sizeClass: paddedFrameLen(bodyBytes.length),
           sCreated: workerSlot,
           createdAtMs: nowUnix * 1000,
         });
@@ -729,8 +970,22 @@ export function createBackendApp(cfg: BackendAppConfig) {
     );
   };
 
+  const authenticateWsRequest = async (request: Request) => {
+    const nowUnix = cfg.clock.nowUnixSec();
+    return authenticateHttpRequest(
+      cfg.crypto,
+      cfg.coordinator,
+      cfg.metadata,
+      request,
+      "/ws",
+      new Uint8Array(0),
+      nowUnix,
+    );
+  };
+
   return {
-    fetch: async (request: Request) => withCors(await fetchInner(request)),
+    fetch: async (request: Request) => withCors(await fetchInner(request), request, cfg.allowedDomains),
+    authenticateWsRequest,
     handleInboundEmail,
     handleScheduled,
     handleOutboundQueueMessage,

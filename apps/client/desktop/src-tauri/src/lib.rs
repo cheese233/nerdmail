@@ -71,6 +71,19 @@ async fn local_fetch(
     })
 }
 
+fn keyring_get(key: &str) -> Option<String> {
+    keyring::Entry::new("me.nerdmail.desktop", key)
+        .ok()
+        .and_then(|e| e.get_password().ok())
+}
+
+fn keyring_set(key: &str, value: &str) -> bool {
+    keyring::Entry::new("me.nerdmail.desktop", key)
+        .ok()
+        .and_then(|e| e.set_password(value).ok())
+        .is_some()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -88,9 +101,12 @@ pub fn run() {
                 None => Arc::new(db::LocalDb::open_in_memory().expect("failed to open memory DB")),
             };
 
-            let saved_ed = db.get_kv("device_ed_pkcs8_hex").and_then(|h| hex::decode(h).ok());
-            let saved_x: Option<[u8; 32]> = db
-                .get_kv("device_x25519_hex")
+            // §3.5 / §17 Load private keys from OS keyring (never plaintext SQLite when keyring is available)
+            let saved_ed = keyring_get("device_ed_pkcs8_hex")
+                .or_else(|| db.get_kv("device_ed_pkcs8_hex"))
+                .and_then(|h| hex::decode(h).ok());
+            let saved_x: Option<[u8; 32]> = keyring_get("device_x25519_hex")
+                .or_else(|| db.get_kv("device_x25519_hex"))
                 .and_then(|h| hex::decode(h).ok())
                 .and_then(|v| v.try_into().ok());
             let saved_cert_id: Option<[u8; 16]> = db
@@ -104,11 +120,24 @@ pub fn run() {
                 saved_cert_id,
             )
             .expect("failed to init rustls NMCA crypto");
-            if saved_ed.is_none() {
-                let _ = db.set_kv("device_ed_pkcs8_hex", &hex::encode(&ed_pkcs8));
+            if saved_ed.is_none() || keyring_get("device_ed_pkcs8_hex").is_none() {
+                let hex_val = hex::encode(&ed_pkcs8);
+                if !keyring_set("device_ed_pkcs8_hex", &hex_val) {
+                    let _ = db.set_kv("device_ed_pkcs8_hex", &hex_val);
+                }
             }
-            if saved_x.is_none() {
-                let _ = db.set_kv("device_x25519_hex", &hex::encode(x_seed));
+            if saved_x.is_none() || keyring_get("device_x25519_hex").is_none() {
+                let hex_val = hex::encode(x_seed);
+                if !keyring_set("device_x25519_hex", &hex_val) {
+                    let _ = db.set_kv("device_x25519_hex", &hex_val);
+                }
+            }
+            if let Some(vault_secret_hex) = keyring_get("state_vault_secret_hex") {
+                if let Ok(bytes) = hex::decode(vault_secret_hex) {
+                    if let Ok(arr) = <[u8; 32]>::try_from(bytes) {
+                        crypto_inner.set_state_vault_secret(arr);
+                    }
+                }
             }
             let crypto = Arc::new(crypto_inner);
 

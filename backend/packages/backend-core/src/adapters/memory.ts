@@ -115,11 +115,40 @@ export class InMemoryMetadataStore implements MetadataStore {
   }
 
   async markCertRevoked(certHashHex: string): Promise<void> {
-    const rec = this.certsByHash.get(certHashHex);
-    if (rec) {
+    const visited = new Set<string>();
+    const queue: string[] = [certHashHex];
+    while (queue.length > 0) {
+      const curHash = queue.shift()!;
+      if (visited.has(curHash)) continue;
+      visited.add(curHash);
+      const rec = this.certsByHash.get(curHash);
+      if (!rec) continue;
       const updated = { ...rec, revoked: true };
-      this.certsByHash.set(certHashHex, updated);
+      this.certsByHash.set(curHash, updated);
       this.certsById.set(rec.certIdHex, updated);
+
+      // §6.5 Cascade to descendant certs
+      for (const child of this.certsByHash.values()) {
+        if (
+          !visited.has(child.certHashHex) &&
+          (child.parentHex === rec.certHashHex || child.parentHex === rec.certIdHex)
+        ) {
+          queue.push(child.certHashHex);
+        }
+      }
+      // §6.5 Cascade to grants issued by this cert and any agent certs under them
+      for (const [gHash, gRec] of this.grants.entries()) {
+        if (gRec.issuerHex === rec.certHashHex || gRec.issuerHex === rec.certIdHex) {
+          if (!gRec.revoked) {
+            this.grants.set(gHash, { ...gRec, revoked: true });
+          }
+          for (const child of this.certsByHash.values()) {
+            if (!visited.has(child.certHashHex) && child.grantHashHex === gHash) {
+              queue.push(child.certHashHex);
+            }
+          }
+        }
+      }
     }
   }
 

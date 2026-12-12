@@ -155,6 +155,15 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/ws" && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      // §14.1 / §14.2 Authenticate WebSocket upgrade via X-NM-Auth/X-NM-Sig headers or ?auth=&sig= query params
+      const app = await createAppForEnv(env);
+      const authRes = await app.authenticateWsRequest(request);
+      if (!authRes.ok) {
+        return new Response(JSON.stringify({ ok: false, err: authRes.err }), {
+          status: authRes.status,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        });
+      }
       const stub = env.REALTIME_HUB.get(env.REALTIME_HUB.idFromName("global"));
       return stub.fetch(request);
     }

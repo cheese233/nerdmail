@@ -11,7 +11,7 @@ import {
   type CborMapKey,
   type CborValue,
 } from "./cbor.ts";
-import { DEFAULT_CHUNK_SIZE, MAX_CHUNK_SIZE, SUITE_AES_256_GCM } from "./constants.ts";
+import { DEFAULT_CHUNK_SIZE, MAX_CHUNK_SIZE, SUITE_AES_256_GCM, SUITE_CHACHA20_POLY1305 } from "./constants.ts";
 import type { NmCrypto } from "./crypto.ts";
 import { domainHash, kdf, kdfExpand, sigInput } from "./domain.ts";
 import { padmeFrame } from "./padme.ts";
@@ -182,7 +182,7 @@ export async function sealNmc3(
   params: SealNmc3Params,
 ): Promise<SealedNmc3Result> {
   const suite = params.suite ?? SUITE_AES_256_GCM;
-  if (suite !== SUITE_AES_256_GCM) {
+  if (suite !== SUITE_AES_256_GCM && suite !== SUITE_CHACHA20_POLY1305) {
     throw new Error(`unsupported NMC3 suite: ${suite}`);
   }
   const chunk = params.chunk ?? DEFAULT_CHUNK_SIZE;
@@ -470,13 +470,51 @@ export function parseNmc3Envelope(wire: Uint8Array): ParsedNmc3Envelope {
   };
 }
 
-/** Append validated recipient entries to an existing NMC3 envelope without touching header/payload/trailer. */
+/** Append validated recipient entries to an existing NMC3 envelope without touching header/payload/trailer.
+ *  §7.2 idempotency: deduplicates existing sym kids and (grp, kid) pairs in mkem entries.
+ */
 export function appendNmc3Recipients(
   wire: Uint8Array,
   extraEntries: readonly Nmc3RecipientEntry[],
 ): Uint8Array {
   const parsed = parseNmc3Envelope(wire);
-  const combined = [...parsed.recipients, ...extraEntries];
+  const existingSymKids = new Set<string>();
+  const existingMkemPairs = new Set<string>();
+
+  for (const r of parsed.recipients) {
+    if (r.t === 1) {
+      existingSymKids.add(hexEncode(r.kid));
+    } else if (r.t === 2) {
+      const grpHex = hexEncode(r.grp);
+      for (const w of r.w) {
+        existingMkemPairs.add(`${grpHex}:${hexEncode(w.kid)}`);
+      }
+    }
+  }
+
+  const dedupedExtra: Nmc3RecipientEntry[] = [];
+  for (const r of extraEntries) {
+    if (r.t === 1) {
+      const k = hexEncode(r.kid);
+      if (!existingSymKids.has(k)) {
+        existingSymKids.add(k);
+        dedupedExtra.push(r);
+      }
+    } else if (r.t === 2) {
+      const grpHex = hexEncode(r.grp);
+      const filteredW = r.w.filter((w) => {
+        const pair = `${grpHex}:${hexEncode(w.kid)}`;
+        if (existingMkemPairs.has(pair)) return false;
+        existingMkemPairs.add(pair);
+        return true;
+      });
+      if (filteredW.length > 0) {
+        dedupedExtra.push({ t: 2, grp: r.grp, w: filteredW });
+      }
+    }
+  }
+
+  const combined = [...parsed.recipients, ...dedupedExtra];
   const recipientsBytes = encodeCbor(combined.map(encodeRecipientEntry));
 
   return concatBytes([

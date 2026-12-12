@@ -306,7 +306,7 @@ export async function processInboundEmail(
       sealNmc3(crypto, {
         ctx: "mail/meta",
         objId: idBytes,
-        sCreated: nowUnix,
+        sCreated: s,
         origin,
         plaintext: metaPlain,
         recipients: metaTargets,
@@ -315,7 +315,7 @@ export async function processInboundEmail(
       sealNmc3(crypto, {
         ctx: "mail/body",
         objId: idBytes,
-        sCreated: nowUnix,
+        sCreated: s,
         origin,
         plaintext: msg.raw,
         recipients: bodyTargets,
@@ -324,7 +324,7 @@ export async function processInboundEmail(
       sealNmc3(crypto, {
         ctx: "mail/ev",
         objId: idBytes,
-        sCreated: nowUnix,
+        sCreated: s,
         origin,
         plaintext: evPlain,
         recipients: metaTargets,
@@ -333,7 +333,7 @@ export async function processInboundEmail(
       sealNmc3(crypto, {
         ctx: "idx/delta",
         objId: idBytes,
-        sCreated: nowUnix,
+        sCreated: s,
         origin,
         plaintext: idxPlain,
         recipients: idxTargets,
@@ -400,7 +400,7 @@ export async function processInboundEmail(
           objId: idBytes,
           ctx: obj.ctx,
           digest: obj.digest,
-          sCreated: nowUnix,
+          sCreated: s,
         }),
         sCreated: s,
       })),

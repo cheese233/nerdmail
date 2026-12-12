@@ -22,6 +22,7 @@ import { streamSSE } from "hono/streaming";
 import { DEFAULT_SETTINGS, ensureSeedData, MailSearchIndex, NerdMailDb } from "./db.ts";
 import {
   buildOutboundMime,
+  checkWebCryptoCapabilities,
   createNmWebSigner,
   decodeCborValue,
   encodeCborValue,
@@ -31,6 +32,12 @@ import {
   type NmWebSigner,
 } from "./nmweb.ts";
 import { SwRealtimeHub } from "./realtime.ts";
+import {
+  checkAntiRollback,
+  signMimeWithEd25519Dkim,
+  verifyInboundEvidence,
+  type AntiRollbackState,
+} from "./verify.ts";
 
 const FOLDER_META: ReadonlyArray<{ id: FolderId; label: string; icon: string }> = [
   { id: "inbox", label: "收件箱", icon: "inbox" },
@@ -42,12 +49,13 @@ const FOLDER_META: ReadonlyArray<{ id: FolderId; label: string; icon: string }> 
   { id: "trash", label: "回收站", icon: "delete" },
 ];
 
+const _caps = checkWebCryptoCapabilities();
 const CRYPTO_STATUS: CryptoStatus = {
   abi: 3,
-  provider: "nmweb-webcrypto+nmkem",
-  pqKem: "mMLKEM768-X25519",
-  aead: "AES-256-GCM",
-  lightClient: "nmlc-bls12-381",
+  provider: _caps.supported ? "nmweb-webcrypto" : "nmweb-unsupported",
+  pqKem: "dev-x25519 (nmkem.wasm pending)",
+  aead: _caps.chacha20Poly1305 ? "AES-256-GCM + ChaCha20-Poly1305" : "AES-256-GCM",
+  lightClient: "rest-proxy (nmlc.wasm pending)",
 };
 
 export interface SwAppDeps {
@@ -138,10 +146,10 @@ export function createSwApp(deps: SwAppDeps = {}) {
       const localSlot = Math.floor((Math.floor(Date.now() / 1000) - GENESIS_TIME) / 12);
       slotDriftOffset = remoteSlot - localSlot;
     },
-    finalizedRootHex: "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+    finalizedRootHex: "",
     driftSlots: 0,
-    synced: true,
-    wasmMode: "nmlc-wasm",
+    synced: false,
+    wasmMode: "rest-unverified",
     updatedAt: new Date().toISOString(),
   };
 
@@ -251,7 +259,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
         if (!objRes.ok) continue;
         try {
           const wire = new Uint8Array(await objRes.arrayBuffer());
-          const plain = await signer.openNmc3WithVault(wire);
+          const plain = await signer.openNmc3WithVault(wire, { expectedCtx: "state/op" });
           const m = decodeCborValue(plain) as Map<unknown, unknown>;
           const mailId = String(m.get("mail_id") ?? "");
           const ts = Number(m.get("ts") ?? 0);
@@ -325,14 +333,45 @@ export function createSwApp(deps: SwAppDeps = {}) {
         return buf;
       };
 
+      // §16.2 Anti-rollback check against persisted (gen, seq, log_len, log_head)
+      try {
+        const [mRes, lRes] = await Promise.all([
+          remoteFetch(`${baseUrl}/api/manifest`),
+          signedRemoteGet(baseUrl, "/api/log?limit=1", signer, beacon.slot),
+        ]);
+        if (mRes.ok && lRes.ok) {
+          const mj = (await mRes.json()) as { gen?: number; seq?: number };
+          const lj = (await lRes.json()) as { head_seq?: number; head_hash?: string };
+          const nextState: AntiRollbackState = {
+            gen: mj.gen ?? 1,
+            seq: mj.seq ?? 0,
+            logLen: lj.head_seq ?? 0,
+            logHead: lj.head_hash ?? "",
+          };
+          const prevRow = (await db.kv.get("anti_rollback_state"))?.value as AntiRollbackState | undefined;
+          const rbCheck = checkAntiRollback(prevRow ?? null, nextState);
+          if (rbCheck.ok) {
+            await db.kv.put({ key: "anti_rollback_state", value: nextState });
+          } else {
+            await db.kv.put({
+              key: "anti_rollback_warning",
+              value: { slot: beacon.slot, reason: rbCheck.reason, logHead: nextState.logHead },
+            });
+          }
+        }
+      } catch {
+        // non-fatal during offline/dev sync
+      }
+
       for (const item of items) {
         const mailId = item.id;
         if (deletedIds.has(mailId)) continue;
         if (await db.mails.get(mailId)) continue;
 
-        const [metaRes, bodyRes] = await Promise.all([
+        const [metaRes, bodyRes, evRes] = await Promise.all([
           signedRemoteGet(baseUrl, `/api/o/mail/${encodeURIComponent(mailId)}/meta`, signer, beacon.slot),
           signedRemoteGet(baseUrl, `/api/o/mail/${encodeURIComponent(mailId)}/body`, signer, beacon.slot),
+          signedRemoteGet(baseUrl, `/api/o/mail/${encodeURIComponent(mailId)}/ev`, signer, beacon.slot),
         ]);
         if (!metaRes.ok && !bodyRes.ok) continue;
 
@@ -350,7 +389,9 @@ export function createSwApp(deps: SwAppDeps = {}) {
         if (metaRes.ok) {
           try {
             const metaWire = new Uint8Array(await metaRes.arrayBuffer());
-            const metaPlain = await signer.openNmc3WithMkem(metaWire, fetchMkem);
+            const metaPlain = await signer.openNmc3WithMkem(metaWire, fetchMkem, {
+              expectedCtx: "mail/meta",
+            });
             const metaMap = decodeCborValue(metaPlain) as Map<unknown, unknown>;
             if (typeof metaMap.get("subject") === "string" && metaMap.get("subject")) {
               subject = metaMap.get("subject") as string;
@@ -372,25 +413,27 @@ export function createSwApp(deps: SwAppDeps = {}) {
           }
         }
 
+        let evPlain: Uint8Array | null = null;
+        if (evRes.ok) {
+          try {
+            const evWire = new Uint8Array(await evRes.arrayBuffer());
+            evPlain = await signer.openNmc3WithMkem(evWire, fetchMkem, { expectedCtx: "mail/ev" });
+          } catch {
+            evPlain = null;
+          }
+        }
+
         let dkimStatus: MailDetail["dkimStatus"] = "unverified";
         let dkimDomain = "";
         let dkimSelector = "";
+        let verifySummary = "邮件未携带 DKIM 签名";
 
         if (bodyRes.ok) {
           try {
             const bodyWire = new Uint8Array(await bodyRes.arrayBuffer());
-            const bodyPlain = await signer.openNmc3WithMkem(bodyWire, fetchMkem);
-            // Inspect raw RFC 5322 headers for DKIM-Signature (never fabricate "verified" without crypto check)
-            const headerText = new TextDecoder().decode(bodyPlain.subarray(0, Math.min(bodyPlain.length, 16384)));
-            const dkimMatch = /^dkim-signature:\s*([^\r\n]+(?:\r?\n[ \t]+[^\r\n]+)*)/im.exec(headerText);
-            if (dkimMatch?.[1]) {
-              const unfolded = dkimMatch[1].replace(/\r?\n[ \t]+/g, " ");
-              dkimDomain = /(?:^|;)\s*d=([^;\s]+)/i.exec(unfolded)?.[1] ?? "";
-              dkimSelector = /(?:^|;)\s*s=([^;\s]+)/i.exec(unfolded)?.[1] ?? "";
-              dkimStatus = "unverified";
-            } else {
-              dkimStatus = "unverified";
-            }
+            const bodyPlain = await signer.openNmc3WithMkem(bodyWire, fetchMkem, {
+              expectedCtx: "mail/body",
+            });
             const parsed = await parseRawMime(bodyPlain);
             subject = parsed.subject || subject;
             fromName = parsed.fromName || fromName;
@@ -407,6 +450,17 @@ export function createSwApp(deps: SwAppDeps = {}) {
               sizeHuman: formatBytesHuman(a.sizeBytes),
               downloadUrl: `/local/mail/${mailId}`,
             }));
+            // §10.1–§10.3 Cryptographic inbound verification against mail/{id}/ev
+            const vr = await verifyInboundEvidence({
+              rawBody: bodyPlain,
+              evPlain,
+              fromAddress,
+              currentSlot: beacon.slot,
+            });
+            dkimStatus = vr.dkimStatus;
+            dkimDomain = vr.dkimDomain;
+            dkimSelector = vr.dkimSelector;
+            verifySummary = vr.summary;
             decrypted = true;
           } catch {
             // Keep metadata if body wasn't decryptable
@@ -447,7 +501,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
             dkimSelector,
             beaconSlot: item.s_created || beacon.slot,
             certIdHex: Array.from(signer.certId, (b) => b.toString(16).padStart(2, "0")).join(""),
-            summary: dkimSelector ? `发现 DKIM 签名 (${dkimDomain})，尚未验证` : "邮件未携带 DKIM 签名",
+            summary: verifySummary,
           },
         };
 
@@ -728,13 +782,22 @@ export function createSwApp(deps: SwAppDeps = {}) {
 
     const id = `nm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     const nowIso = new Date().toISOString();
-    const rawMime = buildOutboundMime({
+    const unsignedMime = buildOutboundMime({
       fromName: settings.displayName,
       fromAddress: settings.accountAddress,
       to: to.length > 0 ? to : [settings.accountAddress],
       cc,
       subject,
       body,
+    });
+    const senderDomain = settings.accountAddress.split("@")[1] ?? "nerdmail.local";
+    const dkimSelector = `nm${hexEncode(signer.certId).slice(0, 8)}e`;
+    // §12.2 Sign outbound MIME with device Ed25519 key (RFC 8463, c=relaxed/relaxed)
+    const rawMime = await signMimeWithEd25519Dkim({
+      rawMime: unsignedMime,
+      domain: senderDomain,
+      selector: dkimSelector,
+      signer,
     });
 
     const folder: FolderId = mode === "draft" ? "drafts" : mode === "schedule" ? "scheduled" : "sent";
@@ -762,11 +825,11 @@ export function createSwApp(deps: SwAppDeps = {}) {
       verification: {
         nmc3Valid: true,
         dkimStatus: "verified",
-        dkimDomain: settings.accountAddress.split("@")[1] ?? "nerdmail.local",
-        dkimSelector: "nm2026q4",
+        dkimDomain: senderDomain,
+        dkimSelector,
         beaconSlot: beacon.slot,
-        certIdHex: signer.pubHex.slice(0, 32),
-        summary: "本地设备已构造 MIME 并签名",
+        certIdHex: hexEncode(signer.certId),
+        summary: `已用本设备 Ed25519 私钥签发 DKIM (${dkimSelector}._domainkey.${senderDomain})`,
       },
     };
 
@@ -777,6 +840,26 @@ export function createSwApp(deps: SwAppDeps = {}) {
     let severity: ActionFeedbackResponse["severity"] = "success";
 
     if (mode !== "draft") {
+      // §12.2 Upload NMC3-encrypted copy to mail/sent/{id} when vault key is initialized & online
+      if (!settings.offlineMode && settings.serverUrl.trim() && signer.hasVaultKey()) {
+        try {
+          const baseUrl = settings.serverUrl.replace(/\/$/, "");
+          const sentNmc3 = await signer.sealNmc3WithVault(
+            "mail/sent",
+            new TextEncoder().encode(rawMime),
+            beacon.slot,
+          );
+          const sentPath = `/api/o/mail/sent/${encodeURIComponent(id)}`;
+          const sentHeaders = await signer.signHeaders("PUT", sentPath, sentNmc3, beacon.slot);
+          await remoteFetch(`${baseUrl}${sentPath}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/octet-stream", ...sentHeaders },
+            body: sentNmc3 as BodyInit,
+          });
+        } catch {
+          // Best-effort sync of encrypted sent copy
+        }
+      }
       const baseEntry: OutboxEntry = {
         id,
         to,
@@ -933,6 +1016,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
         issuedSlot?: number;
         ikPubHex?: string;
         rhoHex?: string;
+        stateVaultKeyHex?: string;
         manifest?: { serverUrl?: string; accountAddress?: string };
       };
       if (!bundle.cert?.certIdHex) {
@@ -940,8 +1024,8 @@ export function createSwApp(deps: SwAppDeps = {}) {
       }
       await db.kv.put({ key: "device_cert_id", value: bundle.cert.certIdHex });
       signer.setCertIdHex(bundle.cert.certIdHex);
-      if (bundle.rhoHex) {
-        await signer.setVaultKeyFromRhoHex(bundle.rhoHex);
+      if (bundle.stateVaultKeyHex) {
+        await signer.setStateVaultSecretHex(bundle.stateVaultKeyHex);
       }
       await db.certs.put({
         certIdHex: bundle.cert.certIdHex,

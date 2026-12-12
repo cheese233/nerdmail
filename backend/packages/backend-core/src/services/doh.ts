@@ -210,12 +210,30 @@ function zoneCuts(qname: string): string[] {
   return cuts;
 }
 
+const TWO_LEVEL_PUBLIC_SUFFIXES = new Set([
+  "co.uk", "org.uk", "ac.uk", "gov.uk", "com.cn", "net.cn", "org.cn", "gov.cn",
+  "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp", "go.jp", "co.kr",
+  "com.tw", "com.hk", "com.sg", "com.br", "co.in", "co.nz", "co.za", "com.mx",
+]);
+
+/** §9.2 Minimal PSL organizational-domain extraction for DMARC fallback (`_dmarc.<org_domain>`). */
+function getOrgDomain(domain: string): string | null {
+  const labels = domain.replace(/\.+$/, "").toLowerCase().split(".").filter(Boolean);
+  if (labels.length <= 2) return null;
+  const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
+  if (TWO_LEVEL_PUBLIC_SUFFIXES.has(lastTwo)) {
+    return labels.length > 3 ? labels.slice(-3).join(".") : null;
+  }
+  return lastTwo;
+}
+
 async function collectDnssecChain(
   qname: string,
   primaryAnswers: readonly ParsedRr[],
   primaryAuthorities: readonly ParsedRr[],
   endpoint: string,
   fetchFn: typeof fetch,
+  deadlineMs = Date.now() + 2000,
 ): Promise<Uint8Array | null> {
   const targetRrsigs = [...primaryAnswers, ...primaryAuthorities]
     .filter(
@@ -231,9 +249,12 @@ async function collectDnssecChain(
   const zones = zoneCuts(qname);
   const chainLinks: CborValue[] = [];
   for (const zone of zones) {
+    const remaining = deadlineMs - Date.now();
+    if (remaining <= 50) break;
+    const perCallTimeout = Math.min(1500, remaining);
     const [dsMsg, keyMsg] = await Promise.all([
-      queryDohWire(endpoint, zone, DNS_TYPE_DS, fetchFn, 1500),
-      queryDohWire(endpoint, zone, DNS_TYPE_DNSKEY, fetchFn, 1500),
+      queryDohWire(endpoint, zone, DNS_TYPE_DS, fetchFn, perCallTimeout),
+      queryDohWire(endpoint, zone, DNS_TYPE_DNSKEY, fetchFn, perCallTimeout),
     ]);
     const ds = dsMsg
       ? [...dsMsg.answers, ...dsMsg.authorities]
@@ -361,6 +382,15 @@ export async function collectInboundDnsEvidence(
     if (!seen.has(dmarcQ)) {
       seen.add(dmarcQ);
       qnames.push(dmarcQ);
+    }
+    // §9.2 PSL org-domain fallback for DMARC
+    const orgDomain = getOrgDomain(fromDomain);
+    if (orgDomain && qnames.length < 8) {
+      const orgDmarcQ = `_dmarc.${orgDomain}`;
+      if (!seen.has(orgDmarcQ)) {
+        seen.add(orgDmarcQ);
+        qnames.push(orgDmarcQ);
+      }
     }
   }
 

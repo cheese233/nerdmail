@@ -38,16 +38,21 @@ export interface BeaconStatus {
   readonly finalizedRootHex: string;
   readonly driftSlots: number;
   readonly synced: boolean;
-  readonly wasmMode: "nmlc-aot" | "nmlc-wasm" | "dev-sim";
+  readonly wasmMode: "nmlc-aot" | "nmlc-wasm" | "dev-sim" | "rest-unverified";
   readonly updatedAt: string;
 }
 
 export interface CryptoStatus {
   readonly abi: 3;
-  readonly provider: "nmweb-webcrypto+nmkem" | "nmrust-rustls-awslc+wasmtime-aot" | "dev-seal";
-  readonly pqKem: "mMLKEM768-X25519";
-  readonly aead: "AES-256-GCM";
-  readonly lightClient: "nmlc-bls12-381";
+  readonly provider:
+    | "nmweb-webcrypto"
+    | "nmweb-unsupported"
+    | "nmweb-webcrypto+nmkem"
+    | "nmrust-rustls-awslc+wasmtime-aot"
+    | "dev-seal";
+  readonly pqKem: "mMLKEM768-X25519" | "dev-x25519 (nmkem.wasm pending)";
+  readonly aead: "AES-256-GCM" | "AES-256-GCM + ChaCha20-Poly1305";
+  readonly lightClient: "nmlc-bls12-381" | "rest-proxy (nmlc.wasm pending)";
 }
 
 export interface ClientSettings {

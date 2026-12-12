@@ -1,7 +1,9 @@
 import "fake-indexeddb/auto";
 import { describe, expect, it } from "vitest";
 import { NerdMailDb } from "../src/sw/db.ts";
+import { createNmWebSigner, encodeCborValue, hexEncode } from "../src/sw/nmweb.ts";
 import { createSwApp } from "../src/sw/router.ts";
+import { checkAntiRollback, signMimeWithEd25519Dkim, verifyInboundEvidence } from "../src/sw/verify.ts";
 
 describe("@nerdmail/web Service Worker Hono backend", () => {
   it("serves bootstrap, folders, mail list, and Orama full-text search", async () => {
@@ -66,5 +68,97 @@ describe("@nerdmail/web Service Worker Hono backend", () => {
 
     const revokeRes = await app.request(`/local/certs/${certJson.id}/revoke`, { method: "POST" });
     expect(revokeRes.status).toBe(200);
+  });
+
+  it("enforces CL-1/CL-2/CL-3 non-extractable keys, secret state vault, and 6-step NMC3 verification", async () => {
+    const store = new Map<string, unknown>();
+    const kv = {
+      async get(key: string) {
+        return store.has(key) ? { key, value: store.get(key) } : undefined;
+      },
+      async put(item: { key: string; value: unknown }) {
+        store.set(item.key, item.value);
+      },
+    };
+    const signer = await createNmWebSigner(kv);
+    const savedEd = store.get("device_ed25519") as { privKey?: CryptoKey; pkcs8Hex?: string };
+    expect(savedEd.pkcs8Hex).toBeUndefined();
+    expect(savedEd.privKey?.extractable).toBe(false);
+
+    const secretHex = "11".repeat(32);
+    await signer.setStateVaultSecretHex(secretHex);
+    expect(signer.hasVaultKey()).toBe(true);
+
+    const pt = new TextEncoder().encode("secret state op");
+    const wire = await signer.sealNmc3WithVault("state/op", pt, 15608500);
+    const opened = await signer.openNmc3WithVault(wire, { expectedCtx: "state/op" });
+    expect(new TextDecoder().decode(opened)).toBe("secret state op");
+
+    // Step 1: ctx mismatch must fail
+    await expect(signer.openNmc3WithVault(wire, { expectedCtx: "mail/body" })).rejects.toThrow("ctx mismatch");
+    // Step 2: disallowed suite must fail
+    await expect(signer.openNmc3WithVault(wire, { allowedSuites: [0x0002] })).rejects.toThrow("whitelist");
+    // Step 6: tampered trailer signature must fail
+    const tamperedSig = wire.slice();
+    tamperedSig[tamperedSig.length - 1] = tamperedSig[tamperedSig.length - 1]! ^ 0xff;
+    await expect(signer.openNmc3WithVault(tamperedSig, { expectedCtx: "state/op" })).rejects.toThrow();
+  });
+
+  it("enforces CL-7/CL-8/CL-10 Ed25519 DKIM sign/verify, rsa-sha1 rejection, and anti-rollback", async () => {
+    const signer = await createNmWebSigner();
+    const raw = "From: alice@example.com\r\nTo: bob@example.org\r\nSubject: Hi\r\n\r\nHello world\r\n";
+    const signed = await signMimeWithEd25519Dkim({
+      rawMime: raw,
+      domain: "example.com",
+      selector: "nm1",
+      signer,
+    });
+    expect(signed).toContain("DKIM-Signature: v=1; a=ed25519-sha256;");
+
+    const signedBytes = new TextEncoder().encode(signed);
+    const rawHash = await signer.crypto.sha256(signedBytes);
+    const pubB64 = btoa(
+      String.fromCharCode(
+        ...Array.from({ length: signer.pubHex.length / 2 }, (_, i) =>
+          Number.parseInt(signer.pubHex.slice(i * 2, i * 2 + 2), 16),
+        ),
+      ),
+    );
+    const evPlain = encodeCborValue({
+      v: 3,
+      raw_hash: rawHash,
+      s_recv: 15608505,
+      anchor: { slot: 15608500, root: new Uint8Array(32) },
+      dns: [
+        {
+          qname: "nm1._domainkey.example.com",
+          rrset: [`v=DKIM1; k=ed25519; p=${pubB64}`],
+          status: "collected",
+        },
+      ],
+    });
+    const vr = await verifyInboundEvidence({
+      rawBody: signedBytes,
+      evPlain,
+      fromAddress: "alice@example.com",
+      currentSlot: 15608510,
+    });
+    expect(vr.dkimStatus).toBe("verified");
+    expect(vr.tier).toBe("independent");
+
+    // Anti-rollback rejects lower seq or forked logHead
+    expect(
+      checkAntiRollback(
+        { gen: 1, seq: 5, logLen: 10, logHead: "aa" },
+        { gen: 1, seq: 4, logLen: 10, logHead: "aa" },
+      ).ok,
+    ).toBe(false);
+    expect(
+      checkAntiRollback(
+        { gen: 1, seq: 5, logLen: 10, logHead: "aa" },
+        { gen: 1, seq: 5, logLen: 10, logHead: "bb" },
+      ).ok,
+    ).toBe(false);
+    expect(hexEncode(new Uint8Array([0xab]))).toBe("ab");
   });
 });

@@ -30,8 +30,14 @@ export async function authenticateHttpRequest(
   bodyBytes: Uint8Array,
   nowUnixSec: number,
 ): Promise<{ ok: true; caller: AuthenticatedCaller } | { ok: false; status: number; err: string }> {
-  const authHdr = request.headers.get("x-nm-auth");
-  const sigHdr = request.headers.get("x-nm-sig");
+  let authHdr = request.headers.get("x-nm-auth");
+  let sigHdr = request.headers.get("x-nm-sig");
+  // §14.2 WebSocket upgrade auth fallback via query params (browsers cannot set custom headers on WebSocket)
+  if ((!authHdr || !sigHdr) && request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+    const url = new URL(request.url);
+    authHdr = authHdr ?? url.searchParams.get("auth");
+    sigHdr = sigHdr ?? url.searchParams.get("sig");
+  }
   if (!authHdr || !sigHdr) {
     return { ok: false, status: 401, err: "missing x-nm-auth or x-nm-sig" };
   }
@@ -145,6 +151,51 @@ export function canWriteNamespace(caller: AuthenticatedCaller, objectKey: string
   }
   if (objectKey.startsWith("dkim/escrow/")) {
     return cert.role === "device" && cert.perms.send;
+  }
+  return false;
+}
+
+/** §6.4 / §13.1 / §14.1 namespace read authorization check for GET /api/o/* and GET /api/list/*. */
+export function canReadNamespace(caller: AuthenticatedCaller, nsOrKey: string): boolean {
+  if (caller.isRootIk) return true;
+  const cert = caller.cert;
+  if (!cert) return false;
+
+  if (cert.role === "ingest") {
+    return nsOrKey.startsWith("cert/") || nsOrKey === "cert" || nsOrKey.startsWith("mkem/") || nsOrKey === "mkem";
+  }
+  if (nsOrKey === "mail/body" || (nsOrKey.startsWith("mail/") && nsOrKey.endsWith("/body"))) {
+    return cert.perms.read.body;
+  }
+  if (
+    nsOrKey === "mail/meta" ||
+    nsOrKey === "mail/ev" ||
+    nsOrKey === "mail/sent" ||
+    nsOrKey.startsWith("mail/")
+  ) {
+    return cert.perms.read.inbound;
+  }
+  if (nsOrKey === "idx" || nsOrKey.startsWith("idx/")) {
+    return cert.role === "device" && cert.perms.search;
+  }
+  if (nsOrKey === "vault" || nsOrKey.startsWith("vault/")) {
+    return cert.role === "device" && cert.perms.vault;
+  }
+  if (nsOrKey === "state" || nsOrKey.startsWith("state/")) {
+    return cert.role === "device";
+  }
+  if (nsOrKey === "draft" || nsOrKey.startsWith("draft/")) {
+    return cert.role === "device" || cert.perms.draft;
+  }
+  if (
+    nsOrKey === "relay" ||
+    nsOrKey.startsWith("relay/") ||
+    nsOrKey === "mkem" ||
+    nsOrKey.startsWith("mkem/") ||
+    nsOrKey === "cert" ||
+    nsOrKey.startsWith("cert/")
+  ) {
+    return cert.role === "device" || cert.role === "agent";
   }
   return false;
 }

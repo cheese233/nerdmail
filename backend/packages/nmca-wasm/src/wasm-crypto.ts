@@ -19,6 +19,7 @@ import { runWasiCommand } from "./wasi.ts";
 interface HandleEntry {
   readonly kind: "aead" | "hmac" | "ed_sk";
   readonly usage: KeyUsage;
+  readonly suite?: number;
   readonly keyBytes?: Uint8Array;
   readonly cryptoKey?: CryptoKey;
 }
@@ -128,13 +129,13 @@ export function createWasmNmCrypto(
     },
 
     async aeadImport(suite: number, key32: Uint8Array, usage: KeyUsage): Promise<KeyHandle> {
-      if (suite !== 0x0001) throw new Error("ERR_UNSUPPORTED");
+      if (suite !== 0x0001 && suite !== 0x0002) throw new Error("ERR_UNSUPPORTED");
       if (key32.length !== 32) throw new Error("ERR_INPUT");
       if (usage !== "nmc" && usage !== "wrap" && usage !== "vault") {
         throw new Error("ERR_USAGE");
       }
       const id = nextHandle++;
-      handles.set(id, { kind: "aead", usage, keyBytes: key32.slice() });
+      handles.set(id, { kind: "aead", usage, suite, keyBytes: key32.slice() });
       return id;
     },
 
@@ -149,7 +150,7 @@ export function createWasmNmCrypto(
         throw new Error("ERR_USAGE");
       }
       return invoke("aead_seal", [
-        utf8Encode("1"),
+        utf8Encode(String(entry.suite ?? 1)),
         entry.keyBytes,
         nonce12,
         aad,

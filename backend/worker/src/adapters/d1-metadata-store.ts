@@ -194,10 +194,44 @@ export class D1MetadataStore implements MetadataStore {
   }
 
   async markCertRevoked(certHashHex: string): Promise<void> {
-    await this.db
-      .prepare(`UPDATE certs SET revoked = 1 WHERE cert_hash = ?`)
-      .bind(certHashHex)
-      .run();
+    const visited = new Set<string>();
+    const queue: string[] = [certHashHex];
+    while (queue.length > 0) {
+      const curHash = queue.shift()!;
+      if (visited.has(curHash)) continue;
+      visited.add(curHash);
+      const rec = await this.getCertByHash(curHash);
+      if (!rec) continue;
+      await this.db
+        .prepare(`UPDATE certs SET revoked = 1 WHERE cert_hash = ?`)
+        .bind(curHash)
+        .run();
+
+      // §6.5 Cascade to descendant certs
+      const children = await this.db
+        .prepare(`SELECT cert_hash FROM certs WHERE parent_hex = ? OR parent_hex = ?`)
+        .bind(rec.certHashHex, rec.certIdHex)
+        .all<{ cert_hash: string }>();
+      for (const row of children.results ?? []) {
+        if (!visited.has(row.cert_hash)) queue.push(row.cert_hash);
+      }
+
+      // §6.5 Cascade to grants issued by this cert and agent certs bound to them
+      const issuedGrants = await this.db
+        .prepare(`SELECT grant_hash FROM grants WHERE issuer_hex = ? OR issuer_hex = ?`)
+        .bind(rec.certHashHex, rec.certIdHex)
+        .all<{ grant_hash: string }>();
+      for (const g of issuedGrants.results ?? []) {
+        await this.markGrantRevoked(g.grant_hash);
+        const boundCerts = await this.db
+          .prepare(`SELECT cert_hash FROM certs WHERE grant_hash = ?`)
+          .bind(g.grant_hash)
+          .all<{ cert_hash: string }>();
+        for (const c of boundCerts.results ?? []) {
+          if (!visited.has(c.cert_hash)) queue.push(c.cert_hash);
+        }
+      }
+    }
   }
 
   async upsertGrant(record: GrantRecord): Promise<void> {

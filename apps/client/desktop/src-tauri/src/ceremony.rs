@@ -206,29 +206,81 @@ pub async fn execute_native_ceremony(
         None
     };
 
-    let mut ik_seed = state.crypto.hkdf_sha256(&[], &rs, b"nm/v3/ik", 32)?;
-    let mut k_cert = state.crypto.hkdf_sha256(&[], &rs, b"nm/v3/cert", 32)?;
-    let rho = state
-        .crypto
-        .hkdf_sha256(&[], &rs, format!("nm/v3/mkem/rho/{generation}").as_bytes(), 32)?;
-    let rho_id = state.crypto.sha256(&rho)[..8].to_vec();
-    let arch_seed = state.crypto.hkdf_sha256(&[], &rs, b"nm/v3/archive", 32)?;
+    // §3.2 KDF(ikm, label, ...fields) with CBOR array info & §3.7.1 domain-separated rho_id
+    let ik_info = to_cbor_bytes(&Value::Array(vec![Value::Text("nm/v3/ik".into())]))?;
+    let cert_info = to_cbor_bytes(&Value::Array(vec![Value::Text("nm/v3/cert".into())]))?;
+    let rho_info = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/mkem/rho".into()),
+        Value::Integer(generation.into()),
+    ]))?;
+    let arch_info = to_cbor_bytes(&Value::Array(vec![Value::Text("nm/v3/archive".into())]))?;
+    let state_vault_info = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/vault/state".into()),
+        Value::Integer(generation.into()),
+    ]))?;
+
+    let mut ik_seed = state.crypto.hkdf_sha256(&[], &rs, &ik_info, 32)?;
+    let mut k_cert = state.crypto.hkdf_sha256(&[], &rs, &cert_info, 32)?;
+    let rho = state.crypto.hkdf_sha256(&[], &rs, &rho_info, 32)?;
+    let rho_id_in = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/h/mkem-rho".into()),
+        Value::Bytes(rho.clone()),
+    ]))?;
+    let rho_id = state.crypto.sha256(&rho_id_in)[..8].to_vec();
+    let arch_seed = state.crypto.hkdf_sha256(&[], &rs, &arch_info, 32)?;
+    let mut state_vault_secret = state.crypto.hkdf_sha256(&[], &rs, &state_vault_info, 32)?;
+    if let Ok(arr) = <[u8; 32]>::try_from(state_vault_secret.as_slice()) {
+        state.crypto.set_state_vault_secret(arr);
+        if let Ok(entry) = keyring::Entry::new("me.nerdmail.desktop", "state_vault_secret_hex") {
+            let _ = entry.set_password(&hex::encode(arr));
+        }
+    }
+    state_vault_secret.fill(0);
 
     let ik_kp = Ed25519KeyPair::from_seed_unchecked(&ik_seed)
         .map_err(|_| "failed to construct IK Ed25519 keypair".to_string())?;
     let ik_pub = ik_kp.public_key().as_ref().to_vec();
     let ik_pub_hex = hex::encode(&ik_pub);
 
-    // Query Worker /health for live slot & /api/manifest for monotonic seq
+    // Query Worker /health for live slot, /api/beacon/... for real anchor, & /api/manifest for monotonic seq + existing certs
     let base_url = cur_settings.server_url.trim_end_matches('/').to_string();
     let mut slot = state.beacon.lock().unwrap().slot;
     let mut next_seq = 1u64;
+    let mut anchor_slot = slot.saturating_sub(1);
+    let mut anchor_bytes = vec![0u8; 32];
+    let mut preserved_certs: Vec<Value> = Vec::new();
+    let mut max_not_after_slot = 0u64;
     if !cur_settings.offline_mode {
         if let Ok(resp) = state.http.get(format!("{base_url}/health")).send().await {
             if let Ok(v) = resp.json::<serde_json::Value>().await {
                 if let Some(s) = v.get("slot").and_then(|x| x.as_u64()) {
                     slot = s;
+                    anchor_slot = s.saturating_sub(1);
                     state.beacon.lock().unwrap().slot = s;
+                }
+            }
+        }
+        if let Ok(resp) = state
+            .http
+            .get(format!("{base_url}/api/beacon/eth/v1/beacon/headers/head"))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<serde_json::Value>().await {
+                    if let Some(root_hex) = v.pointer("/data/root").and_then(|x| x.as_str()) {
+                        if let Ok(bytes) = hex::decode(root_hex.trim_start_matches("0x")) {
+                            if bytes.len() == 32 {
+                                anchor_bytes = bytes;
+                            }
+                        }
+                    }
+                    if let Some(bs) = v
+                        .pointer("/data/header/message/slot")
+                        .and_then(|x| x.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| x.as_u64()))
+                    {
+                        anchor_slot = bs;
+                    }
                 }
             }
         }
@@ -237,6 +289,46 @@ pub async fn execute_native_ceremony(
                 if let Ok(v) = resp.json::<serde_json::Value>().await {
                     if let Some(s) = v.get("seq").and_then(|x| x.as_u64()) {
                         next_seq = s + 1;
+                    }
+                    if let Some(mb64) = v.get("manifest_b64").and_then(|x| x.as_str()) {
+                        if let Ok(mbytes) = B64_STD.decode(mb64) {
+                            if let Ok(Value::Map(mm)) = ciborium::from_reader::<Value, _>(mbytes.as_slice()) {
+                                for (k, val) in mm {
+                                    if matches!(k, Value::Text(ref s) if s == "certs") {
+                                        if let Value::Array(arr) = val {
+                                            for cval in arr {
+                                                if let Value::Bytes(cb) = cval {
+                                                    if let Ok(Value::Map(cm)) =
+                                                        ciborium::from_reader::<Value, _>(cb.as_slice())
+                                                    {
+                                                        let mut ck = 11u32;
+                                                        let mut cw_last = 0u64;
+                                                        for (ckey, cfield) in cm {
+                                                            if let Value::Text(s) = ckey {
+                                                                if s == "k" {
+                                                                    if let Value::Integer(n) = cfield {
+                                                                        ck = i128::from(n) as u32;
+                                                                    }
+                                                                } else if s == "w_last" {
+                                                                    if let Value::Integer(n) = cfield {
+                                                                        cw_last = i128::from(n) as u64;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                        let c_not_after = (cw_last + 1) << ck;
+                                                        if c_not_after > slot {
+                                                            max_not_after_slot = max_not_after_slot.max(c_not_after);
+                                                            preserved_certs.push(Value::Bytes(cb));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -248,22 +340,73 @@ pub async fn execute_native_ceremony(
     let holder_pub_bytes = state.crypto.device_pub_bytes();
     let holder_pub_hex = hex::encode(&holder_pub_bytes);
 
-    // Build 1186-byte device mKEM window pk (0xff 0x01 || ... || 32B X25519 pub)
-    let mut device_window_pk = vec![0u8; 1186];
-    device_window_pk[0] = 0xff;
-    device_window_pk[1] = 0x01;
+    // §6.2 Reverse hash chain: s_wlast -> s_{w-1} -> kem_seed_w
     let kem_pub32 = state.crypto.device_kem_pub_bytes();
-    device_window_pk[1186 - 32..].copy_from_slice(&kem_pub32);
+    let window_count = (window.w_last.saturating_sub(window.w_first) + 1) as usize;
+    let cert_sans_root = to_cbor_bytes(&cbor_map_sorted(vec![
+        ("v", Value::Integer(3.into())),
+        ("role", Value::Text("device".into())),
+        ("parent", Value::Bytes(ik_pub.clone())),
+        ("k", Value::Integer((WINDOW_SHIFT as u64).into())),
+        ("w_first", Value::Integer(window.w_first.into())),
+        ("w_last", Value::Integer(window.w_last.into())),
+    ]))?;
+    let cert_sans_root_hash_in = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/h/cert-sans-root".into()),
+        Value::Bytes(cert_sans_root),
+    ]))?;
+    let cert_sans_root_hash = state.crypto.sha256(&cert_sans_root_hash_in);
+    let seed_info = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/cert/seed".into()),
+        Value::Bytes(cert_sans_root_hash.to_vec()),
+        Value::Bytes(holder_pub_bytes.clone()),
+        Value::Integer((WINDOW_SHIFT as u64).into()),
+        Value::Integer(window.w_first.into()),
+        Value::Integer(window.w_last.into()),
+    ]))?;
+    let mut chain_seed = state
+        .crypto
+        .hkdf_sha256(&anchor_bytes, &k_cert, &seed_info, 32)?;
+    let tip_info = to_cbor_bytes(&Value::Array(vec![Value::Text("nm/v3/cert/tip".into())]))?;
+    let mut cur_s = state.crypto.hkdf_sha256(&[], &chain_seed, &tip_info, 32)?;
+    chain_seed.fill(0);
+
+    let mut window_pks: Vec<Vec<u8>> = vec![Vec::new(); window_count];
+    for i in (0..window_count).rev() {
+        let w = window.w_first + i as u64;
+        let kem_info = to_cbor_bytes(&Value::Array(vec![
+            Value::Text("nm/v3/cert/kem".into()),
+            Value::Integer(w.into()),
+        ]))?;
+        let mut kem_seed_w = state.crypto.hkdf_sha256(&[], &cur_s, &kem_info, 32)?;
+        let mut pk_w = vec![0u8; 1186];
+        pk_w[0] = 0xff;
+        pk_w[1] = 0x01;
+        pk_w[2..34].copy_from_slice(&kem_seed_w);
+        pk_w[1186 - 32..].copy_from_slice(&kem_pub32);
+        kem_seed_w.fill(0);
+        window_pks[i] = pk_w;
+        if i > 0 {
+            let step_info = to_cbor_bytes(&Value::Array(vec![
+                Value::Text("nm/v3/cert/step".into()),
+                Value::Integer(w.into()),
+            ]))?;
+            let prev_s = state.crypto.hkdf_sha256(&[], &cur_s, &step_info, 32)?;
+            cur_s.fill(0);
+            cur_s = prev_s;
+        }
+    }
+    cur_s.fill(0);
+    let device_window_pk = window_pks[0].clone();
 
     // Full multi-window Merkle tree covering w_first..=w_last
-    let window_count = (window.w_last.saturating_sub(window.w_first) + 1) as usize;
     let mut window_leaves = Vec::with_capacity(window_count);
-    for i in 0..window_count {
+    for (i, pk_w) in window_pks.iter().enumerate() {
         let w = window.w_first + i as u64;
         let mut leaf_input = Vec::with_capacity(1 + 8 + 1186);
         leaf_input.push(0x00);
         leaf_input.extend_from_slice(&w.to_be_bytes());
-        leaf_input.extend_from_slice(&device_window_pk);
+        leaf_input.extend_from_slice(pk_w);
         window_leaves.push(state.crypto.sha256(&leaf_input));
     }
     let pk_root = merkle_tree_hash(state.crypto.as_ref(), &window_leaves).to_vec();
@@ -287,8 +430,8 @@ pub async fn execute_native_ceremony(
         (
             "anchor",
             cbor_map_sorted(vec![
-                ("slot", Value::Integer(slot.saturating_sub(1).into())),
-                ("root", Value::Bytes(vec![0xaau8; 32])),
+                ("slot", Value::Integer(anchor_slot.into())),
+                ("root", Value::Bytes(anchor_bytes.clone())),
             ]),
         ),
         (
@@ -306,10 +449,10 @@ pub async fn execute_native_ceremony(
                 ("send", Value::Bool(is_full)),
                 ("state_write", Value::Bool(is_full)),
                 ("draft", Value::Bool(is_full)),
-                ("ingest", Value::Bool(false)),
+                ("ingest", Value::Bool(is_full)),
                 ("dns", Value::Bool(is_full)),
                 ("admin", Value::Bool(is_full)),
-                ("delegate", Value::Integer(0.into())),
+                ("delegate", Value::Integer((if is_full { 1u64 } else { 0u64 }).into())),
             ]),
         ),
         ("pk_root", Value::Bytes(pk_root)),
@@ -330,13 +473,24 @@ pub async fn execute_native_ceremony(
     arch_pk[0] = 0xff;
     arch_pk[1] = 0x01;
     arch_pk[2..34].copy_from_slice(&arch_seed);
-    let arch_kid = state.crypto.sha256(&arch_pk)[..16].to_vec();
+    let arch_kid_in = to_cbor_bytes(&Value::Array(vec![
+        Value::Text("nm/v3/h/kid".into()),
+        Value::Array(vec![
+            Value::Integer(0xff01u64.into()),
+            Value::Bytes(rho_id.clone()),
+            Value::Bytes(arch_pk.clone()),
+        ]),
+    ]))?;
+    let arch_kid = state.crypto.sha256(&arch_kid_in)[..16].to_vec();
+
+    preserved_certs.push(Value::Bytes(device_cert_bytes));
+    let manifest_not_after_slot = window.not_after_slot.max(max_not_after_slot);
 
     let manifest_val = cbor_map_sorted(vec![
         ("v", Value::Integer(3.into())),
         ("gen", Value::Integer(generation.into())),
         ("seq", Value::Integer(next_seq.into())),
-        ("not_after_slot", Value::Integer(window.not_after_slot.into())),
+        ("not_after_slot", Value::Integer(manifest_not_after_slot.into())),
         ("ik_pub", Value::Bytes(ik_pub.clone())),
         (
             "archive",
@@ -373,7 +527,7 @@ pub async fn execute_native_ceremony(
             ]),
         ),
         ("suites", Value::Array(vec![Value::Integer(1.into())])),
-        ("certs", Value::Array(vec![Value::Bytes(device_cert_bytes)])),
+        ("certs", Value::Array(preserved_certs)),
         ("grants", Value::Array(vec![])),
         ("vault", Value::Array(vec![])),
         ("dkim", Value::Array(vec![])),
@@ -384,9 +538,9 @@ pub async fn execute_native_ceremony(
         (
             "lc_trust",
             cbor_map_sorted(vec![
-                ("epoch", Value::Integer((slot / 32).into())),
-                ("root", Value::Bytes(vec![0xaau8; 32])),
-                ("slot", Value::Integer(slot.saturating_sub(1).into())),
+                ("epoch", Value::Integer((anchor_slot / 32).into())),
+                ("root", Value::Bytes(anchor_bytes)),
+                ("slot", Value::Integer(anchor_slot.into())),
             ]),
         ),
         ("log_head", Value::Bytes(vec![0u8; 32])),
@@ -452,7 +606,7 @@ pub async fn execute_native_ceremony(
                             .collect();
                         let pk_path = format!("/api/o/cert/{cert_hash_hex}/pk/{w}");
                         if let Ok(pk_body) = to_cbor_bytes(&cbor_map_sorted(vec![
-                            ("pk", Value::Bytes(device_window_pk.clone())),
+                            ("pk", Value::Bytes(window_pks[i].clone())),
                             ("index", Value::Integer((i as u64).into())),
                             ("size", Value::Integer((window_leaves.len() as u64).into())),
                             ("path", Value::Array(path_nodes)),

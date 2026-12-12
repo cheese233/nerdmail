@@ -205,6 +205,230 @@ let dispatch op args : (string, string) result =
               Ok (bool_out ok)
           | _ -> Error "ERR_INPUT")
       | _ -> Error "ERR_INPUT")
+  | "lc_verify_historical_block_root" -> (
+      match args with
+      | [
+          fork_s;
+          fin_slot_s;
+          fin_state_root;
+          target_slot_s;
+          capella_start_slot_s;
+          block_root;
+          block_summary_root;
+          summary_root;
+          summaries_list_root;
+          summaries_data_root;
+          summaries_length_s;
+          state_branch_cbor;
+          summary_branch_cbor;
+          block_summary_branch_cbor;
+          slot_branch_cbor;
+        ] -> (
+          match
+            ( Lc.fork_of_string fork_s,
+              int_arg fin_slot_s,
+              int_arg target_slot_s,
+              int_arg capella_start_slot_s,
+              int_arg summaries_length_s,
+              decode_bytes_array state_branch_cbor,
+              decode_bytes_array summary_branch_cbor,
+              decode_bytes_array block_summary_branch_cbor,
+              decode_bytes_array slot_branch_cbor )
+          with
+          | ( Some fork,
+              Ok fin_slot,
+              Ok target_slot,
+              Ok capella_start_slot,
+              Ok summaries_length,
+              Ok state_branch,
+              Ok summary_branch,
+              Ok block_summary_branch,
+              Ok slot_branch ) ->
+              let dummy_sc =
+                { Ssz.pubkeys = []; aggregate_pubkey = String.make 48 '\000' }
+              in
+              let header =
+                {
+                  Ssz.slot = fin_slot;
+                  proposer_index = 0;
+                  parent_root = String.make 32 '\000';
+                  state_root = fin_state_root;
+                  body_root = String.make 32 '\000';
+                }
+              in
+              let st =
+                {
+                  Lc.genesis_validators_root = String.make 32 '\000';
+                  finalized_header = header;
+                  optimistic_header = header;
+                  current_sync_committee = dummy_sc;
+                  next_sync_committee = None;
+                  fork;
+                }
+              in
+              let proof =
+                Lc.Historical_summary
+                  {
+                    target_slot;
+                    capella_start_slot;
+                    block_root;
+                    block_summary_root;
+                    summary_root;
+                    summaries_list_root;
+                    summaries_data_root;
+                    summaries_length;
+                    state_branch;
+                    summary_branch;
+                    block_summary_branch;
+                    slot_branch;
+                  }
+              in
+              let ok =
+                match Lc.verify_block_root_proof st proof with Ok () -> true | Error _ -> false
+              in
+              Ok (bool_out ok)
+          | _ -> Error "ERR_INPUT")
+      | _ -> Error "ERR_INPUT")
+  | "lc_bootstrap" -> (
+      match args with
+      | [
+          fork_s;
+          genesis_validators_root;
+          trusted_block_root;
+          slot_s;
+          proposer_s;
+          parent_root;
+          state_root;
+          body_root;
+          sc_pubkeys_cbor;
+          sc_agg_pk;
+          sc_branch_cbor;
+        ] -> (
+          match
+            ( Lc.fork_of_string fork_s,
+              int_arg slot_s,
+              int_arg proposer_s,
+              decode_bytes_array sc_pubkeys_cbor,
+              decode_bytes_array sc_branch_cbor )
+          with
+          | Some fork, Ok slot, Ok proposer_index, Ok pubkeys, Ok branch ->
+              let header =
+                { Ssz.slot; proposer_index; parent_root; state_root; body_root }
+              in
+              let sc = { Ssz.pubkeys; aggregate_pubkey = sc_agg_pk } in
+              let bs =
+                {
+                  Lc.header;
+                  current_sync_committee = sc;
+                  current_sync_committee_branch = branch;
+                }
+              in
+              (match
+                 Lc.initialize_store ~genesis_validators_root ~trusted_block_root ~fork bs
+               with
+              | Error e -> Error (Lc.error_to_string e)
+              | Ok st ->
+                  Ok
+                    (Nmcbor.encode
+                       (Nmcbor.Map
+                          [
+                            (Nmcbor.Text "fork", Nmcbor.Text (Lc.fork_to_string st.fork));
+                            (Nmcbor.Text "finalized_slot", Nmcbor.Int st.finalized_header.slot);
+                            (Nmcbor.Text "finalized_state_root", Nmcbor.Bytes st.finalized_header.state_root);
+                            (Nmcbor.Text "optimistic_slot", Nmcbor.Int st.optimistic_header.slot);
+                          ])))
+          | _ -> Error "ERR_INPUT")
+      | _ -> Error "ERR_INPUT")
+  | "lc_process_update" -> (
+      match args with
+      | [
+          fork_s;
+          current_slot_s;
+          genesis_validators_root;
+          fin_slot_s;
+          fin_state_root;
+          sc_pubkeys_cbor;
+          sc_agg_pk;
+          att_slot_s;
+          att_proposer_s;
+          att_parent_root;
+          att_state_root;
+          att_body_root;
+          sig_bits;
+          sig_bytes;
+          sig_slot_s;
+          fork_version;
+        ] -> (
+          match
+            ( Lc.fork_of_string fork_s,
+              int_arg current_slot_s,
+              int_arg fin_slot_s,
+              int_arg att_slot_s,
+              int_arg att_proposer_s,
+              int_arg sig_slot_s,
+              decode_bytes_array sc_pubkeys_cbor )
+          with
+          | ( Some fork,
+              Ok current_slot,
+              Ok fin_slot,
+              Ok att_slot,
+              Ok att_proposer,
+              Ok sig_slot,
+              Ok pubkeys ) ->
+              let fin_hdr =
+                {
+                  Ssz.slot = fin_slot;
+                  proposer_index = 0;
+                  parent_root = String.make 32 '\000';
+                  state_root = fin_state_root;
+                  body_root = String.make 32 '\000';
+                }
+              in
+              let st =
+                {
+                  Lc.genesis_validators_root;
+                  finalized_header = fin_hdr;
+                  optimistic_header = fin_hdr;
+                  current_sync_committee = { Ssz.pubkeys; aggregate_pubkey = sc_agg_pk };
+                  next_sync_committee = None;
+                  fork;
+                }
+              in
+              let u =
+                {
+                  Lc.attested_header =
+                    {
+                      Ssz.slot = att_slot;
+                      proposer_index = att_proposer;
+                      parent_root = att_parent_root;
+                      state_root = att_state_root;
+                      body_root = att_body_root;
+                    };
+                  next_sync_committee = None;
+                  next_sync_committee_branch = [];
+                  finalized_header = None;
+                  finalized_branch = [];
+                  sync_aggregate =
+                    { sync_committee_bits = sig_bits; sync_committee_signature = sig_bytes };
+                  signature_slot = sig_slot;
+                  fork;
+                  fork_version;
+                }
+              in
+              (match Lc.process_update ~current_slot st u with
+              | Error e -> Error (Lc.error_to_string e)
+              | Ok st2 ->
+                  Ok
+                    (Nmcbor.encode
+                       (Nmcbor.Map
+                          [
+                            (Nmcbor.Text "fork", Nmcbor.Text (Lc.fork_to_string st2.fork));
+                            (Nmcbor.Text "finalized_slot", Nmcbor.Int st2.finalized_header.slot);
+                            (Nmcbor.Text "optimistic_slot", Nmcbor.Int st2.optimistic_header.slot);
+                            (Nmcbor.Text "optimistic_state_root", Nmcbor.Bytes st2.optimistic_header.state_root);
+                          ])))
+          | _ -> Error "ERR_INPUT")
+      | _ -> Error "ERR_INPUT")
   | _ -> Error "ERR_UNSUPPORTED"
 
 let () =
@@ -217,7 +441,7 @@ let () =
           "abi 3";
           "profile light-client";
           "forks altair bellatrix capella deneb electra";
-          "ops 8";
+          "ops 11";
           "op bls_verify";
           "op bls_fast_aggregate_verify";
           "op bls_sk_to_pk";

@@ -12,7 +12,7 @@ async function readForm(req: Request): Promise<Record<string, string>> {
 export function createCeremonyApp(ceremonyOrigin = "https://ceremony.nerdmail.local") {
   const app = new Hono().basePath("/ceremony-api");
   const liveSlot = () => Math.floor((Math.floor(Date.now() / 1000) - 1606824023) / 12);
-  const anchorRootHex = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4";
+  const anchorRootHex = "";
 
   app.get("/status", (c) => {
     const currentSlot = liveSlot();
@@ -22,7 +22,7 @@ export function createCeremonyApp(ceremonyOrigin = "https://ceremony.nerdmail.lo
       rpId: new URL(ceremonyOrigin).hostname,
       slot: currentSlot,
       anchorRootHex,
-      releaseAudit: "nmcore.wasm export hash verified (seal-only)",
+      releaseAudit: "unverified (dev mode — release.json / Sigstore not verified)",
       maxDevDays: 36.4,
       defaultWindow: preview,
     });

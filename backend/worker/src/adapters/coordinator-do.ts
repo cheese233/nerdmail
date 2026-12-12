@@ -98,43 +98,20 @@ export class CoordinatorDO extends DurableObject {
     });
   }
 
+  /** §9.1 Ephemeral in-memory ingest Ed25519 keypair (extractable: false, NEVER persisted to DO storage). */
   private async ensureIngestKey(): Promise<{ privateKey: CryptoKey; pubBytes: Uint8Array }> {
     if (this.ingestKey && this.ingestPubBytes) {
       return { privateKey: this.ingestKey, pubBytes: this.ingestPubBytes };
     }
-    const stored = await this.ctx.storage.get<{ pkcs8: Uint8Array; pub: Uint8Array }>(
-      "ingest_keypair_bytes",
-    );
-    if (stored) {
-      const privateKey = await globalThis.crypto.subtle.importKey(
-        "pkcs8",
-        toAb(stored.pkcs8),
-        "Ed25519",
-        false,
-        ["sign"],
-      );
-      this.ingestKey = privateKey;
-      this.ingestPubBytes = new Uint8Array(stored.pub);
-      return { privateKey, pubBytes: this.ingestPubBytes };
-    }
-    const kp = (await globalThis.crypto.subtle.generateKey("Ed25519", true, [
+    const kp = (await globalThis.crypto.subtle.generateKey("Ed25519", false, [
       "sign",
       "verify",
     ])) as CryptoKeyPair;
-    const pkcs8 = new Uint8Array(await globalThis.crypto.subtle.exportKey("pkcs8", kp.privateKey));
     const spki = new Uint8Array(await globalThis.crypto.subtle.exportKey("spki", kp.publicKey));
     const pub = spki.slice(-32);
-    await this.ctx.storage.put("ingest_keypair_bytes", { pkcs8, pub });
-    const nonExtractable = await globalThis.crypto.subtle.importKey(
-      "pkcs8",
-      toAb(pkcs8),
-      "Ed25519",
-      false,
-      ["sign"],
-    );
-    this.ingestKey = nonExtractable;
+    this.ingestKey = kp.privateKey;
     this.ingestPubBytes = pub;
-    return { privateKey: nonExtractable, pubBytes: pub };
+    return { privateKey: kp.privateKey, pubBytes: pub };
   }
 
   private getKv(k: string): string | null {
@@ -348,11 +325,13 @@ export class CoordinatorDO extends DurableObject {
       .toArray();
     if (leafRows.length === 0) return { created: false };
 
-    const { privateKey, pubBytes } = await this.ensureIngestKey();
     const activeCertB64 = this.getKv("active_ingest_cert");
-    const ingestCertId = activeCertB64
-      ? base64Decode(activeCertB64)
-      : (await sha256Bytes(pubBytes)).subarray(0, 16);
+    // §9.1 / §9.3 Do NOT emit ingest_cp when no active registered ingest cert exists
+    if (!activeCertB64) {
+      return { created: false };
+    }
+    const { privateKey } = await this.ensureIngestKey();
+    const ingestCertId = base64Decode(activeCertB64);
 
     const cpStateRaw = this.getKv("cp_state");
     const cpState = cpStateRaw

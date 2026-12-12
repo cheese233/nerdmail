@@ -363,7 +363,7 @@ let sign ~ik_seed (base : t) : (signed, error) result =
     let pub = Nmcore.Ed25519.public_of_seed ik_seed in
     if not (Nmcore.Bytes_util.equal_ct pub base.ik_pub) then Error Bad_signature
     else
-      let msg = Nmcore.Domain.sig_input "manifest" (to_cbor base) in
+      let msg = Nmcore.Domain.sig_input "manifest" (Nmcbor.Bytes (encode base)) in
       let signature = Nmcore.Ed25519.sign ~seed:ik_seed ~msg in
       Ok { base; signature }
 
@@ -375,7 +375,7 @@ let verify ~expected_ik_pub (s : signed) : (unit, error) result =
     if not (Nmcore.Bytes_util.equal_ct expected_ik_pub s.base.ik_pub) then
       Error Bad_signature
     else
-      let msg = Nmcore.Domain.sig_input "manifest" (to_cbor s.base) in
+      let msg = Nmcore.Domain.sig_input "manifest" (Nmcbor.Bytes (encode s.base)) in
       if Nmcore.Ed25519.verify_bool ~pub:expected_ik_pub ~msg ~signature:s.signature then
         Ok ()
       else Error Bad_signature

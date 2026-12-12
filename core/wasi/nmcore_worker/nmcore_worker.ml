@@ -168,6 +168,27 @@ let dispatch op args : (string, Types.error) result =
                     (Nmwasi_driver.mkem_out ~header:res.header ~grp:res.grp_id
                        ~shares:res.shares)))
       | _ -> bad "args")
+  | "ed_generate" -> (
+      match args with
+      | [] -> (
+          match Seal.random 32 with
+          | Error e -> Error e
+          | Ok seed ->
+              let pub = Nmcore.Ed25519.public_of_seed seed in
+              Ok
+                (Nmcbor.encode
+                   (Nmcbor.Map
+                      [
+                        (Nmcbor.Text "seed", Nmcbor.Bytes seed);
+                        (Nmcbor.Text "pub", Nmcbor.Bytes pub);
+                      ])))
+      | _ -> bad "args")
+  | "ed_sign" -> (
+      match args with
+      | [ seed; msg ] ->
+          if String.length seed <> 32 then Error Types.Err_input
+          else Ok (Nmcore.Ed25519.sign ~seed ~msg)
+      | _ -> bad "args")
   | "ed_verify" -> (
       match args with
       | [ pub; msg; signature ] ->

@@ -259,7 +259,14 @@ const worker = new cloudflare.WorkersScript(
                 "/.well-known/*",
                 "/local/*",
               ],
-              headers: "/sw.js\n  Cache-Control: no-cache\n  Service-Worker-Allowed: /\n",
+              headers:
+                "/*\n" +
+                "  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' wss: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\n" +
+                "  X-Content-Type-Options: nosniff\n" +
+                "  Referrer-Policy: no-referrer\n" +
+                "/sw.js\n" +
+                "  Cache-Control: no-cache\n" +
+                "  Service-Worker-Allowed: /\n",
             },
           },
         }

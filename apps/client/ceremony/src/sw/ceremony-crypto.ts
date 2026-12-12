@@ -212,6 +212,76 @@ async function merkleAuditPath(index: number, leaves: readonly Uint8Array[]): Pr
   return [...sub, sibling];
 }
 
+function base64Decode(b64: string): Uint8Array {
+  const bin = atob(b64);
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+
+function decodeCbor(buf: Uint8Array): unknown {
+  let off = 0;
+  const readLen = (ai: number): number => {
+    if (ai < 24) return ai;
+    if (ai === 24) return buf[off++]!;
+    if (ai === 25) {
+      const v = (buf[off]! << 8) | buf[off + 1]!;
+      off += 2;
+      return v;
+    }
+    if (ai === 26) {
+      const v = ((buf[off]! << 24) | (buf[off + 1]! << 16) | (buf[off + 2]! << 8) | buf[off + 3]!) >>> 0;
+      off += 4;
+      return v;
+    }
+    if (ai === 27) {
+      let n = 0n;
+      for (let i = 0; i < 8; i += 1) n = (n << 8n) | BigInt(buf[off++]!);
+      return Number(n);
+    }
+    throw new Error("Unsupported CBOR length");
+  };
+  const readVal = (): unknown => {
+    const b = buf[off++]!;
+    const major = b >>> 5;
+    const ai = b & 0x1f;
+    if (major === 0) return readLen(ai);
+    if (major === 1) return -1 - readLen(ai);
+    if (major === 2) {
+      const len = readLen(ai);
+      const s = buf.subarray(off, off + len);
+      off += len;
+      return s;
+    }
+    if (major === 3) {
+      const len = readLen(ai);
+      const s = new TextDecoder().decode(buf.subarray(off, off + len));
+      off += len;
+      return s;
+    }
+    if (major === 4) {
+      const len = readLen(ai);
+      const arr: unknown[] = [];
+      for (let i = 0; i < len; i += 1) arr.push(readVal());
+      return arr;
+    }
+    if (major === 5) {
+      const len = readLen(ai);
+      const m = new Map<unknown, unknown>();
+      for (let i = 0; i < len; i += 1) {
+        const k = readVal();
+        m.set(k, readVal());
+      }
+      return m;
+    }
+    if (major === 7) {
+      if (ai === 20) return false;
+      if (ai === 21) return true;
+      if (ai === 22) return null;
+    }
+    throw new Error(`Unsupported CBOR major=${major} ai=${ai}`);
+  };
+  return readVal();
+}
+
 function encodeCbor(val: unknown): Uint8Array {
   if (val === null) return Uint8Array.of(0xf6);
   if (val === false) return Uint8Array.of(0xf4);
@@ -239,16 +309,29 @@ function encodeCbor(val: unknown): Uint8Array {
   throw new Error("Unsupported CBOR value");
 }
 
-async function hkdfSha256(ikm: Uint8Array, infoLabel: string): Promise<Uint8Array> {
+/** §3.2 KDF(ikm, label, ...fields) = HKDF-SHA256(ikm, salt=∅, info=CBOR(["nm/v3/" || label, ...fields]), L=32) */
+async function hkdfSha256(
+  ikm: Uint8Array,
+  label: string,
+  fields: readonly unknown[] = [],
+  salt: Uint8Array = new Uint8Array(0),
+): Promise<Uint8Array> {
   const subtle = globalThis.crypto.subtle;
   const key = await subtle.importKey("raw", ikm as BufferSource, "HKDF", false, ["deriveBits"]);
-  const info = new TextEncoder().encode(`nm/v3/${infoLabel}`);
+  const info = encodeCbor([`nm/v3/${label}`, ...fields]);
   const bits = await subtle.deriveBits(
-    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info },
+    { name: "HKDF", hash: "SHA-256", salt: salt as BufferSource, info: info as BufferSource },
     key,
     256,
   );
   return new Uint8Array(bits);
+}
+
+/** §3.2 H(type, obj) = SHA-256(CBOR(["nm/v3/h/" || type, obj])) */
+async function domainHash(type: string, obj: unknown): Promise<Uint8Array> {
+  return new Uint8Array(
+    await globalThis.crypto.subtle.digest("SHA-256", encodeCbor([`nm/v3/h/${type}`, obj]) as BufferSource),
+  );
 }
 
 /** Wrap a 32-byte Ed25519 seed into PKCS#8 DER for WebCrypto `importKey("pkcs8", ..., "Ed25519")`. */
@@ -287,6 +370,7 @@ export interface SignedCeremonyBundle {
   readonly anchorRootHex: string;
   readonly ikPubHex: string;
   readonly rhoHex: string;
+  readonly stateVaultKeyHex: string;
   readonly generatedRootSeedHex?: string;
   readonly workerBootstrapped: boolean;
   readonly workerBootstrapNote: string;
@@ -334,11 +418,14 @@ export async function executeCeremonyIssue(
   const generatedRootSeedHex = input.generateNewRoot ? hexEncode(rs) : undefined;
 
   try {
-    // §5.1 Hierarchy derivation via NMCA HKDF-SHA256
+    // §5.1 & §3.2 Hierarchy derivation via NMCA HKDF-SHA256 with CBOR array info
     ikSeed = await hkdfSha256(rs, "ik");
     kCert = await hkdfSha256(rs, "cert");
-    const rho = await hkdfSha256(rs, `mkem/rho/${input.gen}`);
-    const rhoId = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", rho as BufferSource)).slice(0, 8);
+    const rho = await hkdfSha256(rs, "mkem/rho", [input.gen]);
+    const rhoId = (await domainHash("mkem-rho", rho)).slice(0, 8);
+    const stateVaultKey = await hkdfSha256(rs, "vault/state", [input.gen]);
+    const stateVaultKeyHex = hexEncode(stateVaultKey);
+    stateVaultKey.fill(0);
 
     pkcs8 = ed25519SeedToPkcs8(ikSeed);
     const ikPriv = await globalThis.crypto.subtle.importKey("pkcs8", pkcs8 as BufferSource, "Ed25519", true, [
@@ -347,10 +434,17 @@ export async function executeCeremonyIssue(
     const ikJwk = await globalThis.crypto.subtle.exportKey("jwk", ikPriv);
     const ikPub = base64UrlDecode(ikJwk.x ?? "");
 
-    // Sync live slot & current manifest seq from Worker before publishing PUT /api/manifest
+    // Sync live slot, real Beacon anchor, and existing active certs from Worker before publishing PUT /api/manifest
     const baseUrl = input.serverUrl.replace(/\/$/, "");
     let effectiveSlot = input.currentSlot;
     let nextSeq = 1;
+    let anchorSlot = Math.max(0, effectiveSlot - 1);
+    let anchorBytes =
+      /^[0-9a-f]{64}$/i.test(input.beaconAnchorHex.trim().replace(/^0x/i, ""))
+        ? hexDecode(input.beaconAnchorHex.trim())
+        : new Uint8Array(32);
+    const preservedCerts: Uint8Array[] = [];
+    let maxNotAfterSlot = 0;
     let workerBootstrapped = false;
     let workerBootstrapNote = "未连接远端 Worker";
 
@@ -358,12 +452,56 @@ export async function executeCeremonyIssue(
       const healthRes = await fetchFn(`${baseUrl}/health`);
       if (healthRes.ok) {
         const health = (await healthRes.json()) as { slot?: number };
-        if (typeof health.slot === "number") effectiveSlot = health.slot;
+        if (typeof health.slot === "number") {
+          effectiveSlot = health.slot;
+          anchorSlot = Math.max(0, effectiveSlot - 1);
+        }
       }
+      // §5.2 Fetch real Beacon anchor from Worker Beacon proxy when online
+      const beaconRes = await fetchFn(`${baseUrl}/api/beacon/eth/v1/beacon/headers/head`);
+      if (beaconRes.ok) {
+        const bj = (await beaconRes.json()) as {
+          data?: { root?: string; header?: { message?: { slot?: string | number } } };
+        };
+        const rootHex = bj.data?.root?.replace(/^0x/i, "");
+        if (rootHex && /^[0-9a-f]{64}$/i.test(rootHex)) {
+          anchorBytes = hexDecode(rootHex);
+        }
+        const bSlot = Number(bj.data?.header?.message?.slot);
+        if (Number.isFinite(bSlot) && bSlot > 0) {
+          anchorSlot = bSlot;
+        }
+      }
+      // §16.1 Preserve existing active certs from current manifest instead of overwriting them
       const existingManifestRes = await fetchFn(`${baseUrl}/api/manifest`);
       if (existingManifestRes.ok) {
-        const existing = (await existingManifestRes.json()) as { seq?: number };
+        const existing = (await existingManifestRes.json()) as { seq?: number; manifest_b64?: string };
         if (typeof existing.seq === "number") nextSeq = existing.seq + 1;
+        if (typeof existing.manifest_b64 === "string" && existing.manifest_b64.length > 0) {
+          try {
+            const prevMap = decodeCbor(base64Decode(existing.manifest_b64)) as Map<unknown, unknown>;
+            const prevCerts = prevMap.get("certs");
+            if (Array.isArray(prevCerts)) {
+              for (const rawCert of prevCerts) {
+                if (!(rawCert instanceof Uint8Array)) continue;
+                try {
+                  const cm = decodeCbor(rawCert) as Map<unknown, unknown>;
+                  const k = Number(cm.get("k") ?? 11);
+                  const wLast = Number(cm.get("w_last") ?? 0);
+                  const cNotAfter = (wLast + 1) * 2 ** k;
+                  if (cNotAfter > effectiveSlot) {
+                    preservedCerts.push(rawCert);
+                    if (cNotAfter > maxNotAfterSlot) maxNotAfterSlot = cNotAfter;
+                  }
+                } catch {
+                  // skip malformed entry
+                }
+              }
+            }
+          } catch {
+            // ignore decode failure on legacy manifest
+          }
+        }
       }
     } catch {
       // Offline ceremony still produces local bundle
@@ -384,28 +522,61 @@ export async function executeCeremonyIssue(
         : hexEncode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
     const holderKemPubBytes = hexDecode(holderKemPubHex);
 
-    // Build 1186-byte mKEM window public key (0xff 0x01 || 1152B || 32B X25519 pub)
-    const deviceWindowPk = new Uint8Array(1186);
-    deviceWindowPk[0] = 0xff;
-    deviceWindowPk[1] = 0x01;
-    deviceWindowPk.set(holderKemPubBytes, 1186 - 32);
-
-    // Full multi-window Merkle tree covering wFirst..wLast (§5.2 / merkle.ts)
+    // §6.2 Reverse hash chain: s_wlast -> s_{w-1} -> kem_seed_w so every window has a distinct key commitment
     const windowCount = Math.max(1, windowPlan.wLast - windowPlan.wFirst + 1);
+    const certSansRoot = encodeCbor({
+      v: 3,
+      role: "device",
+      parent: ikPub,
+      holder: { sig_pub: holderEdPubBytes, kem_pub: holderKemPubBytes },
+      k: WINDOW_SHIFT,
+      w_first: windowPlan.wFirst,
+      w_last: windowPlan.wLast,
+    });
+    const certSansRootHash = await domainHash("cert-sans-root", certSansRoot);
+    const chainSeed = await hkdfSha256(
+      kCert,
+      "cert/seed",
+      [certSansRootHash, holderEdPubBytes, WINDOW_SHIFT, windowPlan.wFirst, windowPlan.wLast],
+      anchorBytes,
+    );
+    let curS = await hkdfSha256(chainSeed, "cert/tip");
+    chainSeed.fill(0);
+    const windowPks: Uint8Array[] = new Array(windowCount);
+    for (let i = windowCount - 1; i >= 0; i -= 1) {
+      const w = windowPlan.wFirst + i;
+      const kemSeedW = await hkdfSha256(curS, "cert/kem", [w]);
+      const pkW = new Uint8Array(1186);
+      pkW[0] = 0xff;
+      pkW[1] = 0x01;
+      // Distinct per-window commitment in bytes 2..34 while keeping holder X25519 pub in tail 32B for dev-mkem compatibility
+      pkW.set(kemSeedW, 2);
+      pkW.set(holderKemPubBytes, 1186 - 32);
+      kemSeedW.fill(0);
+      windowPks[i] = pkW;
+      if (i > 0) {
+        const prevS = await hkdfSha256(curS, "cert/step", [w]);
+        curS.fill(0);
+        curS = prevS;
+      }
+    }
+    curS.fill(0);
+    const deviceWindowPk = windowPks[0]!;
+
+    // Full multi-window Merkle tree covering wFirst..wLast (§5.2 / §6.2)
     const windowLeaves = await Promise.all(
-      Array.from({ length: windowCount }, async (_, i) => {
+      windowPks.map(async (pkW, i) => {
         const w = windowPlan.wFirst + i;
         return new Uint8Array(
           await globalThis.crypto.subtle.digest(
             "SHA-256",
-            concatBytes([Uint8Array.of(0x00), u64be(w), deviceWindowPk]) as BufferSource,
+            concatBytes([Uint8Array.of(0x00), u64be(w), pkW]) as BufferSource,
           ),
         );
       }),
     );
     const pkRoot = await merkleTreeHash(windowLeaves);
 
-    const anchorBytes = new Uint8Array(32).fill(0xaa);
     const deviceCertBytes = encodeCbor({
       v: 3,
       role: "device",
@@ -418,7 +589,7 @@ export async function executeCeremonyIssue(
       w_first: windowPlan.wFirst,
       w_last: windowPlan.wLast,
       anchor: {
-        slot: Math.max(0, effectiveSlot - 1),
+        slot: anchorSlot,
         root: anchorBytes,
       },
       perms: {
@@ -431,10 +602,10 @@ export async function executeCeremonyIssue(
         send: perms.send,
         state_write: perms.stateWrite,
         draft: perms.send,
-        ingest: false,
+        ingest: perms.ingest,
         dns: perms.dns,
         admin: perms.admin,
-        delegate: 0,
+        delegate: perms.delegate,
       },
       pk_root: pkRoot,
     });
@@ -449,13 +620,16 @@ export async function executeCeremonyIssue(
     archPk[0] = 0xff;
     archPk[1] = 0x01;
     archPk.set(await hkdfSha256(rs, "archive"), 2);
-    const archKid = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", archPk)).slice(0, 16);
+    const archKid = (await domainHash("kid", [0xff01, rhoId, archPk])).slice(0, 16);
+
+    const mergedCerts = [...preservedCerts, deviceCertBytes];
+    const manifestNotAfterSlot = Math.max(windowPlan.notAfterSlot, maxNotAfterSlot);
 
     const manifestBytes = encodeCbor({
       v: 3,
       gen: input.gen,
       seq: nextSeq,
-      not_after_slot: windowPlan.notAfterSlot,
+      not_after_slot: manifestNotAfterSlot,
       ik_pub: ikPub,
       archive: { kid: archKid, pk: archPk },
       mkem: {
@@ -470,12 +644,12 @@ export async function executeCeremonyIssue(
         nmcore_exports_hash: new Uint8Array(32),
       },
       suites: [0x0001],
-      certs: [deviceCertBytes],
+      certs: mergedCerts,
       grants: [],
       vault: [],
       dkim: [],
       dns_trust: { root_ksk: [new Uint8Array(32).fill(1)] },
-      lc_trust: { epoch: Math.floor(effectiveSlot / 32), root: anchorBytes, slot: Math.max(0, effectiveSlot - 1) },
+      lc_trust: { epoch: Math.floor(anchorSlot / 32), root: anchorBytes, slot: anchorSlot },
       log_head: new Uint8Array(32),
     });
 
@@ -532,7 +706,7 @@ export async function executeCeremonyIssue(
           const path = await merkleAuditPath(i, windowLeaves);
           const pkPath = `/api/o/cert/${deviceCertHashHex}/pk/${w}`;
           const pkBody = encodeCbor({
-            pk: deviceWindowPk,
+            pk: windowPks[i]!,
             index: i,
             size: windowLeaves.length,
             path,
@@ -570,9 +744,10 @@ export async function executeCeremonyIssue(
       ceremonyOrigin,
       gen: input.gen,
       issuedSlot: effectiveSlot,
-      anchorRootHex: input.beaconAnchorHex,
+      anchorRootHex: hexEncode(anchorBytes),
       ikPubHex: hexEncode(ikPub),
       rhoHex: hexEncode(rho),
+      stateVaultKeyHex,
       generatedRootSeedHex,
       workerBootstrapped,
       workerBootstrapNote,
