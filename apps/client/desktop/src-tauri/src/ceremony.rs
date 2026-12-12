@@ -318,7 +318,7 @@ pub async fn execute_native_ceremony(
             cbor_map_sorted(vec![
                 (
                     "sigstore_identity",
-                    Value::Text("https://github.com/nerdmail/nerdmail/.github/workflows/release.yml".into()),
+                    Value::Text("https://github.com/cheese233/nerdmail/.github/workflows/release.yml".into()),
                 ),
                 ("release_key_pub", Value::Bytes(ik_pub.clone())),
                 ("min_version", Value::Text("3.0.0".into())),

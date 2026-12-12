@@ -2,6 +2,9 @@
   "name": "nerdmail",
   "private": true,
   "version": "0.1.0",
+  "author": "cheese233",
+  "license": "ISC",
+  "repository": "https://github.com/cheese233/nerdmail",
   "type": "module",
   "packageManager": "pnpm@10.0.0",
   "scripts": {

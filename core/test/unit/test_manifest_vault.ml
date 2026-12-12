@@ -72,7 +72,7 @@ let sample_manifest rk : M.t =
       };
     release_pin =
       {
-        sigstore_identity = "https://github.com/nerdmail/nerdmail/.github/workflows/release.yml";
+        sigstore_identity = "https://github.com/cheese233/nerdmail/.github/workflows/release.yml";
         release_key_pub = one32;
         min_version = "3.0.0";
         nmcore_exports_hash = zero32;

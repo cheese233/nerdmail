@@ -174,4 +174,4 @@ vectors keep their upstream licences (`test/vectors/README.md`).
 
 ## License
 
-MIT.
+ISC.

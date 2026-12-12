@@ -464,7 +464,7 @@ export async function executeCeremonyIssue(
         rhos: [{ gen: input.gen, rho_id: rhoId, rho }],
       },
       release_pin: {
-        sigstore_identity: "https://github.com/nerdmail/nerdmail/.github/workflows/release.yml",
+        sigstore_identity: "https://github.com/cheese233/nerdmail/.github/workflows/release.yml",
         release_key_pub: ikPub,
         min_version: "3.0.0",
         nmcore_exports_hash: new Uint8Array(32),

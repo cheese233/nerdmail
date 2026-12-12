@@ -2,6 +2,9 @@
 name = "nerdmail-desktop"
 version = "0.1.0"
 edition = "2024"
+authors = ["cheese233"]
+license = "ISC"
+repository = "https://github.com/cheese233/nerdmail"
 description = "NerdMail v3 Tauri v2 desktop backend (in-process Axum Router + rustls/aws-lc-rs NMCA v3 ABI + Wasmtime AOT + SQLite FTS5)"
 
 [lib]

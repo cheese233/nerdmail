@@ -1,6 +1,9 @@
 {
   "name": "@nerdmail/infra",
   "version": "0.1.0",
+  "author": "cheese233",
+  "license": "ISC",
+  "repository": "https://github.com/cheese233/nerdmail",
   "private": true,
   "type": "module",
   "main": "index.ts",

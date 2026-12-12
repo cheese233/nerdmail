@@ -128,7 +128,7 @@ describe("@nerdmail/backend-core end-to-end", () => {
       archive: { kid: new Uint8Array(16).fill(1), pk: archPk },
       mkem: { kem_id: 0xff01, current: rhoId, rhos: [{ gen: 1, rho_id: rhoId, rho }] },
       release_pin: {
-        sigstore_identity: "https://github.com/nerdmail/nerdmail/.github/workflows/release.yml",
+        sigstore_identity: "https://github.com/cheese233/nerdmail/.github/workflows/release.yml",
         release_key_pub: new Uint8Array(32).fill(2),
         min_version: "3.0.0",
         nmcore_exports_hash: new Uint8Array(32).fill(3),

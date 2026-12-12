@@ -3,11 +3,12 @@
 (name nerdmail_core)
 (version 0.1.0)
 
-(license MIT)
-(authors "NerdMail")
-(maintainers "NerdMail")
-(homepage "https://github.com/nerdmail/nerdmail")
-(bug_reports "https://github.com/nerdmail/nerdmail/issues")
+(license ISC)
+(authors "cheese233")
+(maintainers "cheese233")
+(source (github cheese233/nerdmail))
+(homepage "https://github.com/cheese233/nerdmail")
+(bug_reports "https://github.com/cheese233/nerdmail/issues")
 
 (implicit_transitive_deps false)
 (generate_opam_files true)
