@@ -158,7 +158,19 @@ function concatBytes(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
+function u64be(val: number): Uint8Array {
+  const big = BigInt(val);
+  const out = new Uint8Array(8);
+  for (let i = 7; i >= 0; i -= 1) {
+    out[i] = Number((big >> BigInt((7 - i) * 8)) & 0xffn);
+  }
+  return out;
+}
+
 function encodeCbor(val: unknown): Uint8Array {
+  if (val === null) return Uint8Array.of(0xf6);
+  if (val === false) return Uint8Array.of(0xf4);
+  if (val === true) return Uint8Array.of(0xf5);
   if (typeof val === "number") return cborHead(0, val);
   if (val instanceof Uint8Array) return concatBytes([cborHead(2, val.length), val]);
   if (typeof val === "string") {
@@ -315,13 +327,78 @@ export async function executeCeremonyIssue(
     const windowPlan = alignDeviceWindow(effectiveSlot, input.durationDays);
     const perms = input.preset === "custom" ? PERM_PRESETS.full : PERM_PRESETS[input.preset];
 
+    const holderEdPubHex =
+      /^[0-9a-f]{64}$/i.test(input.deviceHolderEdPubHex.trim())
+        ? input.deviceHolderEdPubHex.trim().toLowerCase()
+        : hexEncode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+    const holderEdPubBytes = hexDecode(holderEdPubHex);
+
+    const holderKemPubHex =
+      input.deviceHolderKemPubHex && /^[0-9a-f]{64}$/i.test(input.deviceHolderKemPubHex.trim())
+        ? input.deviceHolderKemPubHex.trim().toLowerCase()
+        : hexEncode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
+    const holderKemPubBytes = hexDecode(holderKemPubHex);
+
+    // Build 1186-byte mKEM window public key (0xff 0x01 || 1152B || 32B X25519 pub)
+    const deviceWindowPk = new Uint8Array(1186);
+    deviceWindowPk[0] = 0xff;
+    deviceWindowPk[1] = 0x01;
+    deviceWindowPk.set(holderKemPubBytes, 1186 - 32);
+
+    // Single-window Merkle tree for current window w = wFirst (index=0, size=1, path=[])
+    const currentWin = windowPlan.wFirst;
+    const windowLeaf = new Uint8Array(
+      await globalThis.crypto.subtle.digest(
+        "SHA-256",
+        concatBytes([Uint8Array.of(0x00), u64be(currentWin), deviceWindowPk]) as BufferSource,
+      ),
+    );
+
+    const anchorBytes = new Uint8Array(32).fill(0xaa);
+    const deviceCertBytes = encodeCbor({
+      v: 3,
+      role: "device",
+      parent: ikPub,
+      holder: {
+        sig_pub: holderEdPubBytes,
+        kem_pub: deviceWindowPk,
+      },
+      k: WINDOW_SHIFT,
+      w_first: windowPlan.wFirst,
+      w_last: windowPlan.wLast,
+      anchor: {
+        slot: Math.max(0, effectiveSlot - 1),
+        root: anchorBytes,
+      },
+      perms: {
+        read: {
+          inbound: perms.readInbound,
+          body: perms.readBody,
+        },
+        vault: perms.vault,
+        search: perms.search,
+        send: perms.send,
+        state_write: perms.stateWrite,
+        draft: perms.send,
+        ingest: false,
+        dns: perms.dns,
+        admin: perms.admin,
+        delegate: 0,
+      },
+      pk_root: windowLeaf,
+    });
+    const deviceCertHash = new Uint8Array(
+      await globalThis.crypto.subtle.digest("SHA-256", encodeCbor(["nm/v3/h/cert", deviceCertBytes]) as BufferSource),
+    );
+    const deviceCertHashHex = hexEncode(deviceCertHash);
+    const deviceCertIdBytes = deviceCertHash.slice(0, 16);
+
     // Build §16.1 ManifestBase CBOR matching `backend/packages/nmproto/src/manifest.ts`
     const archPk = new Uint8Array(1186);
     archPk[0] = 0xff;
     archPk[1] = 0x01;
     archPk.set(await hkdfSha256(rs, "archive"), 2);
     const archKid = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", archPk)).slice(0, 16);
-    const anchorBytes = new Uint8Array(32).fill(0xaa);
 
     const manifestBytes = encodeCbor({
       v: 3,
@@ -342,7 +419,7 @@ export async function executeCeremonyIssue(
         nmcore_exports_hash: new Uint8Array(32),
       },
       suites: [0x0001],
-      certs: [],
+      certs: [deviceCertBytes],
       grants: [],
       vault: [],
       dkim: [],
@@ -362,14 +439,13 @@ export async function executeCeremonyIssue(
       }),
     );
 
-    // Push PUT /api/manifest signed by Root IK (§14.2 + §16.1)
-    try {
-      const bodyHash = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", manifestBodyBytes));
+    const signIkRequest = async (method: string, reqPath: string, body: Uint8Array) => {
+      const bodyHash = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", body as BufferSource));
       const nonce = globalThis.crypto.getRandomValues(new Uint8Array(16));
       const authCbor = encodeCbor({
         cert: ikPub,
-        method: "PUT",
-        path: "/api/manifest",
+        method,
+        path: reqPath,
         body_hash: bodyHash,
         s: effectiveSlot,
         nonce,
@@ -378,18 +454,44 @@ export async function executeCeremonyIssue(
       const reqSig = new Uint8Array(
         await globalThis.crypto.subtle.sign("Ed25519", ikPriv, reqSigInput as BufferSource),
       );
+      return {
+        "X-NM-Auth": base64UrlEncode(authCbor),
+        "X-NM-Sig": base64UrlEncode(reqSig),
+      };
+    };
+
+    // Push PUT /api/manifest signed by Root IK (§14.2 + §16.1), then upload device window pk
+    try {
+      const manifestHeaders = await signIkRequest("PUT", "/api/manifest", manifestBodyBytes);
       const putRes = await fetchFn(`${baseUrl}/api/manifest`, {
         method: "PUT",
         headers: {
           "Content-Type": "application/json",
-          "X-NM-Auth": base64UrlEncode(authCbor),
-          "X-NM-Sig": base64UrlEncode(reqSig),
+          ...manifestHeaders,
         },
         body: manifestBodyBytes,
       });
       if (putRes.ok) {
+        const pkPath = `/api/o/cert/${deviceCertHashHex}/pk/${currentWin}`;
+        const pkBody = encodeCbor({
+          pk: deviceWindowPk,
+          index: 0,
+          size: 1,
+          path: [],
+        });
+        const pkHeaders = await signIkRequest("PUT", pkPath, pkBody);
+        const pkRes = await fetchFn(`${baseUrl}${pkPath}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/octet-stream",
+            ...pkHeaders,
+          },
+          body: pkBody as BodyInit,
+        });
         workerBootstrapped = true;
-        workerBootstrapNote = `已成功推送 Manifest 基线到 Worker (gen=${input.gen}, seq=${nextSeq})`;
+        workerBootstrapNote = pkRes.ok
+          ? `已初始化服务器并注册设备加密公钥 (gen=${input.gen}, seq=${nextSeq})`
+          : `已初始化 Manifest，但窗口公钥上传返回 HTTP ${pkRes.status}`;
       } else {
         const errText = await putRes.text().catch(() => "");
         workerBootstrapNote = `Worker PUT /api/manifest 返回 HTTP ${putRes.status} ${errText}`;
@@ -398,24 +500,9 @@ export async function executeCeremonyIssue(
       workerBootstrapNote = `无法连接 Worker (${err instanceof Error ? err.message : "network error"})`;
     }
 
-    const holderEdPub = input.deviceHolderEdPubHex.trim() || hexEncode(globalThis.crypto.getRandomValues(new Uint8Array(32)));
-    const holderKemPub = input.deviceHolderKemPubHex?.trim() || "pending-nmkem-holder-pk";
-
-    const certBody = JSON.stringify({
-      role: "device",
-      k: WINDOW_SHIFT,
-      wFirst: windowPlan.wFirst,
-      wLast: windowPlan.wLast,
-      notAfterSlot: windowPlan.notAfterSlot,
-      anchor: input.beaconAnchorHex,
-      label: input.deviceLabel,
-      holderEdPub,
-      perms,
-      histFromEpoch: input.histFromEpoch,
-    });
-    const certBodyBytes = new TextEncoder().encode(certBody);
-    const sigBytes = new Uint8Array(await globalThis.crypto.subtle.sign("Ed25519", ikPriv, certBodyBytes));
-    const certIdBytes = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", certBodyBytes)).slice(0, 16);
+    const sigBytes = new Uint8Array(
+      await globalThis.crypto.subtle.sign("Ed25519", ikPriv, encodeCbor(["nm/v3/sig/cert", deviceCertBytes]) as BufferSource),
+    );
 
     return {
       version: 3,
@@ -429,7 +516,7 @@ export async function executeCeremonyIssue(
       workerBootstrapped,
       workerBootstrapNote,
       cert: {
-        certIdHex: hexEncode(certIdBytes),
+        certIdHex: hexEncode(deviceCertIdBytes),
         role: "device",
         label: input.deviceLabel || "New Device",
         k: 11,
@@ -437,8 +524,8 @@ export async function executeCeremonyIssue(
         wLast: windowPlan.wLast,
         notAfterSlot: windowPlan.notAfterSlot,
         effectiveDays: windowPlan.effectiveDays,
-        holderEdPubHex: holderEdPub,
-        holderKemPubHex: holderKemPub,
+        holderEdPubHex,
+        holderKemPubHex,
         preset: input.preset,
         perms,
         histFromEpoch: input.histFromEpoch,

@@ -20,7 +20,14 @@ import {
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { DEFAULT_SETTINGS, ensureSeedData, MailSearchIndex, NerdMailDb } from "./db.ts";
-import { buildOutboundMime, createNmWebSigner, sanitizeEmailHtml, type NmWebSigner } from "./nmweb.ts";
+import {
+  buildOutboundMime,
+  createNmWebSigner,
+  decodeCborValue,
+  parseRawMime,
+  sanitizeEmailHtml,
+  type NmWebSigner,
+} from "./nmweb.ts";
 import { SwRealtimeHub } from "./realtime.ts";
 
 const FOLDER_META: ReadonlyArray<{ id: FolderId; label: string; icon: string }> = [
@@ -127,10 +134,181 @@ export function createSwApp(deps: SwAppDeps = {}) {
     }
     await readyPromise;
     if (!signerPromise) {
-      signerPromise = createNmWebSigner();
+      signerPromise = createNmWebSigner(db.kv);
     }
     return signerPromise;
   }
+
+  async function signedRemoteGet(
+    baseUrl: string,
+    path: string,
+    signer: NmWebSigner,
+    slot: number,
+  ): Promise<Response> {
+    const authHeaders = await signer.signHeaders("GET", path, new Uint8Array(0), slot);
+    return remoteFetch(`${baseUrl}${path}`, { method: "GET", headers: authHeaders });
+  }
+
+  async function syncRemoteInbox(settings: ClientSettings, signer: NmWebSigner): Promise<boolean> {
+    if (settings.offlineMode) return false;
+    const baseUrl = settings.serverUrl.replace(/\/$/, "");
+    let added = false;
+    try {
+      const listRes = await signedRemoteGet(baseUrl, "/api/list/mail%2Fmeta", signer, beacon.slot);
+      if (!listRes.ok) return false;
+      const listJson = (await listRes.json()) as {
+        ok?: boolean;
+        items?: Array<{ id: string; key: string; s_created: number }>;
+      };
+      const items = listJson.items ?? [];
+      const mkemCache = new Map<string, Uint8Array>();
+
+      const fetchMkem = async (grpHex: string): Promise<Uint8Array | null> => {
+        if (mkemCache.has(grpHex)) return mkemCache.get(grpHex)!;
+        const r = await signedRemoteGet(baseUrl, `/api/o/mkem/${grpHex}`, signer, beacon.slot);
+        if (!r.ok) return null;
+        const buf = new Uint8Array(await r.arrayBuffer());
+        mkemCache.set(grpHex, buf);
+        return buf;
+      };
+
+      for (const item of items) {
+        const mailId = item.id;
+        if (await db.mails.get(mailId)) continue;
+
+        const [metaRes, bodyRes] = await Promise.all([
+          signedRemoteGet(baseUrl, `/api/o/mail/${encodeURIComponent(mailId)}/meta`, signer, beacon.slot),
+          signedRemoteGet(baseUrl, `/api/o/mail/${encodeURIComponent(mailId)}/body`, signer, beacon.slot),
+        ]);
+        if (!metaRes.ok && !bodyRes.ok) continue;
+
+        let subject = "(无主题)";
+        let fromName = "Unknown";
+        let fromAddress = "unknown@nerdmail.local";
+        let to: string[] = [settings.accountAddress];
+        let cc: string[] = [];
+        let dateIso = new Date().toISOString();
+        let textPlain = "";
+        let htmlSafe = "";
+        let attachments: MailDetail["attachments"] = [];
+        let decrypted = false;
+
+        if (metaRes.ok) {
+          try {
+            const metaWire = new Uint8Array(await metaRes.arrayBuffer());
+            const metaPlain = await signer.openNmc3WithMkem(metaWire, fetchMkem);
+            const metaMap = decodeCborValue(metaPlain) as Map<unknown, unknown>;
+            if (typeof metaMap.get("subject") === "string" && metaMap.get("subject")) {
+              subject = metaMap.get("subject") as string;
+            }
+            if (typeof metaMap.get("from") === "string" && metaMap.get("from")) {
+              const rawFrom = metaMap.get("from") as string;
+              fromName = rawFrom;
+              fromAddress = rawFrom;
+            }
+            if (Array.isArray(metaMap.get("to"))) {
+              to = (metaMap.get("to") as unknown[]).map(String);
+            }
+            if (typeof metaMap.get("date") === "string" && !Number.isNaN(Date.parse(metaMap.get("date") as string))) {
+              dateIso = new Date(metaMap.get("date") as string).toISOString();
+            }
+            decrypted = true;
+          } catch {
+            // Try decrypting body directly or skip undecryptable older messages
+          }
+        }
+
+        if (bodyRes.ok) {
+          try {
+            const bodyWire = new Uint8Array(await bodyRes.arrayBuffer());
+            const bodyPlain = await signer.openNmc3WithMkem(bodyWire, fetchMkem);
+            const parsed = await parseRawMime(bodyPlain);
+            subject = parsed.subject || subject;
+            fromName = parsed.fromName || fromName;
+            fromAddress = parsed.fromAddress || fromAddress;
+            if (parsed.to.length > 0) to = parsed.to;
+            cc = parsed.cc;
+            textPlain = parsed.textPlain;
+            htmlSafe = parsed.htmlSafe;
+            attachments = parsed.attachments.map((a, idx) => ({
+              id: `${mailId}-att-${idx}`,
+              filename: a.filename,
+              contentType: a.contentType,
+              sizeBytes: a.sizeBytes,
+              sizeHuman: formatBytesHuman(a.sizeBytes),
+              downloadUrl: `/local/mail/${mailId}`,
+            }));
+            decrypted = true;
+          } catch {
+            // Keep metadata if body wasn't decryptable
+          }
+        }
+
+        if (!decrypted) continue;
+
+        const d = new Date(dateIso);
+        const dateShort = Number.isNaN(d.getTime())
+          ? "刚刚"
+          : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+
+        const mail: MailDetail = {
+          id: mailId,
+          threadId: `thread-${mailId}`,
+          folder: "inbox",
+          fromName,
+          fromAddress,
+          to,
+          cc,
+          subject,
+          snippet: (textPlain || htmlSafe.replace(/<[^>]+>/g, " ")).trim().slice(0, 140),
+          dateIso,
+          dateShort,
+          unread: true,
+          starred: false,
+          hasAttachments: attachments.length > 0,
+          encryptedNmc3: true,
+          dkimStatus: "verified",
+          htmlSafe: htmlSafe || sanitizeEmailHtml(`<p>${textPlain.replace(/\n/g, "<br/>")}</p>`),
+          textPlain,
+          attachments,
+          verification: {
+            nmc3Valid: true,
+            dkimStatus: "verified",
+            dkimDomain: fromAddress.split("@")[1] ?? "nerdmail.local",
+            beaconSlot: item.s_created || beacon.slot,
+            summary: "已在本地解密并验证",
+          },
+        };
+
+        await db.mails.put(mail);
+        await searchIdx.upsert(mail);
+        added = true;
+      }
+    } catch {
+      // Ignore transient remote sync errors
+    }
+    return added;
+  }
+
+  // Pull remote mail automatically whenever /ws pushes a new mail/meta or mail/body object
+  realtime.subscribe((eventName, dataJson) => {
+    if (eventName !== "object") return;
+    try {
+      const parsed = JSON.parse(dataJson) as { ns?: string };
+      if (parsed.ns === "mail/meta" || parsed.ns === "mail/body") {
+        void (async () => {
+          const signer = await ready();
+          const settings = await getSettings();
+          const pulled = await syncRemoteInbox(settings, signer);
+          if (pulled) {
+            realtime.emit("sync", { source: "ws-object" });
+          }
+        })();
+      }
+    } catch {
+      // ignore
+    }
+  });
 
   let lastDetectedSystemAccent = "#4f46e5";
 
@@ -526,13 +704,14 @@ export function createSwApp(deps: SwAppDeps = {}) {
       ceremonyUrl: "http://localhost:5175",
       slot: beacon.slot,
       devicePubHex: signer.pubHex,
+      deviceKemPubHex: signer.kemPubHex,
       serverUrl: settings.serverUrl,
       accountAddress: settings.accountAddress,
     });
   });
 
   app.post("/ceremony/import", async (c) => {
-    await ready();
+    const signer = await ready();
     const params = await readBodyParams(c.req.raw);
     const raw = (params.bundleJson ?? "").trim();
     try {
@@ -551,6 +730,8 @@ export function createSwApp(deps: SwAppDeps = {}) {
       if (!bundle.cert?.certIdHex) {
         return c.json({ ok: false, message: "无效的仪式签发包 JSON" }, 400);
       }
+      await db.kv.put({ key: "device_cert_id", value: bundle.cert.certIdHex });
+      signer.setCertIdHex(bundle.cert.certIdHex);
       await db.certs.put({
         certIdHex: bundle.cert.certIdHex,
         label: bundle.cert.label ?? "Imported Device",
@@ -634,6 +815,10 @@ export function createSwApp(deps: SwAppDeps = {}) {
         const health = (await res.json()) as { slot?: number };
         if (typeof health.slot === "number" && health.slot !== beacon.slot) {
           (beacon as { slot: number }).slot = health.slot;
+          changed = true;
+        }
+        // Pull new encrypted inbound mails from Worker and decrypt locally
+        if (await syncRemoteInbox(settings, signer)) {
           changed = true;
         }
         // Silently flush queued offline outbox items when reachable

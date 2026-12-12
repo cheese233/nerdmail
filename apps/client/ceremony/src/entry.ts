@@ -30,6 +30,7 @@ interface CeremonyHandoff {
   nonce: string;
   returnOrigin: string;
   holderEdPubHex?: string;
+  holderKemPubHex?: string;
   accountAddress?: string;
   serverUrl?: string;
   deviceLabel?: string;
@@ -94,6 +95,7 @@ function prefillHandoffFields(): void {
     }
   };
   setField("holderEdPubHex", activeHandoff.holderEdPubHex);
+  setField("holderKemPubHex", activeHandoff.holderKemPubHex);
   setField("accountAddress", activeHandoff.accountAddress);
   setField("serverUrl", activeHandoff.serverUrl);
   setField("deviceLabel", activeHandoff.deviceLabel);

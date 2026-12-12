@@ -214,10 +214,45 @@ export function createDevSealNmCrypto(rhos?: ReadonlyMap<string, Uint8Array>): N
 
       const shares = new Map<string, Uint8Array>();
       const to: Array<{ kid: Uint8Array; c2: Uint8Array }> = [];
+      // Generate an ephemeral X25519 keypair so dev-mode clients can genuinely decapsulate
+      // using the 32-byte X25519 public key embedded in the tail of each 1218-byte mKEM pk.
+      let epk = globalThis.crypto.getRandomValues(new Uint8Array(32));
+      let ephPriv: CryptoKey | null = null;
+      try {
+        const ephKp = (await subtle.generateKey("X25519", false, ["deriveBits"])) as CryptoKeyPair;
+        epk = new Uint8Array(await subtle.exportKey("raw", ephKp.publicKey));
+        ephPriv = ephKp.privateKey;
+      } catch {
+        // Fallback for runtimes without WebCrypto X25519
+      }
+
       for (const pk of pks) {
         const kidInput = encodeCbor(["nm/v3/h/kid", [MKEM_KEM_ID, rhoId, pk]]);
         const kid = new Uint8Array(await subtle.digest("SHA-256", ab(kidInput))).subarray(0, 16);
-        const ss = globalThis.crypto.getRandomValues(new Uint8Array(32));
+        let ss: Uint8Array | null = null;
+        if (ephPriv) {
+          try {
+            const rcptX25519 = pk.subarray(MKEM_PK_LEN - 32, MKEM_PK_LEN);
+            const rcptPubKey = await subtle.importKey("raw", ab(rcptX25519), "X25519", false, []);
+            const ecdhBits = new Uint8Array(
+              await subtle.deriveBits({ name: "X25519", public: rcptPubKey }, ephPriv, 256),
+            );
+            const hkdfKey = await subtle.importKey("raw", ab(ecdhBits), "HKDF", false, ["deriveBits"]);
+            const info = encodeCbor(["nm/v3/dev-mkem", kid]);
+            ss = new Uint8Array(
+              await subtle.deriveBits(
+                { name: "HKDF", hash: "SHA-256", salt: ab(rhoId), info: ab(info) },
+                hkdfKey,
+                256,
+              ),
+            );
+          } catch {
+            ss = null;
+          }
+        }
+        if (!ss) {
+          ss = globalThis.crypto.getRandomValues(new Uint8Array(32));
+        }
         shares.set(hexEncode(kid), ss);
         to.push({ kid, c2: globalThis.crypto.getRandomValues(new Uint8Array(128)) });
       }
@@ -226,7 +261,7 @@ export function createDevSealNmCrypto(rhos?: ReadonlyMap<string, Uint8Array>): N
         rho_id: rhoId,
         ctx: decodeCbor(ctxCborBytes),
         c1: globalThis.crypto.getRandomValues(new Uint8Array(960)),
-        epk: globalThis.crypto.getRandomValues(new Uint8Array(32)),
+        epk,
         to,
       });
       const grpHashInput = encodeCbor(["nm/v3/h/mkem-grp", headerBytes]);

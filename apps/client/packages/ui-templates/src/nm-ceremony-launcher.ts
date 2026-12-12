@@ -104,6 +104,7 @@ export class NmCeremonyLauncherElement extends HTMLElement {
       nonce,
       returnOrigin: window.location.origin,
       holderEdPubHex: this.getAttribute("holder-pub") ?? "",
+      holderKemPubHex: this.getAttribute("holder-kem-pub") ?? "",
       accountAddress: this.getAttribute("account-address") ?? "",
       serverUrl: this.getAttribute("server-url") ?? "",
       deviceLabel: `Browser (${navigator.platform || "Web"})`,

@@ -106,6 +106,7 @@
 
           <mdui-text-field variant="outlined" name="serverUrl" label="NerdMail Worker 服务器地址" value="http://localhost:5173" required></mdui-text-field>
           <mdui-text-field variant="outlined" name="holderEdPubHex" label="设备 Holder Ed25519 公钥 (Hex，留空则演示生成)" placeholder="从主客户端复制设备公钥"></mdui-text-field>
+          <input type="hidden" name="holderKemPubHex" value="" />
 
           <div>
             <mdui-button type="submit" variant="filled" icon="vpn_key">
