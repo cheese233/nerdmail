@@ -33,3 +33,61 @@ check-all:
     just backend check
     just client typecheck
     just client test
+
+# Run Worker (:5173) + Web (:5174) + Ceremony (:5175) dev servers together
+[windows]
+dev-web:
+    #!pwsh.exe
+    $ErrorActionPreference = 'Stop'
+    $p1 = Start-Process just -ArgumentList 'backend','dev' -NoNewWindow -PassThru
+    $p2 = Start-Process just -ArgumentList 'client','web','dev' -NoNewWindow -PassThru
+    $p3 = Start-Process just -ArgumentList 'client','ceremony','dev' -NoNewWindow -PassThru
+    try {
+        while (-not ($p1.HasExited -or $p2.HasExited -or $p3.HasExited)) {
+            Start-Sleep -Milliseconds 300
+        }
+    } finally {
+        foreach ($p in @($p1, $p2, $p3)) {
+            if ($p -and -not $p.HasExited) {
+                taskkill /T /F /PID $p.Id 2>$null | Out-Null
+            }
+        }
+    }
+
+[unix]
+dev-web:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'kill 0' EXIT INT TERM
+    just backend dev &
+    just client web dev &
+    just client ceremony dev &
+    wait
+
+# Run Worker (:5173) + Tauri Desktop dev together
+[windows]
+dev-tauri:
+    #!pwsh.exe
+    $ErrorActionPreference = 'Stop'
+    $p1 = Start-Process just -ArgumentList 'backend','dev' -NoNewWindow -PassThru
+    $p2 = Start-Process just -ArgumentList 'client','desktop','dev' -NoNewWindow -PassThru
+    try {
+        while (-not ($p1.HasExited -or $p2.HasExited)) {
+            Start-Sleep -Milliseconds 300
+        }
+    } finally {
+        foreach ($p in @($p1, $p2)) {
+            if ($p -and -not $p.HasExited) {
+                taskkill /T /F /PID $p.Id 2>$null | Out-Null
+            }
+        }
+    }
+
+[unix]
+dev-tauri:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'kill 0' EXIT INT TERM
+    just backend dev &
+    just client desktop dev &
+    wait
