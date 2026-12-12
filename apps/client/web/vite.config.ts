@@ -28,6 +28,19 @@ export default defineConfig({
             syncSharedHtml();
           }
         });
+        server.middlewares.use((req, res, next) => {
+          if (req.url?.startsWith("/src/sw/")) {
+            res.setHeader("Service-Worker-Allowed", "/");
+          }
+          // Never fall back to index.html for /local/* if SW hasn't claimed yet
+          if (req.url?.startsWith("/local/")) {
+            res.statusCode = 503;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.end(JSON.stringify({ ok: false, message: "Service Worker initializing..." }));
+            return;
+          }
+          next();
+        });
       },
     },
   ],
