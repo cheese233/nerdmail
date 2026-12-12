@@ -6,7 +6,12 @@ const sharedIndexHtmlPath = resolve(import.meta.dirname, "../packages/ui-templat
 const localIndexHtmlPath = resolve(import.meta.dirname, "index.html");
 
 function syncSharedHtml() {
-  const html = readFileSync(sharedIndexHtmlPath, "utf8").replace("./entry.ts", "/src/entry.ts");
+  const html = readFileSync(sharedIndexHtmlPath, "utf8")
+    .replace("./entry.ts", "/src/entry.ts")
+    .replace(
+      "</head>",
+      '    <link rel="manifest" href="/manifest.webmanifest" />\n    <link rel="icon" type="image/svg+xml" href="/icon.svg" />\n  </head>',
+    );
   writeFileSync(localIndexHtmlPath, html, "utf8");
 }
 

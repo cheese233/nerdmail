@@ -94,12 +94,14 @@ pub fn run() {
             app.manage(axum_router);
 
             // Create main window with initialization_script so htmx 4 `ctx.fetch` bridge runs before page scripts
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+            let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+                .initialization_script(include_str!("bridge.js"));
+            #[cfg(desktop)]
+            let builder = builder
                 .title("NerdMail — Post-Quantum Encrypted Mail")
                 .inner_size(1280.0, 840.0)
-                .min_inner_size(800.0, 600.0)
-                .initialization_script(include_str!("bridge.js"))
-                .build()?;
+                .min_inner_size(800.0, 600.0);
+            builder.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![local_fetch])

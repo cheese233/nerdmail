@@ -21,6 +21,30 @@ build-frontend:
 build:
     pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri build
 
+# Initialize Tauri v2 Android project (requires Android SDK/NDK + Rust android targets)
+android-init:
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri android init
+
+# Run Tauri v2 Android app on connected device/emulator
+android-dev *args:
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri android dev {{args}}
+
+# Build Tauri v2 Android APK/AAB
+android-build *args:
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri android build {{args}}
+
+# Initialize Tauri v2 iOS project (macOS + Xcode required)
+ios-init:
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri ios init
+
+# Run Tauri v2 iOS app on simulator/device (macOS required)
+ios-dev *args:
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri ios dev {{args}}
+
+# Build Tauri v2 iOS IPA (macOS required)
+ios-build *args:
+    pnpm --dir "{{desktop_dir}}/.." --filter @nerdmail/desktop tauri ios build {{args}}
+
 # Run Rust tests (rustls/aws-lc-rs NMCA v3 ABI + in-process Axum Router + SQLite FTS5)
 test:
     cargo test --manifest-path "{{desktop_dir}}/src-tauri/Cargo.toml"

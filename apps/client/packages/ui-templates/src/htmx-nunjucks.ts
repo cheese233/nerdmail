@@ -62,6 +62,10 @@ function applyMduiThemeFromSlot(): void {
   const rawAccent = (marker.dataset.nmAccent ?? "").trim();
   const hex = /^#[0-9a-f]{6}$/i.test(rawAccent) ? rawAccent : probeBrowserSystemAccent();
   setColorScheme(hex);
+  const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.content = hex;
+  }
 }
 
 function renderTemplate(templateName: string, jsonText: string): string {

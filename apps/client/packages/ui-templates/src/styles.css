@@ -52,6 +52,22 @@ body {
 .nm-topbar {
   flex-shrink: 0;
   gap: 4px;
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.nm-mobile-nav {
+  display: none;
+  flex-shrink: 0;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+button,
+label,
+mdui-button,
+mdui-button-icon,
+mdui-list-item,
+mdui-chip {
+  touch-action: manipulation;
 }
 
 .nm-brand-title {
@@ -350,13 +366,19 @@ body {
     display: none;
   }
 
+  .nm-mobile-nav {
+    display: flex;
+  }
+
   /* Automatically switch to full-screen detail view whenever a card is rendered into #detail-pane */
-  body:has(#detail-pane .nm-section-card) .nm-list-pane {
+  body:has(#detail-pane .nm-section-card) .nm-list-pane,
+  body:has(#detail-pane .nm-section-card) .nm-mobile-nav {
     display: none;
   }
 
   body:has(#detail-pane .nm-section-card) .nm-detail-shell {
     display: flex;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   body:has(#detail-pane .nm-section-card) .nm-mobile-detail-bar {

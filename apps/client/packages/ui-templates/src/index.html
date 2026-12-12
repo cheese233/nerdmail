@@ -3,6 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#4f46e5" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>NerdMail — Post-Quantum Encrypted Mail</title>
     <link rel="stylesheet" href="https://fonts.googleapis.com/icon?family=Material+Icons" />
   </head>
@@ -240,6 +243,42 @@
           </main>
         </section>
       </div>
+
+      <!-- Mobile-only thumb-friendly bottom navigation bar (< 840px, hidden in full-screen detail view) -->
+      <mdui-navigation-bar class="nm-mobile-nav" value="inbox">
+        <mdui-navigation-bar-item
+          value="inbox"
+          icon="inbox"
+          hx-get="/local/mail?folder=inbox"
+          hx-target="#mail-list"
+          hx-swap="innerMorph"
+          nunjucks-template="mail-list"
+        >收件箱</mdui-navigation-bar-item>
+        <mdui-navigation-bar-item
+          value="compose"
+          icon="edit"
+          hx-get="/local/bootstrap"
+          hx-target="#detail-pane"
+          hx-swap="innerHTML"
+          nunjucks-template="compose"
+        >写信</mdui-navigation-bar-item>
+        <mdui-navigation-bar-item
+          value="outbox"
+          icon="outbox"
+          hx-get="/local/outbox"
+          hx-target="#detail-pane"
+          hx-swap="innerHTML"
+          nunjucks-template="outbox"
+        >队列</mdui-navigation-bar-item>
+        <mdui-navigation-bar-item
+          value="settings"
+          icon="settings"
+          hx-get="/local/settings"
+          hx-target="#detail-pane"
+          hx-swap="innerHTML"
+          nunjucks-template="settings"
+        >设置</mdui-navigation-bar-item>
+      </mdui-navigation-bar>
     </div>
 
     <!-- Toast / Snackbar Host -->
