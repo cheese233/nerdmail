@@ -75,18 +75,6 @@ function resolveMailSender(env: Env): MailSenderPort {
     Boolean(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY) &&
     /^(AKIA|ASIA)[A-Z0-9]{16}$/.test(env.AWS_ACCESS_KEY_ID!.trim());
 
-  const devSimulator: MailSenderPort = {
-    async sendRawMime(envelope, rawMime) {
-      console.log(
-        `[nerdmail/dev-mail-sender] simulated delivery from=${envelope.mailFrom} to=${envelope.rcptTo.join(",")} bytes=${rawMime.length}`,
-      );
-      return { messageId: `dev-${Date.now().toString(36)}` };
-    },
-  };
-
-  if (provider === "dev") {
-    return devSimulator;
-  }
   if (provider === "cloudflare") {
     if (!env.SEND_EMAIL) {
       throw new Error("MAIL_PROVIDER=cloudflare requires the SEND_EMAIL Worker binding");
@@ -104,7 +92,7 @@ function resolveMailSender(env: Env): MailSenderPort {
     });
   }
 
-  // provider === "auto": prefer real AWS SES if configured, then Cloudflare SendEmail binding, then dev simulator
+  // provider === "auto": use AWS SES when real credentials are configured, otherwise Cloudflare SEND_EMAIL
   if (hasRealAwsCreds) {
     return new SesMailSender({
       region: env.AWS_SES_REGION || "us-east-1",
@@ -117,9 +105,6 @@ function resolveMailSender(env: Env): MailSenderPort {
   }
   if (env.SEND_EMAIL) {
     return new CloudflareEmailSender(env.SEND_EMAIL);
-  }
-  if (env.ALLOW_DEV_CRYPTO === "true") {
-    return devSimulator;
   }
   throw new Error(
     "No outbound mail provider configured: bind SEND_EMAIL (Cloudflare) or configure AWS SES credentials",
