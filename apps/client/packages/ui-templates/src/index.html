@@ -107,6 +107,15 @@
         ></mdui-button-icon>
       </mdui-top-app-bar>
 
+      <!-- YouTube-style offline / disconnected connection indicator bar (auto-hides when online) -->
+      <div
+        id="connection-bar"
+        hx-get="/local/bootstrap"
+        hx-trigger="load, every 15s, nm:refresh from:body, online from:window, offline from:window"
+        hx-swap="innerMorph"
+        nunjucks-template="connection-bar"
+      ></div>
+
       <!-- Main Responsive Workspace -->
       <div class="nm-main">
         <!-- Drawer backdrop for < 1200px -->

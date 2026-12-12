@@ -183,6 +183,13 @@ export interface AuditResponse {
   readonly logEntries: readonly LogAuditEntry[];
 }
 
+export type ConnectionState = "online" | "offline" | "reconnecting";
+
+export interface ConnectionStatus {
+  readonly state: ConnectionState;
+  readonly detail: string;
+}
+
 export interface BootstrapResponse {
   readonly backend: BackendKind;
   readonly unlocked: boolean;
@@ -192,6 +199,7 @@ export interface BootstrapResponse {
   readonly beacon: BeaconStatus;
   readonly crypto: CryptoStatus;
   readonly outboxPending: number;
+  readonly connection: ConnectionStatus;
 }
 
 export interface ComposeRequest {

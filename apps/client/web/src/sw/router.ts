@@ -7,6 +7,7 @@ import {
   type BootstrapResponse,
   type CertListResponse,
   type ClientSettings,
+  type ConnectionStatus,
   type CryptoStatus,
   type DeviceCertRecord,
   type FolderId,
@@ -112,6 +113,11 @@ export function createSwApp(deps: SwAppDeps = {}) {
     updatedAt: new Date().toISOString(),
   };
 
+  let connection: ConnectionStatus = {
+    state: "reconnecting",
+    detail: "正在连接远端服务器，当前使用本地缓存...",
+  };
+
   async function ready() {
     if (!readyPromise) {
       readyPromise = ensureSeedData(db, searchIdx);
@@ -206,6 +212,9 @@ export function createSwApp(deps: SwAppDeps = {}) {
       beacon,
       crypto: CRYPTO_STATUS,
       outboxPending,
+      connection: settings.offlineMode
+        ? { state: "offline", detail: "已开启离线模式，发件将暂存本地队列" }
+        : connection,
     };
     return c.json(res);
   });
@@ -528,7 +537,10 @@ export function createSwApp(deps: SwAppDeps = {}) {
   app.post("/sync", async (c) => {
     const signer = await ready();
     const settings = await getSettings(c.req.header("X-NM-System-Accent"));
+    const prevState = connection.state;
     if (settings.offlineMode) {
+      connection = { state: "offline", detail: "已开启离线模式，发件将暂存本地队列" };
+      if (prevState !== connection.state) c.header("HX-Trigger", "nm:refresh");
       return c.json<ActionFeedbackResponse>({ ok: true, message: "离线模式", severity: "info" });
     }
     realtime.ensureConnected(settings.serverUrl, settings.offlineMode);
@@ -536,6 +548,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
     try {
       const res = await remoteFetch(`${settings.serverUrl.replace(/\/$/, "")}/health`);
       if (res.ok) {
+        connection = { state: "online", detail: "" };
         const health = (await res.json()) as { slot?: number };
         if (typeof health.slot === "number" && health.slot !== beacon.slot) {
           (beacon as { slot: number }).slot = health.slot;
@@ -552,11 +565,19 @@ export function createSwApp(deps: SwAppDeps = {}) {
             changed = true;
           }
         }
+      } else {
+        connection = {
+          state: "offline",
+          detail: `远端服务器返回 HTTP ${res.status}，当前使用本地缓存`,
+        };
       }
     } catch {
-      // Silent background sync: keep working offline without intrusive errors
+      connection = {
+        state: "offline",
+        detail: `未连接到远端服务器 (${settings.serverUrl})，当前使用本地缓存运行`,
+      };
     }
-    if (changed) {
+    if (changed || prevState !== connection.state) {
       c.header("HX-Trigger", "nm:refresh");
     }
     return c.json<ActionFeedbackResponse>({ ok: true, message: "auto-sync", severity: "info" });

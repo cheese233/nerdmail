@@ -210,6 +210,13 @@ pub struct AuditResponse {
     pub log_entries: Vec<LogAuditEntry>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionStatus {
+    pub state: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootstrapResponse {
@@ -221,6 +228,7 @@ pub struct BootstrapResponse {
     pub beacon: BeaconStatus,
     pub crypto: CryptoStatus,
     pub outbox_pending: usize,
+    pub connection: ConnectionStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

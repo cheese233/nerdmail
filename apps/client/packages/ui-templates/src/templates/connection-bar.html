@@ -1,0 +1,13 @@
+{% if connection and connection.state != 'online' %}
+<div class="nm-conn-bar nm-conn-bar-{{ connection.state }}" role="status" aria-live="polite">
+  <mdui-icon name="{% if connection.state == 'reconnecting' %}sync_problem{% else %}cloud_off{% endif %}" style="font-size:16px"></mdui-icon>
+  <span class="nm-conn-text">{{ connection.detail }}</span>
+  <mdui-button
+    variant="text"
+    hx-post="/local/sync"
+    hx-swap="none"
+    hx-indicator="#nm-sync-bar"
+    style="height:26px;font-size:12px"
+  >重试</mdui-button>
+</div>
+{% endif %}

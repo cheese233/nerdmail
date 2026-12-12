@@ -49,6 +49,24 @@ body {
   opacity: 1;
 }
 
+.nm-conn-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 4px 12px;
+  font-size: 12px;
+  background-color: rgb(var(--mdui-color-inverse-surface));
+  color: rgb(var(--mdui-color-inverse-on-surface));
+  flex-shrink: 0;
+}
+
+.nm-conn-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nm-topbar {
   flex-shrink: 0;
   gap: 4px;

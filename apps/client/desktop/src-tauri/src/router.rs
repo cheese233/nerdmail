@@ -5,8 +5,8 @@ use crate::db::LocalDb;
 use crate::mail::{build_outbound_mime, sanitize_html};
 use crate::models::{
     ActionFeedbackResponse, AuditResponse, BeaconStatus, BootstrapResponse, CertListResponse,
-    ClientSettings, CryptoStatus, DeviceCertRecord, LogAuditEntry, MailDetail, MailListResponse,
-    MailVerification, ManifestAuditSummary, OutboxEntry, OutboxListResponse,
+    ClientSettings, ConnectionStatus, CryptoStatus, DeviceCertRecord, LogAuditEntry, MailDetail,
+    MailListResponse, MailVerification, ManifestAuditSummary, OutboxEntry, OutboxListResponse,
 };
 use crate::nmca::{NmCryptoAbi, SharedCrypto};
 use axum::{
@@ -28,6 +28,7 @@ pub struct AppState {
     pub crypto: SharedCrypto,
     pub http: reqwest::Client,
     pub beacon: Arc<Mutex<BeaconStatus>>,
+    pub connection: Arc<Mutex<ConnectionStatus>>,
 }
 
 impl AppState {
@@ -46,11 +47,16 @@ impl AppState {
             },
             updated_at: Utc::now().to_rfc3339(),
         };
+        let connection = ConnectionStatus {
+            state: "reconnecting".into(),
+            detail: "正在连接远端服务器，当前使用本地缓存...".into(),
+        };
         Self {
             db,
             crypto,
             http: reqwest::Client::new(),
             beacon: Arc::new(Mutex::new(beacon)),
+            connection: Arc::new(Mutex::new(connection)),
         }
     }
 
@@ -148,6 +154,14 @@ async fn get_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
         .filter(|(e, _)| e.status != "sent")
         .count();
     let beacon = state.beacon.lock().unwrap().clone();
+    let connection = if settings.offline_mode {
+        ConnectionStatus {
+            state: "offline".into(),
+            detail: "已开启离线模式，发件将暂存本地队列".into(),
+        }
+    } else {
+        state.connection.lock().unwrap().clone()
+    };
     Json(BootstrapResponse {
         backend: "tauri".into(),
         unlocked: state.db.is_unlocked(),
@@ -157,6 +171,7 @@ async fn get_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
         beacon,
         crypto: state.crypto_status(),
         outbox_pending,
+        connection,
     })
 }
 
@@ -686,13 +701,23 @@ async fn get_audit(State(state): State<AppState>) -> impl IntoResponse {
 
 pub async fn run_silent_sync(state: &AppState) -> bool {
     let settings = state.db.get_settings().unwrap_or_default();
+    let prev_conn = state.connection.lock().unwrap().clone();
     if settings.offline_mode {
-        return false;
+        let next = ConnectionStatus {
+            state: "offline".into(),
+            detail: "已开启离线模式，发件将暂存本地队列".into(),
+        };
+        *state.connection.lock().unwrap() = next.clone();
+        return next != prev_conn;
     }
     let mut changed = false;
     let url = format!("{}/health", settings.server_url.trim_end_matches('/'));
-    if let Ok(resp) = state.http.get(&url).send().await {
-        if resp.status().is_success() {
+    match state.http.get(&url).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            *state.connection.lock().unwrap() = ConnectionStatus {
+                state: "online".into(),
+                detail: String::new(),
+            };
             if let Ok(v) = resp.json::<serde_json::Value>().await {
                 if let Some(slot) = v.get("slot").and_then(|s| s.as_u64()) {
                     let mut b = state.beacon.lock().unwrap();
@@ -718,8 +743,26 @@ pub async fn run_silent_sync(state: &AppState) -> bool {
                 }
             }
         }
+        Ok(resp) => {
+            *state.connection.lock().unwrap() = ConnectionStatus {
+                state: "offline".into(),
+                detail: format!(
+                    "远端服务器返回 HTTP {}，当前使用本地缓存",
+                    resp.status().as_u16()
+                ),
+            };
+        }
+        Err(_) => {
+            *state.connection.lock().unwrap() = ConnectionStatus {
+                state: "offline".into(),
+                detail: format!(
+                    "未连接到远端服务器 ({})，当前使用本地缓存运行",
+                    settings.server_url
+                ),
+            };
+        }
     }
-    changed
+    changed || *state.connection.lock().unwrap() != prev_conn
 }
 
 async fn post_sync(State(state): State<AppState>) -> impl IntoResponse {
