@@ -99,7 +99,15 @@ function buildMailFrameCss(theme: ClientSettings["theme"], accent: string): stri
 export function createSwApp(deps: SwAppDeps = {}) {
   const db = deps.db ?? new NerdMailDb();
   const searchIdx = new MailSearchIndex();
-  const realtime = new SwRealtimeHub();
+  let connection: ConnectionStatus = {
+    state: "reconnecting",
+    detail: "正在连接...",
+  };
+  const realtime = new SwRealtimeHub((online) => {
+    connection = online
+      ? { state: "online", detail: "" }
+      : { state: "offline", detail: "未连接服务器" };
+  });
   const remoteFetch = deps.fetchRemote ?? globalThis.fetch.bind(globalThis);
   let readyPromise: Promise<void> | null = null;
   let signerPromise: Promise<NmWebSigner> | null = null;
@@ -111,11 +119,6 @@ export function createSwApp(deps: SwAppDeps = {}) {
     synced: true,
     wasmMode: "nmlc-wasm",
     updatedAt: new Date().toISOString(),
-  };
-
-  let connection: ConnectionStatus = {
-    state: "reconnecting",
-    detail: "正在连接远端服务器，当前使用本地缓存...",
   };
 
   async function ready() {
@@ -213,7 +216,7 @@ export function createSwApp(deps: SwAppDeps = {}) {
       crypto: CRYPTO_STATUS,
       outboxPending,
       connection: settings.offlineMode
-        ? { state: "offline", detail: "已开启离线模式，发件将暂存本地队列" }
+        ? { state: "offline", detail: "离线模式" }
         : connection,
     };
     return c.json(res);
@@ -539,9 +542,14 @@ export function createSwApp(deps: SwAppDeps = {}) {
     const settings = await getSettings(c.req.header("X-NM-System-Accent"));
     const prevState = connection.state;
     if (settings.offlineMode) {
-      connection = { state: "offline", detail: "已开启离线模式，发件将暂存本地队列" };
+      connection = { state: "offline", detail: "离线模式" };
       if (prevState !== connection.state) c.header("HX-Trigger", "nm:refresh");
       return c.json<ActionFeedbackResponse>({ ok: true, message: "离线模式", severity: "info" });
+    }
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      connection = { state: "offline", detail: "未连接服务器" };
+      if (prevState !== connection.state) c.header("HX-Trigger", "nm:refresh");
+      return c.json<ActionFeedbackResponse>({ ok: true, message: "offline", severity: "info" });
     }
     realtime.ensureConnected(settings.serverUrl, settings.offlineMode);
     let changed = false;
@@ -566,16 +574,10 @@ export function createSwApp(deps: SwAppDeps = {}) {
           }
         }
       } else {
-        connection = {
-          state: "offline",
-          detail: `远端服务器返回 HTTP ${res.status}，当前使用本地缓存`,
-        };
+        connection = { state: "offline", detail: `服务器异常 (${res.status})` };
       }
     } catch {
-      connection = {
-        state: "offline",
-        detail: `未连接到远端服务器 (${settings.serverUrl})，当前使用本地缓存运行`,
-      };
+      connection = { state: "offline", detail: "未连接服务器" };
     }
     if (changed || prevState !== connection.state) {
       c.header("HX-Trigger", "nm:refresh");

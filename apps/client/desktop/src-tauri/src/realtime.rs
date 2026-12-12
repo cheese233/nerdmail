@@ -2,7 +2,7 @@
 //! Connects using `tokio-tungstenite` over `rustls`, updates local Beacon/Log state on push frames,
 //! and emits `nm:realtime` to the Tauri webview so htmx refreshes live.
 
-use crate::models::LogAuditEntry;
+use crate::models::{ConnectionStatus, LogAuditEntry};
 use crate::router::AppState;
 use futures_util::StreamExt;
 use serde::Deserialize;
@@ -68,6 +68,7 @@ pub fn spawn_realtime_worker(app: AppHandle, state: AppState) {
             match connect_async(&ws_url).await {
                 Ok((mut ws_stream, _)) => {
                     backoff_secs = 2;
+                    set_connection(&app, &state, "online", "");
                     if crate::router::run_silent_sync(&state).await {
                         let _ = app.emit("nm:realtime", serde_json::json!({ "type": "sync" }));
                     }
@@ -81,14 +82,29 @@ pub fn spawn_realtime_worker(app: AppHandle, state: AppState) {
                             handle_event(&app, &state, evt);
                         }
                     }
+                    set_connection(&app, &state, "offline", "未连接服务器");
                 }
                 Err(_) => {
+                    set_connection(&app, &state, "offline", "未连接服务器");
                     tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
                     backoff_secs = (backoff_secs * 2).min(30);
                 }
             }
         }
     });
+}
+
+fn set_connection(app: &AppHandle, state: &AppState, conn_state: &str, detail: &str) {
+    let next = ConnectionStatus {
+        state: conn_state.into(),
+        detail: detail.into(),
+    };
+    let mut guard = state.connection.lock().unwrap();
+    if *guard != next {
+        *guard = next;
+        drop(guard);
+        let _ = app.emit("nm:realtime", serde_json::json!({ "type": "status" }));
+    }
 }
 
 fn handle_event(app: &AppHandle, state: &AppState, evt: RealtimeEvent) {

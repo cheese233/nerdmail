@@ -26,7 +26,7 @@
     <div style="display:none" aria-hidden="true">
       <div
         hx-post="/local/sync"
-        hx-trigger="load, visibilitychange[document.visibilityState=='visible'] from:document, online from:window"
+        hx-trigger="load, visibilitychange[document.visibilityState=='visible'] from:document, online from:window, offline from:window"
         hx-swap="none"
         hx-indicator="#nm-sync-bar"
       ></div>
@@ -111,8 +111,8 @@
       <div
         id="connection-bar"
         hx-get="/local/bootstrap"
-        hx-trigger="load, every 15s, nm:refresh from:body, online from:window, offline from:window"
-        hx-swap="innerMorph"
+        hx-trigger="load, every 15s, nm:refresh from:body"
+        hx-swap="innerHTML"
         nunjucks-template="connection-bar"
       ></div>
 

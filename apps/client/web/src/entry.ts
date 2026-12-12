@@ -33,6 +33,7 @@ if ("serviceWorker" in navigator) {
       };
       es.addEventListener("object", triggerRefresh);
       es.addEventListener("log", triggerRefresh);
+      es.addEventListener("status", triggerRefresh);
     })
     .catch((err) => {
       console.error("[nerdmail/web] Service Worker registration failed:", err);

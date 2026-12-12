@@ -49,7 +49,7 @@ impl AppState {
         };
         let connection = ConnectionStatus {
             state: "reconnecting".into(),
-            detail: "正在连接远端服务器，当前使用本地缓存...".into(),
+            detail: "正在连接...".into(),
         };
         Self {
             db,
@@ -157,7 +157,7 @@ async fn get_bootstrap(State(state): State<AppState>) -> impl IntoResponse {
     let connection = if settings.offline_mode {
         ConnectionStatus {
             state: "offline".into(),
-            detail: "已开启离线模式，发件将暂存本地队列".into(),
+            detail: "离线模式".into(),
         }
     } else {
         state.connection.lock().unwrap().clone()
@@ -705,7 +705,7 @@ pub async fn run_silent_sync(state: &AppState) -> bool {
     if settings.offline_mode {
         let next = ConnectionStatus {
             state: "offline".into(),
-            detail: "已开启离线模式，发件将暂存本地队列".into(),
+            detail: "离线模式".into(),
         };
         *state.connection.lock().unwrap() = next.clone();
         return next != prev_conn;
@@ -746,19 +746,13 @@ pub async fn run_silent_sync(state: &AppState) -> bool {
         Ok(resp) => {
             *state.connection.lock().unwrap() = ConnectionStatus {
                 state: "offline".into(),
-                detail: format!(
-                    "远端服务器返回 HTTP {}，当前使用本地缓存",
-                    resp.status().as_u16()
-                ),
+                detail: format!("服务器异常 ({})", resp.status().as_u16()),
             };
         }
         Err(_) => {
             *state.connection.lock().unwrap() = ConnectionStatus {
                 state: "offline".into(),
-                detail: format!(
-                    "未连接到远端服务器 ({})，当前使用本地缓存运行",
-                    settings.server_url
-                ),
+                detail: "未连接服务器".into(),
             };
         }
     }

@@ -10,6 +10,11 @@ export class SwRealtimeHub {
   private currentUrl = "";
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private backoffMs = 2000;
+  private onStateChange?: (online: boolean) => void;
+
+  constructor(onStateChange?: (online: boolean) => void) {
+    this.onStateChange = onStateChange;
+  }
 
   subscribe(fn: RealtimeListener): () => void {
     this.listeners.add(fn);
@@ -50,6 +55,8 @@ export class SwRealtimeHub {
       this.ws = ws;
       ws.addEventListener("open", () => {
         this.backoffMs = 2000;
+        this.onStateChange?.(true);
+        this.emit("status", { online: true });
       });
       ws.addEventListener("message", (evt) => {
         if (typeof evt.data !== "string") return;
@@ -62,12 +69,15 @@ export class SwRealtimeHub {
       });
       ws.addEventListener("close", () => {
         this.ws = null;
+        this.onStateChange?.(false);
+        this.emit("status", { online: false });
         this.scheduleReconnect();
       });
       ws.addEventListener("error", () => {
         ws.close();
       });
     } catch {
+      this.onStateChange?.(false);
       this.scheduleReconnect();
     }
   }
