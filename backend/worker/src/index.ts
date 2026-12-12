@@ -69,6 +69,7 @@ async function createAppForEnv(env: Env) {
   const crypto = await resolveNmCrypto(env, coordinator);
   const objectStore = new R2ObjectStore(env.OBJECTS);
   const metadata = new D1MetadataStore(env.DB);
+  await metadata.ensureSchema();
   const realtime = new DoRealtimeHubAdapter(env.REALTIME_HUB);
   const cache = new CloudflareCacheAdapter();
   const mailSender = new SesMailSender({

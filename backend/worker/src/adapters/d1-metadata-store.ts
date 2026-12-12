@@ -6,6 +6,14 @@ import type {
   OutboundJob,
   StoredObjectMeta,
 } from "@nerdmail/backend-core";
+import initSql from "../../migrations/0001_init.sql?raw";
+
+const INIT_STATEMENTS = initSql
+  .split(";")
+  .map((s) => s.replace(/--[^\n]*/g, "").trim())
+  .filter(Boolean);
+
+let schemaInitialized = false;
 
 function toBytes(val: unknown): Uint8Array {
   if (val instanceof Uint8Array) return val;
@@ -16,6 +24,12 @@ function toBytes(val: unknown): Uint8Array {
 
 export class D1MetadataStore implements MetadataStore {
   constructor(private readonly db: D1Database) {}
+
+  async ensureSchema(): Promise<void> {
+    if (schemaInitialized) return;
+    await this.db.batch(INIT_STATEMENTS.map((sql) => this.db.prepare(sql)));
+    schemaInitialized = true;
+  }
 
   async putObjectMeta(meta: StoredObjectMeta): Promise<void> {
     await this.db
